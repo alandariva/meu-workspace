@@ -1,7 +1,7 @@
 // Session state built from the normalized event stream (port of the original store.js).
 // Every event mutates the session state and bumps version numbers; components select those
 // numbers to know when to re-render.
-import type { AssistantItem, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, WsEvent } from './types';
+import type { AssistantItem, Attachment, BgTask, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, UserItem, WsEvent } from './types';
 
 const USAGE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
 
@@ -9,6 +9,7 @@ const RAW_CAP = 5000;
 const LOG_CAP = 3000;
 const TL_CAP = 400;
 const SERIES_CAP = 600;
+const BG_DONE_CAP = 30;
 
 let seq = 0;
 const nid = (p: string) => `${p}${++seq}_${Date.now().toString(36)}`;
@@ -34,6 +35,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     raw: [],
     logs: [],
     suggestion: null,
+    bgTasks: [],
     contextHistory: [],
     turnHistory: [],
     version: 0,
@@ -56,12 +58,15 @@ function restore(s: SessionState, snap: any) {
   s.contextHistory = snap.contextHistory || [];
   s.turnHistory = snap.turnHistory || [];
   s.info = { ...s.info, ...(snap.info || {}) };
+  // The CLI that ran them is gone: background tasks still marked running were lost.
+  s.bgTasks = (snap.bgTasks || []).map((t: BgTask) => (t.status === 'running' ? { ...t, status: 'lost' } : t));
   // Anything that was running when the app closed is finished now.
   for (const it of s.items as any[]) {
     if (it.type === 'ui' && it.status === 'pending') it.status = 'expired';
     if (it.type !== 'assistant') continue;
     for (const p of it.parts || []) {
       if (!p.done) { p.done = true; p.interrupted = true; }
+      if (p.type === 'tool' && p.bgStatus === 'running') p.bgStatus = 'lost';
       for (const c of p.children || []) if (!c.done) { c.done = true; c.interrupted = true; }
     }
   }
@@ -79,6 +84,7 @@ export function snapshotOf(s: SessionState) {
     timeline: s.timeline.slice(-TL_CAP),
     contextHistory: s.contextHistory.slice(-SERIES_CAP),
     turnHistory: s.turnHistory.slice(-SERIES_CAP),
+    bgTasks: s.bgTasks,
     info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
   };
 }
@@ -92,6 +98,96 @@ function pushSeries<T>(arr: T[], v: T) {
   arr.push(v);
   if (arr.length > SERIES_CAP * 2) arr.splice(0, arr.length - SERIES_CAP);
 }
+
+// ---- background tasks -------------------------------------------------------------------
+const BG_END_LABEL: Record<string, string> = { completed: 'concluída', failed: 'falhou', killed: 'parada', stopped: 'parada', lost: 'perdida' };
+
+function bgTask(s: SessionState, ev: WsEvent, id: string): BgTask {
+  let t = s.bgTasks.find((x) => x.id === id);
+  if (!t) {
+    t = { id, description: ev.description || id, type: ev.taskType, status: 'running', startedAt: ev.ts || Date.now() };
+    s.bgTasks.push(t);
+    const done = s.bgTasks.filter((x) => x.status !== 'running');
+    if (done.length > BG_DONE_CAP) {
+      const drop = new Set(done.slice(0, done.length - BG_DONE_CAP));
+      s.bgTasks = s.bgTasks.filter((x) => !drop.has(x));
+    }
+  }
+  return t;
+}
+
+/** Mirrors the task's status onto the tool call that started it (the chat card shows it). */
+function bgSyncTool(s: SessionState, t: BgTask) {
+  const tool = t.toolId ? s.tools.get(t.toolId) : undefined;
+  if (!tool) return;
+  if (tool.bgTaskId === t.id && tool.bgStatus === t.status) return;
+  tool.bgTaskId = t.id;
+  tool.bgStatus = t.status;
+  bump(s, tool);
+  const owner = s.items.find((i) => i.type === 'assistant' && i.parts.includes(tool)) as AssistantItem | undefined;
+  if (owner) owner.v++;
+}
+
+function bgFinish(s: SessionState, ev: WsEvent, t: BgTask, status: string) {
+  const wasRunning = t.status === 'running';
+  t.status = status;
+  const endedAt = t.endedAt || ev.endedAt || ev.ts || Date.now();
+  t.endedAt = endedAt;
+  if (wasRunning) tl(s, ev, status === 'completed' ? '✔' : status === 'failed' ? '✖' : '⏹', `Background ${BG_END_LABEL[status] || status}: ${t.description}`, endedAt - t.startedAt);
+}
+
+function applyBg(s: SessionState, ev: WsEvent) {
+  switch (ev.kind) {
+    case 'bg.start': {
+      // Foreground subagents also report task_started; only background work belongs here.
+      if (ev.backgrounded === false && !s.bgTasks.some((x) => x.id === ev.taskId)) return;
+      const t = bgTask(s, ev, ev.taskId);
+      if (ev.description) t.description = ev.description;
+      if (ev.taskType) t.type = ev.taskType;
+      if (ev.toolId) t.toolId = ev.toolId;
+      const input = t.toolId ? s.tools.get(t.toolId)?.input : null;
+      if (input?.command) t.command = String(input.command);
+      else if (input?.prompt && !t.command) t.command = String(input.prompt);
+      tl(s, ev, '⏳', `Em background: ${t.description}`);
+      bgSyncTool(s, t);
+      return;
+    }
+    case 'bg.update': {
+      const t = s.bgTasks.find((x) => x.id === ev.taskId);
+      if (!t) return;
+      if (ev.outputFile) t.outputFile = ev.outputFile;
+      if (ev.stats) t.stats = ev.stats;
+      if (ev.progress) t.progress = ev.progress;
+      if (ev.description) t.description = ev.description;
+      if (ev.error) t.summary = ev.error;
+      if (ev.status && ev.status !== 'running') bgFinish(s, ev, t, ev.status);
+      bgSyncTool(s, t);
+      return;
+    }
+    case 'bg.end': {
+      const t = bgTask(s, ev, ev.taskId);
+      if (ev.toolId && !t.toolId) t.toolId = ev.toolId;
+      if (ev.summary) t.summary = ev.summary;
+      if (ev.outputFile) t.outputFile = ev.outputFile;
+      // task_updated says 'killed' and the notification 'stopped' for the same stop: keep the first.
+      if (t.status === 'running') bgFinish(s, ev, t, ev.status || 'completed');
+      bgSyncTool(s, t);
+      return;
+    }
+    case 'bg.list': {
+      // Authoritative list of what is still running.
+      const live = new Map<string, any>((ev.tasks || []).map((x: any) => [x.taskId, x]));
+      for (const [id, x] of live) {
+        const t = bgTask(s, { ...ev, description: x.description, taskType: x.taskType }, id);
+        if (t.status !== 'running') { t.status = 'running'; t.endedAt = undefined; bgSyncTool(s, t); }
+      }
+      for (const t of s.bgTasks) if (t.status === 'running' && !live.has(t.id)) { bgFinish(s, ev, t, 'completed'); bgSyncTool(s, t); }
+      return;
+    }
+  }
+}
+
+export const runningBg = (s: SessionState) => s.bgTasks.filter((t) => t.status === 'running');
 
 function ensureAssistant(s: SessionState, ev: WsEvent): AssistantItem {
   if (s.current) return s.current;
@@ -240,6 +336,8 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       t = { type: 'tool', toolId: ev.toolId, name: ev.name, input: ev.input, title: ev.title, category: ev.category, startedAt: ev.ts, done: false, v: 0, liveOutput: '' };
       s.tools.set(ev.toolId, t);
       addPart(s, ev, t);
+      const task = s.bgTasks.find((bg) => bg.toolId === ev.toolId);
+      if (task) bgSyncTool(s, task);
       if (s.turn) s.turn.tools++;
       return;
     }
@@ -393,6 +491,13 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       return;
     case 'exit':
       if (s.turn) { s.turn = null; s.current = null; }
+      for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
+      return;
+    case 'bg.start':
+    case 'bg.update':
+    case 'bg.end':
+    case 'bg.list':
+      applyBg(s, ev);
       return;
     default:
   }
@@ -407,9 +512,11 @@ export function markUiAnswered(s: SessionState, requestId: string, status: UiIte
   s.version++;
 }
 
-export function addUserMessage(s: SessionState, text: string) {
+export function addUserMessage(s: SessionState, text: string, attachments?: Attachment[]) {
   s.lastEventAt = Date.now();
-  s.items.push({ type: 'user', id: nid('u'), text, ts: Date.now(), v: 0 } as Item);
+  const item: UserItem = { type: 'user', id: nid('u'), text, ts: Date.now(), v: 0 };
+  if (attachments?.length) item.attachments = attachments;
+  s.items.push(item);
   s.current = null;
   s.version++;
 }

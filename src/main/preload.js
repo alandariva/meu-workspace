@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 async function call(channel, ...args) {
   const r = await ipcRenderer.invoke(channel, ...args);
@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('api', {
   createSession: (opts) => call('session:create', opts),
   loadSession: (id) => call('session:load', id),
   startSession: (id) => call('session:start', id),
-  send: (id, text) => call('session:send', id, text),
+  send: (id, text, attachments) => call('session:send', id, text, attachments),
   interrupt: (id) => call('session:interrupt', id),
   respondPermission: (id, requestId, response) => call('session:permission', id, requestId, response),
   updateSession: (id, patch) => call('session:update', id, patch),
@@ -29,6 +29,11 @@ contextBridge.exposeInMainWorld('api', {
   openLog: (id) => call('session:openLog', id),
   resolveUi: (requestId, result) => call('ui:resolve', requestId, result),
 
+  listApiAgents: () => call('apiAgents:list'),
+  saveApiAgent: (agent) => call('apiAgents:save', agent),
+  removeApiAgent: (id) => call('apiAgents:remove', id),
+  apiAgentModels: (draft) => call('apiAgents:models', draft),
+
   listProjects: () => call('projects:list'),
   addProject: (folder, name) => call('projects:add', folder, name),
   updateProject: (id, patch) => call('projects:update', id, patch),
@@ -37,6 +42,11 @@ contextBridge.exposeInMainWorld('api', {
   importHistory: (desc) => call('history:import', desc),
 
   pickFolder: (defaultPath) => call('dialog:pickFolder', defaultPath),
+  pickAttachments: (defaultPath) => call('attach:pick', defaultPath),
+  describeAttachments: (paths) => call('attach:describe', paths),
+  saveAttachment: (id, name, bytes) => call('attach:save', id, name, bytes),
+  // Electron dropped File.path: the real path of a dropped/pasted File ('' when it has none).
+  pathForFile: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
   listDir: (dir) => call('fs:list', dir),
   readFile: (file) => call('fs:read', file),
   writeFile: (file, content) => call('fs:write', file, content),
@@ -60,6 +70,28 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('term:exit', listener);
   },
   debugCapture: (file) => call('debug:capture', file),
+
+  // Knowledge base (src/main/kb): one vault shared by every session.
+  kbStatus: () => call('kb:status'),
+  kbConfigure: (patch) => call('kb:configure', patch),
+  kbList: () => call('kb:list'),
+  kbRead: (rel) => call('kb:read', rel),
+  kbSave: (rel, text) => call('kb:save', rel, text),
+  kbCreate: (opts) => call('kb:create', opts),
+  kbDiary: (date) => call('kb:diary', date),
+  kbDelete: (rel) => call('kb:delete', rel),
+  kbSearch: (q, opts) => call('kb:search', q, opts),
+  kbTasks: (filters) => call('kb:tasks', filters),
+  kbToggleTask: (rel, line, done) => call('kb:toggleTask', rel, line, done),
+  kbHistory: (limit) => call('kb:history', limit),
+  kbShow: (sha) => call('kb:show', sha),
+  kbRevert: (sha) => call('kb:revert', sha),
+  kbOpenFolder: (rel) => call('kb:openFolder', rel),
+  onKbChanged: (cb) => {
+    const listener = (_e, msg) => cb(msg);
+    ipcRenderer.on('kb:changed', listener);
+    return () => ipcRenderer.removeListener('kb:changed', listener);
+  },
 
   onEvents: (cb) => {
     const listener = (_e, batch) => cb(batch);

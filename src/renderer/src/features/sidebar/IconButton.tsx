@@ -29,9 +29,9 @@ export const IconButton = forwardRef<HTMLButtonElement, Props>(function IconButt
 
 export function SectionTitle({ title, children, className }: { title: ReactNode; children?: ReactNode; className?: string }) {
   return (
-    <div className={cn('flex h-7 shrink-0 items-center justify-between pr-2.5 pl-3.5 text-[11px] font-medium tracking-[.8px] text-muted-foreground uppercase', className)}>
-      <span>{title}</span>
-      <span className="flex items-center gap-0.5">{children}</span>
+    <div className={cn('flex h-7 shrink-0 items-center justify-between gap-2 pr-2.5 pl-3.5 text-[11px] font-medium tracking-[.8px] text-muted-foreground uppercase', className)}>
+      <span className="min-w-0 truncate">{title}</span>
+      <span className="flex shrink-0 items-center gap-0.5">{children}</span>
     </div>
   );
 }

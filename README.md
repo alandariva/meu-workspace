@@ -2,13 +2,15 @@
 
 IDE desktop (Electron) para trabalhar com as suas **assinaturas** do Claude, do ChatGPT e do Google — no estilo do Claude Code desktop — com foco em **mostrar tudo o que está acontecendo**: raciocínio ao vivo, cada ferramenta com entrada e saída, janela de contexto por categoria, tokens, limites do plano e o tráfego bruto do protocolo.
 
-Não usa API keys nem raspa sites. O app conversa com os **CLIs oficiais**, que já estão logados com a sua conta:
+Não raspa sites. O app conversa com os **CLIs oficiais**, que já estão logados com a sua conta:
 
 | Assinatura | CLI | Protocolo usado | Status |
 |---|---|---|---|
 | Claude (Pro/Max) | `claude` (Claude Code) | `claude -p --input-format stream-json --output-format stream-json` + control requests do SDK | testado (v2.1.330) |
 | ChatGPT (Plus/Pro) | `codex` (Codex CLI) | `codex app-server` (JSON-RPC, o mesmo das extensões de IDE) | testado (v0.167.0) |
 | Google | `gemini` (Gemini CLI) | `gemini -p … --output-format stream-json` | experimental — não testado aqui (CLI não instalado) |
+
+Também dá para usar **agentes de API**: OpenAI, Anthropic ou um Ollama local, chamados diretamente com uma chave de API (cobrança por token na sua conta da API), sem CLI. Veja [Agentes de API](#agentes-de-api).
 
 ## Instalar e rodar
 
@@ -22,6 +24,15 @@ npm start
 
 `npm start` compila a interface (Vite) e abre o app. Para desenvolver com recarga automática da interface, use `npm run dev`.
 
+### Gerar o executável (Windows)
+
+```powershell
+npm run dist       # instalador (Minha Workspace-Setup-x.y.z.exe) + versão portátil, em release/
+npm run dist:dir   # só a pasta release/win-unpacked, sem instalador (mais rápido para testar)
+```
+
+Empacotado com electron-builder. Só o `node-pty` vai como dependência de runtime; tudo que a interface usa entra no bundle do Vite (por isso fica em `devDependencies`). O `node-pty` e o servidor MCP `src/main/mcp/` ficam fora do `app.asar` (`asarUnpack`), porque são executados como arquivos reais por outros processos. Os executáveis não são assinados, então o Windows SmartScreen avisa na primeira execução.
+
 Pré-requisitos: Node.js 22.18+ (os testes rodam o TypeScript da interface direto) e pelo menos um CLI instalado e logado:
 
 ```powershell
@@ -29,6 +40,37 @@ irm https://claude.ai/install.ps1 | iex      # Claude Code; depois rode `claude`
 npm install -g @openai/codex                  # Codex; depois `codex login` (entre com o ChatGPT)
 npm install -g @google/gemini-cli             # Gemini; depois rode `gemini` e escolha "Login with Google"
 ```
+
+### Linux
+
+Funciona no Linux (x64; testado no Ubuntu 24.04). Pré-requisitos: Node.js 22.18+ e as ferramentas de compilação, porque no Linux o `npm install` compila o `node-pty` (o pacote só traz binários prontos para Windows e macOS). As bibliotecas do Electron já vêm em qualquer desktop:
+
+```bash
+sudo apt install build-essential python3          # Debian/Ubuntu (Fedora: sudo dnf install gcc-c++ make python3)
+npm install
+npm start
+```
+
+CLIs no Linux:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash   # Claude Code; depois rode `claude` e faça /login
+npm install -g @openai/codex                     # Codex; depois `codex login`
+npm install -g @google/gemini-cli                # Gemini; depois rode `gemini`
+```
+
+Gerar os pacotes (rode **no Linux**: o `node-pty` compilado na instalação é o que vai no pacote; não dá para gerar o pacote Linux a partir do Windows):
+
+```bash
+npm run dist:linux       # release/minha-workspace-x.y.z-x86_64.AppImage + release/minha-workspace_x.y.z_amd64.deb
+npm run dist:linux:dir   # só a pasta release/linux-unpacked (mais rápido para testar)
+```
+
+- **.deb**: `sudo apt install ./release/minha-workspace_*.deb`. Instala em `/opt/Minha Workspace`, cria o atalho no menu (categoria Desenvolvimento) e o perfil do AppArmor que o sandbox do Chromium precisa no Ubuntu 24.04+.
+- **AppImage**: `chmod +x` e execute. Precisa da FUSE 2 (`sudo apt install libfuse2t64`, ou `libfuse2` no Ubuntu 22.04). Sem ela, rode com `--appimage-extract-and-run`. Se o Ubuntu 24.04+ recusar o sandbox do Chromium (erro de `chrome-sandbox`/user namespaces), use o .deb ou rode com `--no-sandbox`.
+- Aberto pelo menu do desktop, o app não herda o `PATH` do terminal. Por isso ele lê o `PATH` do seu shell de login (`$SHELL -ilc`), e os CLIs instalados em `~/.local/bin`, nvm, volta etc. são encontrados. Se mesmo assim algum CLI não aparecer, informe o caminho em Configurações.
+- O terminal integrado usa o `$SHELL` (ou bash). "Abrir pasta" usa o gerenciador de arquivos padrão (`xdg-open`).
+- Os pacotes não têm ícone próprio ainda (usam o do Electron); para ter um, ponha um `build/icon.png` de 512×512.
 
 ### Tecnologias da interface
 
@@ -103,6 +145,26 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 | Automático | `auto` | `on-request` + `workspace-write` | `auto_edit` |
 | Sem restrições ⚠ | `--dangerously-skip-permissions` | `never` + `danger-full-access` | `yolo` |
 
+Agentes de API seguem o mesmo seletor: leitura (`Read`, `LS`, `Glob`, `Grep`) sempre liberada; edições (`Write`, `Edit`) pedem permissão em "Perguntar sempre" e são liberadas em "Aceitar edições" (exceto fora da pasta da sessão); comandos (`Bash`) pedem permissão nos dois; "Modo plano" bloqueia edições e comandos; "Automático" e "Sem restrições" liberam tudo. O botão "Sempre permitir … nesta sessão" libera aquela ferramenta até o fim da sessão.
+
+## Agentes de API
+
+Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
+
+| Tipo | Endpoint | Chave |
+|---|---|---|
+| OpenAI | `POST /v1/chat/completions` (stream). Serve também para qualquer servidor compatível: OpenRouter, LM Studio, Groq… basta trocar a URL | obrigatória |
+| Anthropic | `POST /v1/messages` (stream, pensamento adaptativo com resumo, `output_config.effort`) | obrigatória |
+| Ollama | endpoint compatível com OpenAI do Ollama (`http://localhost:11434/v1`); a lista de modelos vem de `/api/tags` e a janela de contexto de `/api/show` | opcional |
+
+- **Criar:** pílula **API** na barra lateral, cartão "Agentes de API" na tela inicial, "Novo agente de API" no diálogo de nova sessão, ou `Ctrl+K` → "Agentes de API". Cada agente tem nome, tipo, URL (opcional), chave, modelo padrão e instruções próprias. O botão "Testar e listar modelos" confere a conexão e lista os modelos disponíveis.
+- **Chaves:** ficam criptografadas pelo cofre do sistema (`safeStorage` do Electron: DPAPI no Windows, Keychain no macOS, libsecret no Linux) e só o processo principal as lê. Elas nunca chegam à interface, aos eventos brutos nem aos logs. Sem cofre disponível (Linux sem serviço de segredos), o app avisa que a chave fica em texto puro.
+- **Como o agente trabalha:** o próprio app roda o loop: manda a conversa ao modelo, executa as ferramentas pedidas na pasta da sessão (`Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `Bash`; no Windows, `Bash` roda PowerShell), pede permissão conforme o modo e devolve os resultados, até o modelo responder sem pedir ferramentas (limite de 100 chamadas por turno). Um `AGENTS.md` ou `CLAUDE.md` na pasta entra no prompt de sistema.
+- **Transparência:** o corpo de cada requisição (com imagens trocadas pelo tamanho) e cada linha SSE recebida aparecem em Eventos brutos. Tokens de entrada, cache e saída vêm da própria API (o Ollama às vezes não informa: aí o app estima e marca como aproximado). A janela de contexto vem da API de modelos quando ela informa, senão de uma tabela de modelos conhecidos. O custo é uma **estimativa** por uma tabela de preços embutida (`src/main/providers/api/catalog.js`); modelos fora da tabela ficam sem custo, e o Ollama custa zero.
+- **Robustez:** erros 429/5xx/de rede são repetidos até 3 vezes antes da primeira saída. Se a API recusar uma opção para aquele modelo (pensamento adaptativo, esforço, `stream_options`, ferramentas), o app repete sem ela e avisa.
+- **Retomar:** a conversa no formato da API fica em `api-conversations\<id>.json`, então a sessão continua depois de reiniciar o app. Trocar o modelo na sessão vale a partir da próxima mensagem.
+- Não há servidores MCP, Remote Control nem limites de assinatura nesses agentes.
+
 ## Projetos
 
 Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta, ou uma subpasta dela, aparece agrupada no projeto. Se houver projetos aninhados, vale a pasta mais interna. No Windows, a comparação ignora maiúsculas e minúsculas.
@@ -152,6 +214,28 @@ Toda pergunta e aprovação é renderizada com [A2UI v1.0](https://a2ui.org) (Ag
 - **Aprovação dessas ferramentas**: as duas são liberadas de antemão, porque perguntar algo ao usuário não deve exigir aprovação. No Claude isso é feito com `--allowedTools`; no Codex, aprovando automaticamente só o `workspace_ui`.
 - **Segurança da ponte**: o servidor MCP fala com o app por HTTP em `127.0.0.1`, com um token aleatório por execução. O token é mascarado nos logs.
 
+## Base de conhecimento
+
+Um vault único de notas Markdown, mantido pelas IAs e por você, compartilhado por todas as sessões e projetos. Fica em `Documentos\Base de Conhecimento` por padrão (dá para trocar a pasta na própria página; um vault do Obsidian serve). Abra pelo botão de livro ao lado de **Nova sessão** ou pela paleta (Ctrl+K → "Base de conhecimento", "Diário de hoje", "Tarefas da base").
+
+- **Tipos de nota** (pasta e campos decididos pelo app, ver `src/main/kb/schema.js`):
+  - `nota`, `decisao` (em `projetos/<projeto>/…` quando ligadas a um projeto).
+  - `projeto`, `procedimento` ("como pedir X"), `pessoa` (times, papel, do que cuida), `time` (os membros vêm das notas de pessoa), `referencia`, `diario`.
+- **As IAs gravam sozinhas**: o app injeta no Claude e no Codex o servidor MCP `kb` (`src/main/mcp/kb-mcp.js`), com as ferramentas liberadas de antemão.
+  - Leitura: `kb_search`, `kb_read` (só uma seção em notas grandes), `kb_query` (filtros por campo), `kb_tasks`.
+  - Escrita: `kb_note`, `kb_append`, `kb_replace`, `kb_set`, `kb_task`.
+  - O Gemini ainda não recebe o servidor `kb`.
+- **Economia de tokens**:
+  - A busca roda no app (SQLite FTS5, sem acento, em `.kb/index.sqlite`) e devolve uma linha por nota.
+  - A escrita é sempre um patch (acrescentar numa seção, trocar um trecho exato, mudar um campo).
+  - O app decide pasta, nome, frontmatter e duplicatas: o `kb_note` recusa e mostra as notas parecidas, inclusive quando elas citam o mesmo identificador (ex.: `hml02`).
+- **Notas suas são protegidas**: notas com `dono: humano` (e as sem frontmatter) não são reescritas pela IA; ela só acrescenta em `## Notas da IA`.
+- **Um só escritor**: tudo passa pelo `KbService` (`src/main/kb/service.js`), com fila, gravação atômica, reindexação e aviso para a interface. Edições feitas fora do app são detectadas.
+- **Histórico no git**: cada mudança vira um commit no vault (agrupado por sessão, ~30 s depois): `kb(ia)`, `kb(humano)` ou `kb(externo)`. Na aba **Atividade** dá para ver o diff e desfazer.
+- **Manutenção pela IA**:
+  - **Registrar na base** (cabeçalho da sessão) pede à própria sessão que grave o que valeu; o contexto já está em cache, então custa pouco.
+  - **Organizar com IA** (na nota do diário) abre uma sessão curta do Claude Haiku na pasta do vault, que distribui o diário em tarefas, pessoas, decisões e procedimentos.
+
 ## Remote Control (Claude)
 
 Sessões do Claude abertas por este app **não** aparecem no Remote Control (claude.ai/code e app do Claude no celular) por padrão: no modo SDK quem liga é o app. O CLI informa `remote_control_available` e `remote_control_auto_enable` no `initialize`.
@@ -186,6 +270,8 @@ Na pasta de dados do app (`%APPDATA%\Minha Workspace`):
 - `sessions\<id>.json`: metadados e transcrição de cada sessão.
 - `logs\<id>.jsonl`: todo o tráfego bruto do protocolo.
 - `settings.json`: pastas recentes e caminhos personalizados dos CLIs.
+- `api-agents.json`: agentes de API (chaves criptografadas pelo cofre do sistema).
+- `api-conversations\<id>.json`: conversa das sessões de agentes de API, no formato da API.
 
 A conversa em si também fica no histórico do próprio CLI (`~/.claude`, `~/.codex`, `~/.gemini`).
 
@@ -201,12 +287,21 @@ src/main/
   projects.js          projetos (pasta → sessões)
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
   mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user e render_ui
+  mcp/kb-mcp.js        servidor MCP (stdio) da base de conhecimento (repassa para POST /v1/kb na ponte)
+  kb/                  base de conhecimento: service.js (único escritor), index-db.js (SQLite FTS5),
+                       git.js (histórico), frontmatter.js, markdown.js, schema.js (tipos), tools.js
+                       (ferramentas kb_* em texto compacto), host.js (configuração, IPC, MCP)
   providers/
     base.js            processo, parser de linhas, ambiente limpo, formato de eventos normalizado
     claude.js          adaptador do Claude Code (stream-json + control requests)
     codex.js           adaptador do Codex (app-server JSON-RPC)
     gemini.js          adaptador do Gemini CLI (stream-json)
+    api/               agentes de API: loop do agente (index.js), Anthropic Messages (anthropic.js),
+                       OpenAI Chat Completions / Ollama (openai.js), SSE (http.js), modelos e preços
+                       (catalog.js), ferramentas locais Read/Write/Edit/LS/Glob/Grep/Bash (tools.js)
+  api-agents.js        agentes de API salvos, chaves criptografadas com safeStorage
   terminal.js          terminais integrados (node-pty)
+  shell-env.js         Linux/macOS: importa o PATH do shell de login (app aberto pelo menu)
 src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
   index.html
   src/
@@ -218,12 +313,14 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
     lib/               formatação, projetos e ordenação
 test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
+  api-provider.test.js agentes de API contra servidores falsos da Anthropic e da OpenAI, ferramentas e chaves
   bridge.test.js       ponte + servidor MCP workspace_ui
   a2ui-*.test.mjs      modelo do renderizador A2UI e conversores
   projects.test.mjs    projetos e ordenação
   *-history.test.js    leitura das sessões já existentes do Claude Code e do Codex
   session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
   terminal.test.js     terminais node-pty
+  kb.test.js           base de conhecimento: gravação, duplicatas, notas do usuário, tarefas, git e o MCP kb
   fixtures/*.jsonl     tráfego real (anonimizado) do Claude e do Codex
 ```
 

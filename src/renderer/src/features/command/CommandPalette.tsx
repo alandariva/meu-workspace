@@ -5,16 +5,14 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  ArrowDownAZ, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio,
-  RefreshCw, ScrollText, Server, Square, SquareTerminal,
-} from 'lucide-react';
+import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { PROVIDER_META, basename, fmtRelative } from '@/lib/format';
+import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { projectFor } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
+import { openDiary, openKb } from '@/features/knowledge/kb-store';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@/components/ui/command';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { PROVIDERS, ProviderDot, fold } from '@/features/project/shared';
@@ -57,6 +55,7 @@ function useEntries(): Entry[] {
   const mcpOpen = useApp((s) => s.mcpOpen);
   const panels = useApp((s) => s.panels);
   const sortMode = useApp((s) => s.projectSort);
+  const apiAgents = useApp((s) => s.apiAgents);
   const session = useActiveSession();
   const activeProj = useActiveProject();
   const proj = activeProj || (session ? projectFor(session.meta.cwd, projects) : null);
@@ -81,6 +80,13 @@ function useEntries(): Entry[] {
       [PROVIDER_META[id].name, proj?.name, 'projeto atual'], undefined,
       <><ProviderDot provider={id} className="mx-[3px]" />Nova sessão {PROVIDER_META[id].short}{proj && <span className="text-muted-foreground">em {proj.name}</span>}</>);
   }
+  for (const a of apiAgents) {
+    act(`new-api-${a.id}`, `Nova sessão ${a.name}`, null,
+      () => A.openNewSession({ provider: 'api', agentId: a.id, ...(proj ? { cwd: proj.path } : {}) }),
+      ['agente de api', a.kind, a.model, proj?.name], undefined,
+      <><ProviderDot provider="api" className="mx-[3px]" />Nova sessão {a.name}<span className="text-muted-foreground">API{proj ? ` · em ${proj.name}` : ''}</span></>);
+  }
+  act('api-agents', 'Agentes de API', <Bot />, () => setApp({ apiAgentDialog: { mode: 'list' } }), ['openai', 'anthropic', 'ollama', 'chave', 'api key', 'adicionar agente']);
   act('open-folder', 'Abrir pasta como projeto', <FolderPlus />, () => A.addProjectFromFolder(), ['adicionar projeto', 'folder']);
   act('sort', `Ordenar projetos ${sortMode === 'activity' ? 'por nome' : 'por atividade recente'}`, sortMode === 'activity' ? <ArrowDownAZ /> : <Clock />,
     () => A.setProjectSort(sortMode === 'activity' ? 'name' : 'activity'));
@@ -89,10 +95,13 @@ function useEntries(): Entry[] {
   act('raw', 'Eventos brutos', <ListTree />, () => A.toggleDrawer('raw'), ['gaveta', 'protocolo', 'raw events'], 'Ctrl+J');
   act('logs', 'Logs', <ScrollText />, () => A.toggleDrawer('logs'), ['gaveta', 'registro']);
   act('terminal', 'Terminal', <SquareTerminal />, () => A.toggleDrawer('terminal'), ['shell', 'console', 'gaveta'], 'Ctrl+`');
+  act('kb', 'Base de conhecimento', <BookOpen />, () => openKb(), ['notas', 'obsidian', 'conhecimento', 'kb', 'vault']);
+  act('kb-today', 'Diário de hoje', <CalendarDays />, () => openDiary(), ['diario', 'nota do dia', 'daily', 'base de conhecimento']);
+  act('kb-tasks', 'Tarefas da base', <CircleCheck />, () => openKb('tasks', null), ['pendencias', 'todo', 'a fazer', 'base de conhecimento']);
   act('detect', 'Verificar CLIs de novo', <RefreshCw />, () => A.detectProviders(true), ['detectar', 'claude codex gemini']);
   if (s) {
     act('refresh', 'Atualizar contexto e limites', <RefreshCw />, () => A.refreshSession(), ['refresh', 'uso', 'tokens', 'plano']);
-    if (prov !== 'gemini') {
+    if (!NO_MCP.has(prov || '')) {
       act('mcp', `${mcpOpen ? 'Fechar' : 'Mostrar'} servidores MCP`, <Server />, () => A.toggleMcp(), ['mcp', 'ferramentas', 'conectores']);
     }
     if (prov === 'claude') {
@@ -111,7 +120,7 @@ function useEntries(): Entry[] {
       id: `ses:${m.id}`,
       group: 'sessions',
       label: m.title,
-      words: [PROVIDER_META[m.provider]?.short, PROVIDER_META[m.provider]?.name, where, m.model, 'sessão'],
+      words: [sessionAgentLabel(m), PROVIDER_META[m.provider]?.name, where, m.model, 'sessão'],
       run: () => A.selectSession(m.id),
       body: (
         <>
@@ -119,7 +128,7 @@ function useEntries(): Entry[] {
           <span className="min-w-0 flex-1 truncate">{m.title}</span>
           <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
             <ProviderDot provider={m.provider} className="size-1.5" />
-            {PROVIDER_META[m.provider]?.short}
+            {sessionAgentLabel(m)}
             <span className="max-w-[160px] truncate">· {where}</span>
             <span className="w-14 text-right">{fmtRelative(Math.max(m.updatedAt || 0, sessions.get(m.id)?.lastEventAt || 0))}</span>
           </span>

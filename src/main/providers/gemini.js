@@ -9,10 +9,32 @@
 // The Gemini CLI does not report plan limits or a context breakdown, so those
 // panels say so instead of guessing.
 
+const path = require('path');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
+const attach = require('../attachments');
 
 const APPROVAL = { ask: 'default', acceptEdits: 'auto_edit', auto: 'auto_edit', plan: 'plan', bypass: 'yolo' };
 const DEFAULT_WINDOW = 1048576;
+
+const inside = (dir, file) => { const r = path.relative(dir, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
+
+// Attachments go through the CLI's @-file inclusion (`@<path>` in the prompt). The CLI only reads
+// files inside its workspace, so folders outside the cwd are added with --include-directories.
+// Paths with whitespace can't be written as an @-reference portably (escaping differs by
+// platform/version): those are listed for the agent to open with read_file instead.
+function geminiPrompt(text, attachments, cwd) {
+  const files = attachments || [];
+  if (!files.length) return { prompt: text, dirs: [] };
+  const dirs = [];
+  for (const f of files) {
+    const d = path.dirname(f.path);
+    if (!(cwd && inside(cwd, f.path)) && !dirs.includes(d)) dirs.push(d);
+  }
+  const at = files.filter((f) => !/\s/.test(f.path));
+  const plain = files.filter((f) => /\s/.test(f.path));
+  const refs = at.map((f) => `@${f.path.replace(/\\/g, '/')}`).join(' ');
+  return { prompt: attach.joinText(text, refs, attach.pathsBlock(plain)), dirs };
+}
 
 class GeminiProvider extends BaseProvider {
   constructor(meta, options) {
@@ -36,8 +58,9 @@ class GeminiProvider extends BaseProvider {
     this.event('limits', { windows: [], note: 'O Gemini CLI não informa os limites da assinatura no modo headless.' });
   }
 
-  async send(text) {
+  async send(text, attachments = []) {
     if (this.busy) throw new Error('Já existe um turno em andamento.');
+    const { prompt, dirs } = geminiPrompt(text, attachments, this.meta.cwd);
     this.busy = true;
     this.turnId = `g${++this.turnSeq}`;
     this.turnStartedAt = Date.now();
@@ -45,7 +68,8 @@ class GeminiProvider extends BaseProvider {
     this.thoughtBlock = null;
     this.event('turn.start', { turnId: this.turnId });
     this.status('running', 'Iniciando gemini CLI…');
-    const args = ['-p', text, '--output-format', 'stream-json'];
+    const args = ['-p', prompt, '--output-format', 'stream-json'];
+    for (const d of dirs) args.push('--include-directories', d);
     if (this.meta.model && this.meta.model !== 'default') args.push('-m', this.meta.model);
     args.push('--approval-mode', APPROVAL[this.meta.permissionMode] || 'default');
     if (this.meta.nativeId) args.push('--resume', this.meta.nativeId);
@@ -145,4 +169,4 @@ class GeminiProvider extends BaseProvider {
   }
 }
 
-module.exports = { GeminiProvider };
+module.exports = { GeminiProvider, geminiPrompt };

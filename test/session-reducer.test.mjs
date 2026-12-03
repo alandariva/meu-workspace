@@ -1,7 +1,7 @@
 // Session reducer (src/renderer/src/store/session.ts) and token normalizer (lib/usage.ts).
 // Node 24 runs the TypeScript file directly (type stripping). Run: node --no-warnings test/session-reducer.test.mjs
 import assert from 'node:assert/strict';
-import { createSessionState, applyEvent, snapshotOf } from '../src/renderer/src/store/session.ts';
+import { createSessionState, applyEvent, snapshotOf, addUserMessage } from '../src/renderer/src/store/session.ts';
 import { splitUsage } from '../src/renderer/src/lib/usage.ts';
 
 let passed = 0;
@@ -107,6 +107,87 @@ check('a snapshot restores the transcript and the chart series', () => {
   assert.equal(r.contextHistory.at(-1).used, 110);
 });
 
+// Order and payloads as the Claude provider emits them for a real `run_in_background` Bash
+// (background_tasks_changed arrives before task_started).
+function bgTurn(ev) {
+  ev('turn.start', { turnId: 't0' });
+  ev('tool.start', { toolId: 'tu1', name: 'Bash', input: { command: 'sleep 12 && echo BG_DONE', run_in_background: true }, category: 'bash' });
+  ev('bg.list', { tasks: [{ taskId: 'b1', taskType: 'local_bash', description: 'Run delayed echo' }] });
+  ev('bg.start', { taskId: 'b1', toolId: 'tu1', description: 'Run delayed echo', taskType: 'local_bash', backgrounded: true });
+  ev('tool.end', { toolId: 'tu1', output: 'Command running in background with ID: b1.' });
+  ev('bg.update', { taskId: 'b1', outputFile: 'C:\\Fake\\tasks\\b1.output' });
+  ev('turn.end', { turnId: 't0' });
+}
+
+check('background task: running after the turn, linked to its tool call', () => {
+  const { s, ev } = session('claude');
+  bgTurn(ev);
+  assert.equal(s.bgTasks.length, 1);
+  const t = s.bgTasks[0];
+  assert.deepEqual([t.status, t.toolId, t.type, t.command, t.outputFile], ['running', 'tu1', 'local_bash', 'sleep 12 && echo BG_DONE', 'C:\\Fake\\tasks\\b1.output']);
+  const tool = s.tools.get('tu1');
+  assert.deepEqual([tool.done, tool.bgTaskId, tool.bgStatus], [true, 'b1', 'running']);
+});
+
+check('background task: completion updates the task, the tool card and the timeline', () => {
+  const { s, ev } = session('claude');
+  bgTurn(ev);
+  const v = s.tools.get('tu1').v;
+  ev('bg.update', { taskId: 'b1', status: 'completed', endedAt: 5000 });
+  ev('bg.end', { taskId: 'b1', toolId: 'tu1', status: 'completed', summary: 'Background command completed (exit code 0)', outputFile: 'C:\\Fake\\tasks\\b1.output' });
+  ev('bg.list', { tasks: [] });
+  const t = s.bgTasks[0];
+  assert.deepEqual([t.status, t.endedAt, t.summary], ['completed', 5000, 'Background command completed (exit code 0)']);
+  assert.equal(s.tools.get('tu1').bgStatus, 'completed');
+  assert.ok(s.tools.get('tu1').v > v, 'tool card re-renders');
+  assert.equal(s.timeline.filter((x) => /Background concluída/.test(x.label)).length, 1, 'one timeline entry for the end');
+});
+
+check('background task: stopped (killed + stopped) keeps the first status', () => {
+  const { s, ev } = session('claude');
+  bgTurn(ev);
+  ev('bg.update', { taskId: 'b1', status: 'killed', endedAt: 4000 });
+  ev('bg.end', { taskId: 'b1', toolId: 'tu1', status: 'stopped', summary: 'x' });
+  assert.equal(s.bgTasks[0].status, 'killed');
+});
+
+check('background task: list without the task ends it; CLI exit loses running ones', () => {
+  const { s, ev } = session('claude');
+  bgTurn(ev);
+  ev('bg.list', { tasks: [{ taskId: 'b2', taskType: 'local_agent', description: 'Agent' }] });
+  assert.deepEqual(s.bgTasks.map((t) => [t.id, t.status]), [['b1', 'completed'], ['b2', 'running']]);
+  ev('exit', { code: 0 });
+  assert.equal(s.bgTasks[1].status, 'lost');
+});
+
+check('background task: foreground subagents are ignored; snapshot restores running as lost', () => {
+  const { s, ev } = session('claude');
+  ev('bg.start', { taskId: 'a1', toolId: 'tu9', description: 'subagent', taskType: 'local_agent', backgrounded: false });
+  assert.equal(s.bgTasks.length, 0);
+  bgTurn(ev);
+  const r = createSessionState(meta('claude'), JSON.parse(JSON.stringify(snapshotOf(s))));
+  assert.equal(r.bgTasks[0].status, 'lost');
+  const tool = r.items.find((i) => i.type === 'assistant').parts.find((p) => p.toolId === 'tu1');
+  assert.equal(tool.bgStatus, 'lost');
+});
+
+check('Codex background tasks retain stats and use the same card and timeline', () => {
+  const { s, ev } = session('codex');
+  ev('bg.start', { taskId: '100', toolId: 'cmd', taskType: 'local_bash', description: 'ping', backgrounded: true });
+  ev('tool.start', { toolId: 'cmd', name: 'Shell' });
+  const stats = { cpuPercent: 0, rssKb: 4096, osPid: 123 };
+  ev('bg.update', { taskId: '100', stats });
+  ev('bg.list', { tasks: [{ taskId: '100' }] });
+  assert.deepEqual(s.bgTasks[0].stats, stats);
+  assert.equal(s.bgTasks[0].outputFile, undefined);
+  assert.equal(s.tools.get('cmd').bgTaskId, '100');
+  ev('bg.end', { taskId: '100', toolId: 'cmd', status: 'stopped' });
+  ev('bg.list', { tasks: [] });
+  assert.equal(s.bgTasks[0].status, 'stopped');
+  assert.equal(s.tools.get('cmd').bgStatus, 'stopped');
+  assert.deepEqual(snapshotOf(s).bgTasks[0].stats, stats);
+});
+
 check('token split: one vocabulary for the three CLIs', () => {
   // Claude: input excludes the cache, output includes thinking
   assert.deepEqual(splitUsage('claude', { input: 2, cacheRead: 100, cacheWrite: 50, output: 40, reasoning: 30 }),
@@ -118,6 +199,19 @@ check('token split: one vocabulary for the three CLIs', () => {
   assert.deepEqual(splitUsage('gemini', { input: 1000, cacheRead: 400, output: 50, reasoning: 20 }),
     { input: 600, cacheRead: 400, cacheWrite: 0, output: 50, reasoning: 20, inputTotal: 1000, outputTotal: 70 });
   assert.equal(splitUsage('codex', null).inputTotal, 0);
+});
+
+check('user message keeps its attachments (and survives a snapshot)', () => {
+  const { s } = session('claude');
+  const att = { path: '/tmp/x/shot.png', name: 'shot.png', mime: 'image/png', size: 10, isImage: true, thumb: 'data:image/png;base64,AA' };
+  addUserMessage(s, '', [att]);
+  addUserMessage(s, 'só texto');
+  const [withFiles, plain] = s.items;
+  assert.deepEqual(withFiles.attachments, [att]);
+  assert.equal(withFiles.text, '');
+  assert.ok(!('attachments' in plain), 'no empty attachments field on plain messages');
+  const restored = createSessionState(meta('claude'), JSON.parse(JSON.stringify(snapshotOf(s))));
+  assert.deepEqual(restored.items[0].attachments, [att]);
 });
 
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

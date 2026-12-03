@@ -11,13 +11,13 @@ function folderKey(p) {
   if (!p) return '';
   let k = path.resolve(String(p)).replace(/[\\/]+$/, '');
   if (process.platform === 'win32') k = k.replace(/\//g, '\\').toLowerCase();
-  return k;
+  return k || path.sep; // the POSIX root '/' would otherwise become ''
 }
 
 function contains(projectPath, cwd) {
   const a = folderKey(projectPath);
   const b = folderKey(cwd);
-  return !!a && !!b && (b === a || b.startsWith(a + path.sep));
+  return !!a && !!b && (b === a || b.startsWith(a.endsWith(path.sep) ? a : a + path.sep));
 }
 
 class ProjectStore {

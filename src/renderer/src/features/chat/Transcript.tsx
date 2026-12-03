@@ -156,7 +156,7 @@ export function EmptySession({ s }: { s: SessionState }) {
         <h1 className="mb-1.5 text-[22px] font-semibold text-foreground">{s.meta.title || 'Nova sessão'}</h1>
         <p className="my-2 flex flex-wrap items-center gap-1.5">
           <span className="size-2 rounded-full" style={{ background: pm?.color }} />
-          {pm?.name || s.meta.provider} em <span className="font-mono text-[12.5px]">{s.meta.cwd}</span>
+          {s.meta.provider === 'api' ? `${s.meta.agentName || 'Agente de API'} (API)` : pm?.name || s.meta.provider} em <span className="font-mono text-[12.5px]">{s.meta.cwd}</span>
         </p>
         <p className="my-2 text-muted-foreground">
           Tudo o que o agente fizer aparece aqui ao vivo: o raciocínio, cada ferramenta com entrada e saída, e as estatísticas do turno.

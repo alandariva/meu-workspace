@@ -1,7 +1,8 @@
 // Every app-level dialog, driven by store state: new session (newSession), CLI details
-// (providerDialog) and confirmations (confirm).
+// (providerDialog), API agents (apiAgentDialog) and confirmations (confirm).
 import { NewSessionDialog } from './NewSessionDialog';
 import { ProviderDialog } from './ProviderDialog';
+import { ApiAgentDialog } from './ApiAgentDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 
 export function Dialogs() {
@@ -9,6 +10,7 @@ export function Dialogs() {
     <>
       <NewSessionDialog />
       <ProviderDialog />
+      <ApiAgentDialog />
       <ConfirmDialog />
     </>
   );

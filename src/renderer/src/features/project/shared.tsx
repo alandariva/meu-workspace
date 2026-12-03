@@ -2,13 +2,14 @@
 import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, PROVIDER_META, fmtRelative } from '@/lib/format';
-import type { ProviderId, ProviderInfo } from '@/store/types';
+import type { CliId, ProviderInfo } from '@/store/types';
 
-export const PROVIDERS: ProviderId[] = ['claude', 'codex', 'gemini'];
+/** The official CLIs (API agents are listed separately: app-store apiAgents). */
+export const PROVIDERS: CliId[] = ['claude', 'codex', 'gemini'];
 
 // Static class names (Tailwind only sees literal strings).
-export const PROV_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini' };
-export const PROV_TEXT: Record<string, string> = { claude: 'text-claude', codex: 'text-codex', gemini: 'text-gemini' };
+export const PROV_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini', api: 'bg-api' };
+export const PROV_TEXT: Record<string, string> = { claude: 'text-claude', codex: 'text-codex', gemini: 'text-gemini', api: 'text-api' };
 
 /** Colored status dot: blue pulsing while working, yellow pulsing when waiting for the user. */
 export function StateDot({ state, className, title }: { state: string | null | undefined; className?: string; title?: string }) {

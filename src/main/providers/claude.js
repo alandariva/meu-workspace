@@ -9,10 +9,21 @@
 // on stdin; every event (partial deltas, tool calls, usage, rate limits) comes
 // out on stdout. Control requests used here:
 //   initialize, interrupt, set_model, set_permission_mode,
-//   get_context_usage (the /context breakdown), get_usage (plan limits)
+//   get_context_usage (the /context breakdown), get_usage (plan limits),
+//   stop_task (stops a background task; kill_task is not supported)
 // and the CLI asks us `can_use_tool` for permission prompts.
 
+const fs = require('fs');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
+const attach = require('../attachments');
+const { TOOL_NAMES: KB_TOOLS } = require('../kb/schema');
+
+const TASK_OUTPUT_TAIL = 64 * 1024;
+// Inline attachment limits: the API takes images up to 5 MB (base64), and the whole request must
+// stay well under 32 MB. Anything bigger goes as a path the agent opens with Read.
+const INLINE_IMAGE_MAX = 3.75 * 1024 * 1024;
+const INLINE_PDF_MAX = 10 * 1024 * 1024;
+const INLINE_TOTAL_MAX = 20 * 1024 * 1024;
 
 const MODE_FLAGS = {
   ask: null,                       // CLI default: asks for anything not pre-approved
@@ -31,6 +42,7 @@ class ClaudeProvider extends BaseProvider {
     this.blocks = new Map();         // `${msgId}:${index}` -> { blockId, type, toolId, partial }
     this.msgState = new Map();       // msgId -> { texts: [], thinking: [] }
     this.toolNames = new Map();      // toolId -> name
+    this.taskOutputs = new Map();    // background task id -> output file (from the CLI, never from the renderer)
     this.currentMsgId = null;
     this.contextWindow = null;
     this.lastCost = 0;
@@ -59,12 +71,22 @@ class ClaudeProvider extends BaseProvider {
       if (this.meta.forkOnResume) args.push('--fork-session');
     }
     const ui = this.options.uiServer;
+    const kb = this.options.kbServer;
+    const servers = {};
+    const allowed = [];
     if (ui) {
       // workspace_ui: lets the agent show A2UI forms/cards in the app and wait for the answer.
-      args.push('--mcp-config', JSON.stringify({ mcpServers: { workspace_ui: { type: 'stdio', command: ui.command, args: ui.args, env: ui.env } } }));
+      servers.workspace_ui = { type: 'stdio', command: ui.command, args: ui.args, env: ui.env };
       // Asking the user a question should not itself need a permission prompt.
-      args.push('--allowedTools', 'mcp__workspace_ui__render_ui,mcp__workspace_ui__ask_user');
+      allowed.push('mcp__workspace_ui__render_ui', 'mcp__workspace_ui__ask_user');
     }
+    if (kb) {
+      // kb: the user's knowledge base; the agent reads and records notes on its own.
+      servers.kb = { type: 'stdio', command: kb.command, args: kb.args, env: kb.env };
+      allowed.push(...KB_TOOLS.map((t) => `mcp__kb__${t}`));
+    }
+    if (Object.keys(servers).length) args.push('--mcp-config', JSON.stringify({ mcpServers: servers }));
+    if (allowed.length) args.push('--allowedTools', allowed.join(','));
     return args;
   }
 
@@ -245,21 +267,53 @@ class ClaudeProvider extends BaseProvider {
     await this.start();
   }
 
-  async send(text) {
+  async send(text, attachments = []) {
     if (this.needsRestart && this.alive()) await this.restart();
     if (!this.alive()) await this.start();
+    const { content, shown } = this.userContent(text, attachments);
     this.busy = true;
     this.turnId = `t${++this.turnSeq}`;
     this.turnStartedAt = Date.now();
     this.event('turn.start', { turnId: this.turnId });
     this.status('running', 'Enviando mensagem…');
-    this.writeLine(this.proc, {
-      type: 'user',
-      message: { role: 'user', content: text },
-      parent_tool_use_id: null,
-      session_id: this.meta.nativeId || '',
-    });
+    const msg = (c) => ({ type: 'user', message: { role: 'user', content: c }, parent_tool_use_id: null, session_id: this.meta.nativeId || '' });
+    this.writeLine(this.proc, msg(content), shown && msg(shown));
     this.startPrepWatch();
+  }
+
+  // Prompt content: plain text, or (with attachments) image/PDF blocks in base64 plus a text block
+  // that lists the other files by path. `shown` is the same content with the base64 elided, for
+  // the raw-protocol log.
+  userContent(text, attachments) {
+    if (!attachments || !attachments.length) return { content: text, shown: null };
+    const blocks = [];
+    const shown = [];
+    const byPath = [];
+    let budget = INLINE_TOTAL_MAX;
+    for (const f of attachments) {
+      const image = attach.INLINE_IMAGE.has(f.mime);
+      const pdf = f.mime === 'application/pdf';
+      const max = image ? INLINE_IMAGE_MAX : pdf ? INLINE_PDF_MAX : 0;
+      if (!max) { byPath.push(f); continue; }
+      if (f.size > max || f.size > budget) {
+        byPath.push(f);
+        this.event('notice', { level: 'warn', text: `"${f.name}" é grande demais para ir junto com a mensagem (${(f.size / 1048576).toFixed(1)} MB); o caminho foi passado ao agente para ele abrir o arquivo.` });
+        continue;
+      }
+      let data;
+      try { data = fs.readFileSync(f.path).toString('base64'); } catch (e) {
+        this.event('notice', { level: 'error', text: `Não foi possível ler o anexo "${f.name}": ${e.message}` });
+        continue;
+      }
+      budget -= f.size;
+      const type = image ? 'image' : 'document';
+      blocks.push({ type, source: { type: 'base64', media_type: f.mime, data } });
+      shown.push({ type, source: { type: 'base64', media_type: f.mime, data: `<${data.length} caracteres base64: ${f.name}>` } });
+    }
+    const body = attach.joinText(text, attach.pathsBlock(byPath));
+    if (body) { blocks.push({ type: 'text', text: body }); shown.push({ type: 'text', text: body }); }
+    if (!blocks.length) throw new Error('Nenhum anexo pôde ser lido.');
+    return { content: blocks, shown };
   }
 
   async interrupt() {
@@ -526,7 +580,13 @@ class ClaudeProvider extends BaseProvider {
       case 'task_progress':
       case 'task_notification':
       case 'task_updated':
-        this.log('info', `${m.subtype}: ${m.description || m.summary || m.status || ''}`, 'subagentes');
+        this.log('info', `${m.subtype}: ${m.description || m.summary || m.status || m.patch?.status || ''}`, 'subagentes');
+        this.onTask(m);
+        return;
+      case 'background_tasks_changed':
+        this.event('bg.list', {
+          tasks: (Array.isArray(m.tasks) ? m.tasks : []).filter((t) => t && t.task_id).map((t) => compact({ taskId: t.task_id, taskType: t.task_type, description: t.description })),
+        });
         return;
       case 'thinking_tokens':
         this.log('debug', `thinking_tokens: ${JSON.stringify(m).slice(0, 300)}`);
@@ -541,6 +601,75 @@ class ClaudeProvider extends BaseProvider {
         return;
       default:
         this.log('debug', `system/${m.subtype}`);
+    }
+  }
+
+  // Background tasks (Bash run_in_background, background agents): system/task_* messages
+  onTask(m) {
+    const taskId = m.task_id;
+    if (!taskId) return;
+    switch (m.subtype) {
+      case 'task_started':
+        this.event('bg.start', compact({ taskId, toolId: m.tool_use_id, description: m.description, taskType: m.task_type, backgrounded: !!m.is_backgrounded }));
+        return;
+      case 'task_updated': {
+        const p = m.patch && typeof m.patch === 'object' ? m.patch : {};
+        const ev = compact({
+          taskId, status: p.status, endedAt: p.end_time,
+          description: typeof p.description === 'string' ? p.description : undefined,
+          error: typeof p.error === 'string' ? p.error : undefined,
+        });
+        if (Object.keys(ev).length > 1) this.event('bg.update', ev);
+        return;
+      }
+      case 'task_progress': {
+        const progress = progressText(m);
+        if (progress) this.event('bg.update', { taskId, progress });
+        return;
+      }
+      case 'task_notification':
+        if (m.output_file) this.taskOutputs.set(taskId, m.output_file);
+        this.event('bg.end', compact({ taskId, toolId: m.tool_use_id, status: m.status, summary: m.summary, outputFile: m.output_file }));
+        return;
+    }
+  }
+
+  async stopTask(taskId) {
+    if (!taskId) throw new Error('Tarefa não informada.');
+    if (!this.alive()) throw new Error('O processo do Claude não está em execução — a tarefa já foi encerrada.');
+    return this.control({ subtype: 'stop_task', task_id: String(taskId) }, 10000);
+  }
+
+  // Tail of a background task's output. Only files the CLI itself reported are read.
+  async taskOutput(taskId) {
+    const outputFile = this.taskOutputs.get(taskId);
+    if (!outputFile) throw new Error('Saída desta tarefa não encontrada.');
+    let fh;
+    try {
+      fh = await fs.promises.open(outputFile, 'r');
+    } catch (e) {
+      if (e.code === 'ENOENT') return { taskId, outputFile, size: 0, content: '', missing: true };
+      throw e;
+    }
+    try {
+      const { size } = await fh.stat();
+      const len = Math.min(size, TASK_OUTPUT_TAIL);
+      const buf = Buffer.alloc(len);
+      let read = 0;
+      while (read < len) {
+        const { bytesRead } = await fh.read(buf, read, len - read, size - len + read);
+        if (!bytesRead) break;
+        read += bytesRead;
+      }
+      let content = buf.subarray(0, read).toString('utf8');
+      const truncated = size > len;
+      if (truncated) {
+        const nl = content.indexOf('\n');
+        if (nl >= 0) content = content.slice(nl + 1);
+      }
+      return { taskId, outputFile, size, content, truncated };
+    } finally {
+      await fh.close().catch(() => {});
     }
   }
 
@@ -733,6 +862,14 @@ class ClaudeProvider extends BaseProvider {
           structured: m.tool_use_result && typeof m.tool_use_result === 'object' ? trimStructured(m.tool_use_result) : undefined,
           parentToolId: m.parent_tool_use_id || null,
         });
+        const bgId = m.tool_use_result && typeof m.tool_use_result === 'object' ? m.tool_use_result.backgroundTaskId : null;
+        if (bgId) {
+          const outputFile = parseOutputFile(stringify(c.content));
+          if (outputFile) {
+            this.taskOutputs.set(bgId, outputFile);
+            this.event('bg.update', { taskId: bgId, outputFile });
+          }
+        }
         if (!m.parent_tool_use_id) this.status('running', 'Processando resultado da ferramenta…');
       }
     }
@@ -804,6 +941,25 @@ function stringify(content) {
     return content.map((c) => (c.type === 'text' ? c.text : c.type === 'image' ? '[imagem]' : JSON.stringify(c))).join('\n');
   }
   return JSON.stringify(content, null, 2);
+}
+
+function compact(obj) {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined && v !== null));
+}
+
+// "Command running in background with ID: x. Output is being written to: C:\...\x.output. You will be notified ..."
+// The path may contain spaces, so prefer the one ending in ".output"; fall back to the next whitespace.
+function parseOutputFile(text) {
+  const m = /Output is being written to: (.+?\.output)(?=\.?(?:\s|$))/.exec(text) || /Output is being written to: (\S+?)\.?(?:\s|$)/.exec(text);
+  return m ? m[1].trim() : null;
+}
+
+// task_progress has no documented shape: take the most descriptive text available.
+function progressText(m) {
+  const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const text = [m.summary, m.description, m.message, m.status_detail, m.detail, m.progress].map(str).find(Boolean);
+  const toolUses = m.usage && typeof m.usage.tool_uses === 'number' ? `${m.usage.tool_uses} ferramenta(s)` : null;
+  return [text, str(m.last_tool_name), toolUses].filter(Boolean).join(' · ').slice(0, 500);
 }
 
 function trimStructured(obj) {

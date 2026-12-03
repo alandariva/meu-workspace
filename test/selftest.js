@@ -298,6 +298,190 @@ console.log('MCP status in the session');
   }).catch((e) => { console.error('  FAIL MCP async checks', e); process.exitCode = 1; });
 }
 
+console.log('Claude (background tasks)');
+{
+  const os = require('os');
+  const p = new ClaudeProvider(meta('claude'), {});
+  const ev = replay(p, 'claude-background-task.jsonl');
+  const fake = 'C:\\Fake\\tasks\\b1.output';
+  test('background_tasks_changed becomes bg.list (then empties)', () => {
+    const lists = kinds(ev, 'bg.list');
+    assert.deepStrictEqual(lists.map((e) => e.tasks), [[{ taskId: 'b1', taskType: 'local_bash', description: 'Run delayed echo in background' }], []]);
+  });
+  test('task_started becomes bg.start linked to the tool call', () => {
+    const s = kinds(ev, 'bg.start')[0];
+    assert.deepStrictEqual({ ...s, ts: 0 }, { kind: 'bg.start', ts: 0, taskId: 'b1', toolId: 'toolu_bg1', description: 'Run delayed echo in background', taskType: 'local_bash', backgrounded: true });
+  });
+  test('tool_result with backgroundTaskId yields the output file (path ends in .output)', () => {
+    assert.ok(kinds(ev, 'bg.update').some((e) => e.taskId === 'b1' && e.outputFile === fake));
+    assert.ok(kinds(ev, 'tool.end').some((e) => e.toolId === 'toolu_bg1'));
+  });
+  test('task_updated becomes bg.update with status and end time', () => {
+    const u = kinds(ev, 'bg.update').find((e) => e.status);
+    assert.strictEqual(u.status, 'completed');
+    assert.strictEqual(u.endedAt, 1796266661264);
+    assert.ok(!('progress' in u) && !('outputFile' in u));
+  });
+  test('task_notification becomes bg.end with summary and output file', () => {
+    const e = kinds(ev, 'bg.end')[0];
+    assert.strictEqual(e.taskId, 'b1');
+    assert.strictEqual(e.toolId, 'toolu_bg1');
+    assert.strictEqual(e.status, 'completed');
+    assert.strictEqual(e.outputFile, fake);
+    assert.match(e.summary, /exit code 0/);
+  });
+  test('task events are still logged under subagentes', () => assert.ok(kinds(ev, 'log').some((e) => e.source === 'subagentes' && /task_started/.test(e.text))));
+  test('output file remembered for the task', () => assert.strictEqual(p.taskOutputs.get('b1'), fake));
+
+  const ev2 = [];
+  p.removeAllListeners('event');
+  p.on('event', (e) => ev2.push(e));
+  p.onMessage({ type: 'system', subtype: 'task_updated', task_id: 'b2', patch: { status: 'killed', end_time: 5 } });
+  p.onMessage({ type: 'system', subtype: 'task_notification', task_id: 'b2', status: 'stopped', summary: 'stopped' });
+  p.onMessage({ type: 'system', subtype: 'task_progress', task_id: 'a1', description: 'Explorando o repo', last_tool_name: 'Grep', usage: { tool_uses: 3 } });
+  p.onMessage({ type: 'system', subtype: 'task_progress', task_id: 'a1' });
+  p.onMessage({ type: 'system', subtype: 'task_progress' });
+  p.onMessage({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't9', content: [{ type: 'text', text: 'Command running in background with ID: b9. Output is being written to: C:\\Users\\John Doe\\tasks\\b9.output. You will be notified when it completes.' }] }] }, parent_tool_use_id: null, tool_use_result: { backgroundTaskId: 'b9' } });
+  test('stopped task: killed status and stopped notification', () => {
+    assert.ok(kinds(ev2, 'bg.update').some((e) => e.taskId === 'b2' && e.status === 'killed' && e.endedAt === 5));
+    const end = kinds(ev2, 'bg.end').find((e) => e.taskId === 'b2');
+    assert.ok(end && end.status === 'stopped' && !('outputFile' in end));
+  });
+  test('task_progress is defensive and picks the best text', () => {
+    const prog = kinds(ev2, 'bg.update').filter((e) => 'progress' in e);
+    assert.strictEqual(prog.length, 1);
+    assert.strictEqual(prog[0].taskId, 'a1');
+    assert.match(prog[0].progress, /Explorando o repo/);
+    assert.match(prog[0].progress, /Grep/);
+  });
+  test('output path with spaces parsed from array tool_result content', () => assert.strictEqual(p.taskOutputs.get('b9'), 'C:\\Users\\John Doe\\tasks\\b9.output'));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-bg-'));
+  const small = path.join(dir, 'small.output');
+  fs.writeFileSync(small, 'linha 1\nlinha 2\n');
+  const big = path.join(dir, 'big.output');
+  const bigLines = Array.from({ length: 4000 }, (_, i) => `linha ${i} ${'x'.repeat(20)}`);
+  fs.writeFileSync(big, bigLines.join('\n') + '\n');
+  p.taskOutputs.set('small', small);
+  p.taskOutputs.set('big', big);
+  p.taskOutputs.set('gone', path.join(dir, 'missing.output'));
+  const stops = [];
+  p.alive = () => true;
+  p.control = async (req, timeoutMs) => { stops.push({ req, timeoutMs }); return {}; };
+  Promise.all([
+    p.taskOutput('small'), p.taskOutput('big'), p.taskOutput('gone'),
+    p.taskOutput('nope').then(() => null, (e) => e),
+    p.taskOutput('../../etc/passwd').then(() => null, (e) => e),
+    p.stopTask('b1'),
+  ]).then(([s, b, g, unknown, traversal]) => {
+    test('taskOutput returns a small file whole', () => assert.deepStrictEqual(s, { taskId: 'small', outputFile: small, size: 16, content: 'linha 1\nlinha 2\n', truncated: false }));
+    test('taskOutput tails a big file to 64 KB starting at a full line', () => {
+      assert.ok(b.truncated && b.size === fs.statSync(big).size);
+      assert.ok(Buffer.byteLength(b.content) <= 64 * 1024);
+      assert.ok(b.content.endsWith(`${bigLines[3999]}\n`));
+      assert.ok(bigLines.includes(b.content.split('\n')[0]), 'first line is partial');
+    });
+    test('taskOutput reports a missing file', () => assert.deepStrictEqual(g, { taskId: 'gone', outputFile: path.join(dir, 'missing.output'), size: 0, content: '', missing: true }));
+    test('taskOutput rejects unknown task ids (no arbitrary paths)', () => {
+      assert.ok(unknown instanceof Error && /não encontrada/.test(unknown.message));
+      assert.ok(traversal instanceof Error);
+    });
+    test('stopTask sends stop_task with a 10 s timeout', () => assert.deepStrictEqual(stops, [{ req: { subtype: 'stop_task', task_id: 'b1' }, timeoutMs: 10000 }]));
+    fs.rmSync(dir, { recursive: true, force: true });
+    const idle = new ClaudeProvider(meta('claude'), {});
+    return idle.stopTask('b1').then(() => null, (e) => e).then((e) => {
+      test('stopTask fails clearly when the CLI is not running', () => assert.ok(e instanceof Error && /não está em execução/.test(e.message)));
+      console.log(`  (async background-task checks done — ${passed} verificações)`);
+    });
+  }).catch((e) => { console.error('  FAIL background-task async checks', e); process.exitCode = 1; });
+}
+
+console.log('Codex (background terminals)');
+{
+  const { setTimeout: delay } = require('node:timers/promises');
+  const p = new CodexProvider({ ...meta('codex'), nativeId: 'th-bg' });
+  p.alive = () => true;
+  p.refreshMcp = async () => {};
+  const events = [];
+  const requests = [];
+  p.on('event', (ev) => events.push(ev));
+  p.writeLine = (_proc, req) => requests.push(req);
+  const reply = (method, params, result) => {
+    const req = requests.shift();
+    assert.equal(req?.method, `thread/backgroundTerminals/${method}`);
+    assert.deepStrictEqual(req.params, { threadId: 'th-bg', ...params });
+    p.onMessage({ id: req.id, result });
+  };
+  const terminal = (processId) => ({ processId, itemId: `item-${processId}`, command: `ping ${processId}`, cpuPercent: 0, rssKb: 4096, osPid: 123 });
+  const list = (data, nextCursor = null, params = {}) => reply('list', params, { data, nextCursor });
+  const yieldRpc = () => new Promise(setImmediate);
+  (async () => {
+    p.onNotification('item/completed', { item: { id: 'item-long', type: 'commandExecution', status: 'completed' } });
+    p.onNotification('turn/completed', { turn: { id: 'turn', status: 'completed' } });
+    assert.equal(requests.length, 1);
+    list([terminal('long')], 'next');
+    await yieldRpc();
+    list([terminal('short')], null, { cursor: 'next' });
+    await yieldRpc();
+    list([terminal('long'), terminal('short')]);
+    await p.backgroundRefresh;
+    test('paginated Codex terminals start once, linked to their items before bg.list', () => {
+      assert.deepStrictEqual(kinds(events, 'bg.start').map((e) => [e.taskId, e.toolId]), [['long', 'item-long'], ['short', 'item-short']]);
+      assert.ok(events.indexOf(kinds(events, 'bg.start')[1]) < events.indexOf(kinds(events, 'bg.list')[0]));
+      assert.deepStrictEqual(kinds(events, 'bg.update')[0].stats, { cpuPercent: 0, rssKb: 4096, osPid: 123 });
+      assert.deepStrictEqual(kinds(events, 'bg.list')[0].tasks.map(t => t.taskId), ['long', 'short']);
+    });
+    await delay(2100);
+    list([terminal('long')]);
+    await p.backgroundRefresh;
+    const stale = p.refreshBackgroundTerminals();
+    const stop = p.stopTask('long');
+    list([]);
+    reply('terminate', { processId: 'long' }, { terminated: true });
+    await yieldRpc();
+    list([]);
+    await Promise.all([stale, stop]);
+    test('Codex stop wins against in-flight poll, refreshes and clears polling when empty', () => {
+      const lists = kinds(events, 'bg.list');
+      assert.deepStrictEqual(lists.map((e) => e.tasks.length), [2, 2, 1, 0]);
+      const [end] = kinds(events, 'bg.end');
+      assert.equal(end.status, 'stopped');
+      assert.equal(end.taskId, 'long');
+      assert.ok(events.indexOf(end) < events.indexOf(lists.at(-1)));
+      assert.equal(p.backgroundPoll, null);
+    });
+    const rejected = assert.rejects(p.stopTask('gone'), /Não foi possível parar/);
+    reply('terminate', { processId: 'gone' }, { terminated: false });
+    await yieldRpc();
+    list([]);
+    await rejected;
+    const failing = p.refreshBackgroundTerminals();
+    p.onMessage({ id: requests.shift().id, error: { message: 'temporary error' } });
+    await failing;
+    test('Codex poll failures are logged at debug level without a notice', () => {
+      assert.ok(kinds(events, 'log').some(e => e.level === 'debug' && /temporary error/.test(e.text)));
+      assert.equal(kinds(events, 'notice').length, 0);
+    });
+    const pending = p.refreshBackgroundTerminals();
+    list([terminal('another')]);
+    await pending;
+    test('Codex exit cancels the next poll', () => {
+      assert.ok(p.backgroundPoll);
+      p.onExit(0);
+      assert.equal(p.backgroundPoll, null);
+    });
+    const closing = p.refreshBackgroundTerminals();
+    await p.dispose();
+    const before = kinds(events, 'bg.list').length;
+    list([terminal('late')]);
+    await closing;
+    test('Codex dispose ignores a late list response', () => {
+      assert.equal(kinds(events, 'bg.list').length, before);
+      assert.equal(p.backgroundPoll, null);
+    });
+  })().catch((e) => { p.onExit(1); console.error('  FAIL Codex background-terminal checks', e); process.exitCode = 1; });
+}
+
 console.log('Importing CLI sessions');
 {
   const os = require('os');
@@ -322,8 +506,154 @@ console.log('Importing CLI sessions');
   });
   const args = new ClaudeProvider({ ...meta('claude'), nativeId: 'abc-123', forkOnResume: true }, {}).buildArgs();
   test('claude resumes a fork with --fork-session', () => assert.ok(args.includes('--resume') && args.includes('--fork-session')));
+  const codexId = sm.createImported({ provider: 'codex', nativeId: 'cx-1', cwd: process.cwd(), title: 'cx' }, { items: [] }).id;
+  Promise.all([
+    sm.action(codexId, 'stopTask', 'b1').then(() => null, (e) => e),
+    sm.action(codexId, 'taskOutput', 'b1').then(() => null, (e) => e),
+    sm.action(a.id, 'taskOutput', 'b1').then(() => null, (e) => e),
+    sm.action(a.id, 'stopTask', '').then(() => null, (e) => e),
+  ]).then(async ([codex, codexOutput, notRunning, empty]) => {
+    test('Codex accepts stopTask and reports its unavailable output in pt-BR', () => {
+      assert.match(codex.message, /não está em execução/);
+      assert.match(codexOutput.message, /não disponibiliza a saída/);
+    });
+    const codexProvider = new CodexProvider(meta('codex'));
+    codexProvider.stopTask = async (taskId) => taskId;
+    sm.providers.set(codexId, codexProvider);
+    const stopped = await sm.action(codexId, 'stopTask', 'b1');
+    test('session manager forwards stopTask to a running Codex provider', () => assert.equal(stopped, 'b1'));
+    test('background task actions never start a CLI just to answer', () => {
+      assert.match(notRunning.message, /não encontrada/);
+      assert.ok(!sm.providers.has(a.id));
+    });
+    test('background task actions require a task id', () => assert.match(empty.message, /Tarefa não informada/));
+  }).catch((e) => { console.error('  FAIL session-manager background actions', e); process.exitCode = 1; });
   sm.flush && clearTimeout(sm.flushTimer);
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('Attachments');
+{
+  const os = require('os');
+  const attach = require('../src/main/attachments');
+  const { geminiPrompt } = require('../src/main/providers/gemini');
+  const { SessionManager } = require('../src/main/session-manager');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-attach-'));
+  const png = path.join(dir, 'shot.png');
+  fs.writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  const pdf = path.join(dir, 'doc.pdf');
+  fs.writeFileSync(pdf, '%PDF-1.4 fake');
+  const txt = path.join(dir, 'notas.txt');
+  fs.writeFileSync(txt, 'oi');
+  const big = path.join(dir, 'grande.jpg');
+  fs.writeFileSync(big, Buffer.alloc(4 * 1024 * 1024));
+  const files = attach.normalize([{ path: png, thumb: 'data:x' }, { path: pdf }, txt, { path: png }]);
+  test('normalize re-reads type and size, drops unknown fields and duplicates', () => {
+    assert.deepStrictEqual(files.map((f) => [f.name, f.mime, f.isImage]), [['shot.png', 'image/png', true], ['doc.pdf', 'application/pdf', false], ['notas.txt', 'text/plain', false]]);
+    assert.strictEqual(files[0].size, 16);
+    assert.ok(!('thumb' in files[0]));
+  });
+  test('normalize rejects missing files, folders and relative paths', () => {
+    assert.throws(() => attach.normalize([{ path: path.join(dir, 'nada.png') }]));
+    assert.throws(() => attach.normalize([dir]), /Não é um arquivo/);
+    assert.throws(() => attach.normalize(['relativo.png']), /Caminho inválido/);
+    assert.deepStrictEqual(attach.normalize(undefined), []);
+  });
+  const saved = attach.saveBytes(dir, 'sess-1', 'a/b:c', new Uint8Array([1, 2, 3]));
+  test('pasted bytes are saved under attachments/<session> with an extension', () => {
+    assert.strictEqual(path.dirname(saved.path), path.join(dir, 'attachments', 'sess-1'));
+    assert.match(path.basename(saved.path), /^\d{13}-a_b_c\.png$/);
+    assert.strictEqual(saved.name, 'a_b_c.png', 'the timestamp prefix is not shown');
+    assert.strictEqual(saved.size, 3);
+    assert.throws(() => attach.saveBytes(dir, '../x', 'a.png', new Uint8Array([1])), /Sessão inválida/);
+  });
+
+  const cl = new ClaudeProvider(meta('claude'), {});
+  const clEvents = [];
+  cl.on('event', (e) => clEvents.push(e));
+  test('claude: no attachments keeps the plain string content', () => assert.deepStrictEqual(cl.userContent('oi', []), { content: 'oi', shown: null }));
+  const bigFile = attach.describe(big);
+  const { content, shown } = cl.userContent('veja', [...files, bigFile]);
+  test('claude: image and PDF go inline as base64 blocks, other files as paths in the text', () => {
+    assert.deepStrictEqual(content.map((b) => b.type), ['image', 'document', 'text']);
+    assert.deepStrictEqual(content[0].source, { type: 'base64', media_type: 'image/png', data: fs.readFileSync(png).toString('base64') });
+    assert.strictEqual(content[1].source.media_type, 'application/pdf');
+    assert.strictEqual(content[2].text, `veja\n\nArquivos anexados:\n- ${txt}\n- ${big}`);
+  });
+  test('claude: an image over the inline limit becomes a path with a notice', () => assert.ok(kinds(clEvents, 'notice').some((e) => /grande\.jpg/.test(e.text))));
+  test('claude: the raw log copy has the base64 elided', () => {
+    assert.match(shown[0].source.data, /^<\d+ caracteres base64: shot\.png>$/);
+    assert.strictEqual(shown[2].text, content[2].text);
+  });
+  test('claude: only images and empty text sends no empty text block', () => assert.deepStrictEqual(cl.userContent('', [files[0]]).content.map((b) => b.type), ['image']));
+  const written = [];
+  cl.alive = () => true;
+  cl.startPrepWatch = () => {};
+  cl.proc = { stdin: { destroyed: false, write: (l) => written.push(l), on() {} } };
+  const clSend = cl.send('', [files[0]]).then(() => {
+    test('claude: send writes the content array on stdin and logs the elided line', () => {
+      const msg = JSON.parse(written[0]);
+      assert.strictEqual(msg.message.content[0].type, 'image');
+      const raw = kinds(clEvents, 'raw').find((e) => e.dir === 'out');
+      assert.ok(raw && !raw.line.includes(content[0].source.data) && /caracteres base64/.test(raw.line));
+    });
+  });
+
+  const cx = new CodexProvider({ ...meta('codex'), nativeId: 'th' });
+  const rpcs = [];
+  cx.alive = () => true;
+  cx.threadId = 'th';
+  cx.rpc = async (method, params) => { rpcs.push({ method, params }); return { turn: { id: 'tu1' } }; };
+  const cxSend = cx.send('analise', files).then(() => cx.send('só texto')).then(() => cx.send('', [files[0]])).then(() => {
+    test('codex: images as localImage items, other files as paths in the text item', () => {
+      assert.deepStrictEqual(rpcs[0].params.input, [
+        { type: 'text', text: `analise\n\nArquivos anexados:\n- ${pdf}\n- ${txt}`, text_elements: [] },
+        { type: 'localImage', path: png },
+      ]);
+    });
+    test('codex: plain text input unchanged without attachments', () => assert.deepStrictEqual(rpcs[1].params.input, [{ type: 'text', text: 'só texto', text_elements: [] }]));
+    test('codex: image-only message has no empty text item', () => assert.deepStrictEqual(rpcs[2].params.input, [{ type: 'localImage', path: png }]));
+  });
+
+  const inCwd = { path: path.join(process.cwd(), 'package.json'), name: 'package.json', mime: 'application/json', size: 1, isImage: false };
+  const spaced = { path: path.join(dir, 'com espaço.txt'), name: 'com espaço.txt', mime: 'text/plain', size: 1, isImage: false };
+  const g = geminiPrompt('resuma', [inCwd, files[0], spaced], process.cwd());
+  test('gemini: @-references with forward slashes, folders outside the cwd included', () => {
+    assert.strictEqual(g.prompt, `resuma\n\n@${inCwd.path.replace(/\\/g, '/')} @${png.replace(/\\/g, '/')}\n\nArquivos anexados:\n- ${spaced.path}`);
+    assert.deepStrictEqual(g.dirs, [dir]);
+    assert.deepStrictEqual(geminiPrompt('oi', [], process.cwd()), { prompt: 'oi', dirs: [] });
+  });
+
+  const smDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-attach-sm-'));
+  const sm = new SessionManager({ userData: smDir, emit: () => {}, getCommandPath: (p) => p });
+  const sid = sm.createImported({ provider: 'claude', nativeId: 'n-1', cwd: process.cwd(), title: 'Nova sessão' }, { items: [] }).id;
+  sm.metas.get(sid).title = 'Nova sessão';
+  const calls = [];
+  sm.providers.set(sid, { send: async (...args) => { calls.push(args); } });
+  const smSend = (async () => {
+    await sm.send(sid, '', [{ path: png, thumb: 'x' }]);
+    await sm.send(sid, 'oi');
+    const empty = await sm.send(sid, '  ', []).then(() => null, (e) => e);
+    const pasted = sm.saveAttachment(sid, 'imagem-colada.png', new Uint8Array([9]));
+    test('session manager: attachments-only message is sent and titles the session', () => {
+      assert.strictEqual(calls[0][0], '');
+      assert.deepStrictEqual(calls[0][1].map((f) => f.path), [png]);
+      assert.strictEqual(sm.metas.get(sid).title, 'Anexo: shot.png');
+    });
+    test('session manager: text-only send keeps the one-argument call', () => assert.deepStrictEqual(calls[1], ['oi']));
+    test('session manager: empty message is rejected', () => assert.match(empty.message, /Mensagem vazia/));
+    test('session manager: pasted image saved in the session folder, removed with the session', () => {
+      assert.ok(fs.existsSync(pasted.path) && pasted.path.startsWith(path.join(smDir, 'attachments', sid)));
+    });
+    sm.providers.delete(sid);
+    await sm.remove(sid);
+    test('session manager: removing the session deletes its pasted files', () => assert.ok(!fs.existsSync(path.join(smDir, 'attachments', sid))));
+  })();
+  Promise.all([clSend, cxSend, smSend]).then(() => {
+    clearTimeout(sm.flushTimer);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(smDir, { recursive: true, force: true });
+  }).catch((e) => { console.error('  FAIL attachment checks', e); process.exitCode = 1; });
 }
 
 console.log('Utilities');

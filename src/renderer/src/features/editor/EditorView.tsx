@@ -33,7 +33,7 @@ export function EditorView() {
   const tabs = useApp((s) => s.tabs);
   // While the chat tab is in front this view is hidden but stays mounted on the last file.
   const last = useRef<string | null>(null);
-  if (activeTab !== 'chat') last.current = activeTab;
+  if (activeTab !== 'chat' && activeTab !== 'kb') last.current = activeTab;
   else if (last.current && !tabs.includes(last.current)) last.current = tabs[tabs.length - 1] || null;
   const path = last.current;
   if (!path) return null;

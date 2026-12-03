@@ -8,12 +8,13 @@ import {
 } from 'lucide-react';
 import * as A from '@/store/actions';
 import type { NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
-import { fmtClock, fmtMs, fmtTokens, fmtUsd, PROVIDER_META, truncate } from '@/lib/format';
+import { fmtClock, fmtMs, fmtTokens, fmtUsd, PROVIDER_META, truncate, sessionAgentLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { splitUsage } from '@/lib/usage';
 import { useChatSession, useItemCtx } from './context';
 import { ASSISTANT_PARTS, USER_PARTS } from './parts';
 import { UiSurface } from './a2ui';
+import { AttachmentList } from './attachments';
 
 function CopyMessage() {
   const copied = useAuiState((s) => s.message.isCopied);
@@ -41,9 +42,12 @@ export function UserMessage() {
         {who}<span>· {fmtClock(item.ts)}</span>
         <CopyMessage />
       </div>
-      <div className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-2.5 break-words whitespace-pre-wrap">
-        <MessagePrimitive.Parts components={USER_PARTS} />
-      </div>
+      {item.attachments?.length ? <AttachmentList items={item.attachments} large className="mb-1.5" /> : null}
+      {item.text || !item.attachments?.length ? (
+        <div className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-2.5 break-words whitespace-pre-wrap">
+          <MessagePrimitive.Parts components={USER_PARTS} />
+        </div>
+      ) : null}
     </MessagePrimitive.Root>
   );
 }
@@ -59,7 +63,7 @@ export function AssistantMessage() {
     <MessagePrimitive.Root className="group/msg mt-2">
       <div className="mt-2.5 mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
         <span className="size-2 rounded-full" style={{ background: pm?.color }} />
-        <span>{pm?.short || s?.meta.provider}{model ? ` · ${model}` : ''} · {fmtClock(item.ts)}</span>
+        <span>{s ? sessionAgentLabel(s.meta) : pm?.short}{model ? ` · ${model}` : ''} · {fmtClock(item.ts)}</span>
         <CopyMessage />
       </div>
       <MessagePrimitive.Parts components={ASSISTANT_PARTS} unstable_showEmptyOnNonTextEnd={false} />

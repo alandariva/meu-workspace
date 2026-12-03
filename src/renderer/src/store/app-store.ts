@@ -5,7 +5,7 @@
 // subscribe to that number (useSession) and read the mutable object. Inside the transcript,
 // memoized components also compare each item/part `v` to skip work.
 import { create } from 'zustand';
-import type { ExternalState, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
+import type { ApiAgent, ApiKind, ApiKindInfo, CliId, ExternalState, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
@@ -25,14 +25,20 @@ export interface AppState {
   projectSort: 'activity' | 'name';
   external: Record<string, ExternalState>;
   tabs: string[];                 // open file paths
-  activeTab: string;              // 'chat' or a file path
+  activeTab: string;              // 'chat', 'kb' (knowledge base page) or a file path
+  kbOpen: boolean;                // the knowledge base tab is open
   dirtyFiles: string[];
   mcpOpen: boolean;
   drawer: { open: boolean; tab: DrawerTab };
   panels: { sidebar: boolean; inspector: boolean };
   commandOpen: boolean;
-  newSession: null | { provider?: ProviderId; cwd?: string };
-  providerDialog: ProviderId | null;
+  newSession: null | { provider?: ProviderId; cwd?: string; agentId?: string };
+  providerDialog: CliId | null;
+  apiAgents: ApiAgent[];
+  apiKinds: Partial<Record<ApiKind, ApiKindInfo>>;
+  keychain: boolean;              // API keys encrypted by the OS keychain
+  /** API agents dialog: the list, or the form for a new (no id) / existing agent. */
+  apiAgentDialog: null | { mode: 'list' } | { mode: 'edit'; id?: string; kind?: ApiKind; back?: 'list' | 'newSession'; cwd?: string };
   confirm: ConfirmRequest | null;
   ticks: Record<string, number>;  // per-session change counter
   listTick: number;               // sidebar / project page relevant changes
@@ -54,6 +60,7 @@ export const useApp = create<AppState>(() => ({
   external: {},
   tabs: [],
   activeTab: 'chat',
+  kbOpen: false,
   dirtyFiles: [],
   mcpOpen: false,
   drawer: { open: false, tab: 'raw' },
@@ -61,6 +68,10 @@ export const useApp = create<AppState>(() => ({
   commandOpen: false,
   newSession: null,
   providerDialog: null,
+  apiAgents: [],
+  apiKinds: {},
+  keychain: true,
+  apiAgentDialog: null,
   confirm: null,
   ticks: {},
   listTick: 0,

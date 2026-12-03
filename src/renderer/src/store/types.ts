@@ -2,7 +2,9 @@
 // performance): every change bumps a version number (`version` on the session, `v` on items and
 // parts). Components re-render by selecting those numbers — see store/app-store.ts.
 
-export type ProviderId = 'claude' | 'codex' | 'gemini';
+export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api';
+/** The official CLIs (subscriptions); 'api' sessions use an API agent instead. */
+export type CliId = 'claude' | 'codex' | 'gemini';
 export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
 
 export interface SessionMeta {
@@ -25,16 +27,32 @@ export interface SessionMeta {
   forkOnResume?: boolean;
   forkedFrom?: string;
   logFile?: string;
+  // provider 'api': the API agent this session uses (name/kind copied for display)
+  agentId?: string;
+  agentName?: string;
+  agentKind?: ApiKind;
 }
+
+// ---- API agents (OpenAI / Anthropic / Ollama with an API key) ------------------------------
+export type ApiKind = 'openai' | 'anthropic' | 'ollama';
+/** An API agent as the main process shows it: the key itself never reaches the renderer. */
+export interface ApiAgent {
+  id: string; name: string; kind: ApiKind; baseUrl: string; model: string; systemPrompt: string;
+  hasKey: boolean; keyHint?: string; keyEncrypted?: boolean; createdAt: number; updatedAt: number;
+}
+/** Form data sent to save: apiKey undefined keeps the saved key, '' removes it. */
+export interface ApiAgentDraft { id?: string; name: string; kind: ApiKind; baseUrl?: string; model?: string; systemPrompt?: string; apiKey?: string | null }
+export interface ApiKindInfo { label: string; defaultBaseUrl: string; needsKey: boolean }
+export interface ApiModel { id: string; label: string; contextWindow?: number | null; maxOutput?: number | null; description?: string }
 
 export interface Project { id: string; name: string; path: string; createdAt: number; pinned?: boolean }
 
 export interface ProviderInfo {
-  id: ProviderId; name: string; vendor: string; installed: boolean; path: string | null; version: string | null;
+  id: CliId; name: string; vendor: string; installed: boolean; path: string | null; version: string | null;
   auth: { loggedIn: boolean | null; method?: string | null; plan?: string; tier?: string; email?: string; expiresAt?: string; detail?: string; error?: string } | null;
   installHint: string; loginHint: string;
 }
-export type Providers = Partial<Record<ProviderId, ProviderInfo>>;
+export type Providers = Partial<Record<CliId, ProviderInfo>>;
 
 // ---- transcript -------------------------------------------------------------------------
 export interface TextPart { type: 'text'; blockId: string; text: string; label?: string | null; startedAt: number; endedAt?: number; done: boolean; v: number; parent?: string }
@@ -44,6 +62,16 @@ export interface ToolPart {
   liveOutput?: string; output?: string; isError?: boolean; exitCode?: number | null; structured?: any;
   startedAt: number; endedAt?: number; durationMs?: number; done: boolean; interrupted?: boolean; v: number;
   children?: Part[]; parent?: string;
+  bgTaskId?: string; bgStatus?: BgStatus;   // the call left a background task running
+}
+
+// ---- background tasks (Claude: Bash run_in_background, background agents) ------------------
+// 'lost': the CLI process ended (or the app restarted) while the task was still running.
+export type BgStatus = 'running' | 'completed' | 'failed' | 'killed' | 'stopped' | 'lost' | string;
+export interface BgTask {
+  id: string; toolId?: string; type?: string; description: string; command?: string;
+  status: BgStatus; startedAt: number; endedAt?: number; summary?: string; progress?: string; outputFile?: string;
+  stats?: { cpuPercent: number | null; rssKb: number | null; osPid: number | null };
 }
 export type Part = TextPart | ThinkingPart | ToolPart;
 
@@ -53,7 +81,9 @@ export interface TurnStats {
   wallMs?: number; prepMs?: number; timeToRequestMs?: number; usage?: any; denials?: number;
 }
 
-export interface UserItem { type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' }
+/** A file attached to a prompt (thumb: small data-URL preview for images, made by the main process). */
+export interface Attachment { path: string; name: string; mime: string; size: number; isImage: boolean; thumb?: string }
+export interface UserItem { type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli'; attachments?: Attachment[] }
 export interface AssistantItem { type: 'assistant'; id: string; ts: number; parts: Part[]; v: number; turnId?: string; stats?: TurnStats }
 export interface NoticeItem { type: 'notice'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; v: number }
 export type UiStatus = 'pending' | 'shown' | 'submitted' | 'dismissed' | 'timeout' | 'cancelled' | 'expired' | 'error';
@@ -95,6 +125,7 @@ export interface SessionState {
   raw: { ts: number; dir: 'in' | 'out' | 'err'; line: string }[];
   logs: { ts: number; level: string; source?: string; text: string }[];
   suggestion: string | null;
+  bgTasks: BgTask[];        // oldest first; finished ones are kept (capped) for reference
   remote?: { available?: boolean; autoEnable?: boolean; enabled?: boolean; state?: string; url?: string | null; bridgeSessionId?: string | null; ts?: number };
   startup?: { phases: Record<string, number>; readyMs?: number; mcpWaitMs?: number; prepMs?: number; pendingAtStart?: string[] };
   // series for charts
@@ -117,8 +148,20 @@ export interface ExternalSession {
 }
 export interface ExternalState { loading: boolean; sessions: ExternalSession[]; errors?: Record<string, string>; scannedAt?: number }
 
+// ---- knowledge base (src/main/kb) ----------------------------------------------------
+export interface KbStatus {
+  enabled: boolean; dir: string; defaultDir: string; error: string | null; today: string;
+  ready?: boolean; git?: boolean; notas?: number; porTipo?: Record<string, number>; tarefasAbertas?: number;
+}
+export interface KbNote {
+  path: string; slug: string; tipo: string | null; titulo: string; resumo: string | null; projeto: string | null;
+  dono: 'ia' | 'humano'; status: string | null; tags: string[]; fields: Record<string, any>; atualizado: string | null; mtime: number;
+}
+export interface KbTask { path: string; line: number; id: string | null; texto: string; feito: boolean; prazo: string | null; slug: string; titulo: string; projeto: string | null }
+export interface KbCommit { sha: string; autor: string; ia: boolean; ts: number; assunto: string; arquivos: string[] }
+
 export interface Settings {
-  paths?: Partial<Record<ProviderId, string>>; defaultCwd?: string | null; recentFolders?: string[];
+  paths?: Partial<Record<CliId, string>>; defaultCwd?: string | null; recentFolders?: string[];
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>; [k: string]: any;
 }

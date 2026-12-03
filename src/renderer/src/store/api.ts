@@ -1,6 +1,6 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
-import type { ExternalSession, ExternalState, Project, Providers, SessionMeta, Settings, WsEvent } from './types';
+import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, Providers, SessionMeta, Settings, WsEvent } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -9,10 +9,10 @@ export interface WorkspaceApi {
   detectProviders(force?: boolean): Promise<Providers>;
 
   listSessions(): Promise<SessionMeta[]>;
-  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean }): Promise<SessionMeta>;
+  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string }): Promise<SessionMeta>;
   loadSession(id: string): Promise<{ meta: SessionMeta; snapshot: any }>;
   startSession(id: string): Promise<boolean>;
-  send(id: string, text: string): Promise<SessionMeta>;
+  send(id: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
   interrupt(id: string): Promise<void>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
@@ -24,6 +24,13 @@ export interface WorkspaceApi {
   openLog(id: string): Promise<void>;
   resolveUi(requestId: string, result: any): Promise<boolean>;
 
+  // API agents (keys stay in the main process)
+  listApiAgents(): Promise<{ agents: ApiAgent[]; kinds: Record<ApiKind, ApiKindInfo>; keychain: boolean }>;
+  saveApiAgent(agent: ApiAgentDraft): Promise<ApiAgent>;
+  removeApiAgent(id: string): Promise<boolean>;
+  /** Models of a saved agent ({ id }) or of an unsaved form (kind/baseUrl/apiKey); also tests the connection. */
+  apiAgentModels(draft: Partial<ApiAgentDraft>): Promise<ApiModel[]>;
+
   listProjects(): Promise<Project[]>;
   addProject(folder: string, name?: string): Promise<Project>;
   updateProject(id: string, patch: Partial<Project>): Promise<Project>;
@@ -32,6 +39,11 @@ export interface WorkspaceApi {
   importHistory(desc: ExternalSession & { fork?: boolean }): Promise<SessionMeta>;
 
   pickFolder(defaultPath?: string): Promise<string | null>;
+  pickAttachments(defaultPath?: string): Promise<Attachment[]>;
+  describeAttachments(paths: string[]): Promise<Attachment[]>;
+  saveAttachment(id: string, name: string, bytes: Uint8Array): Promise<Attachment>;
+  /** Real path of a dropped/pasted File ('' for clipboard data with no file behind it). */
+  pathForFile(file: File): string;
   listDir(dir: string): Promise<{ name: string; path: string; dir: boolean; heavy: boolean; hidden: boolean }[]>;
   readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
   writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;
@@ -47,6 +59,24 @@ export interface WorkspaceApi {
   termKill(id: string): Promise<void>;
   onTermData(cb: (msg: { id: string; data: string }) => void): () => void;
   onTermExit(cb: (msg: { id: string; exitCode: number; signal?: number }) => void): () => void;
+
+  // knowledge base (one vault, see src/main/kb)
+  kbStatus(): Promise<KbStatus>;
+  kbConfigure(patch: { enabled?: boolean; dir?: string | null }): Promise<KbStatus>;
+  kbList(): Promise<KbNote[]>;
+  kbRead(rel: string): Promise<{ path: string; text: string; doc: KbNote; backlinks: { path: string; slug: string; titulo: string; tipo: string | null }[] }>;
+  kbSave(rel: string, text: string): Promise<{ status: string; path: string }>;
+  kbCreate(opts: { tipo: string; titulo: string; resumo?: string; projeto?: string }): Promise<string>;
+  kbDiary(date?: string): Promise<string>;
+  kbDelete(rel: string): Promise<{ status: string }>;
+  kbSearch(q: string, opts?: { tipo?: string; projeto?: string; limite?: number }): Promise<KbNote[]>;
+  kbTasks(filters?: { abertas?: boolean | null; ate?: string; projeto?: string }): Promise<KbTask[]>;
+  kbToggleTask(rel: string, line: number, done: boolean): Promise<{ status: string }>;
+  kbHistory(limit?: number): Promise<KbCommit[]>;
+  kbShow(sha: string): Promise<string>;
+  kbRevert(sha: string): Promise<string>;
+  kbOpenFolder(rel?: string): Promise<string>;
+  onKbChanged(cb: (c: { paths: string[]; author?: string; sessionId?: string | null; all?: boolean }) => void): () => void;
 
   debugCapture(file: string): Promise<string>;
   onEvents(cb: (batch: WsEvent[]) => void): () => void;

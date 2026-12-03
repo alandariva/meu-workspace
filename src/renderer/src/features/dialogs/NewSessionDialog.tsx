@@ -1,14 +1,15 @@
 // "Nova sessão": choose the CLI (subscription), the folder (or a project), model, reasoning
-// effort, permission mode and, for Claude, Remote Control. Opened through actions.openNewSession().
-import { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Folder, FolderSearch, Loader2 } from 'lucide-react';
+// effort, permission mode and, for Claude, Remote Control — or an API agent (OpenAI / Anthropic /
+// Ollama with an API key) instead of a CLI. Opened through actions.openNewSession().
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Folder, FolderSearch, Loader2, Plus, Settings2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { DEFAULT_MODELS, EFFORTS, PERMISSION_MODES, PROVIDER_META, basename } from '@/lib/format';
+import { API_KIND_META, DEFAULT_MODELS, EFFORTS, PERMISSION_MODES, PROVIDER_META, basename } from '@/lib/format';
 import { folderKey, projectFor } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { PermissionMode, ProviderId, Providers } from '@/store/types';
+import type { ApiModel, CliId, PermissionMode, ProviderId, Providers } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -19,12 +20,12 @@ import { PROVIDERS, ProviderDot } from '@/features/project/shared';
 
 const OTHER = '__other__';
 
-type Preset = { provider?: ProviderId; cwd?: string };
+type Preset = { provider?: ProviderId; cwd?: string; agentId?: string };
 
 const fieldLabel = 'text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase';
 const hintCls = 'text-xs text-muted-foreground [&_code]:rounded [&_code]:bg-surface-3 [&_code]:px-1 [&_code]:font-mono [&_code]:text-[11.5px] [&_code]:text-text-2';
 
-function providerLine(p: Providers[ProviderId] | undefined) {
+function providerLine(p: Providers[CliId] | undefined) {
   if (!p) return { text: 'verificando…', cls: 'text-muted-foreground' };
   if (!p.installed) return { text: 'não instalado', cls: 'text-err' };
   if (p.auth?.loggedIn === false) return { text: 'não logado', cls: 'text-warn' };
@@ -35,9 +36,13 @@ function NewSessionForm({ preset }: { preset: Preset }) {
   const providers = useApp((s) => s.providers);
   const settings = useApp((s) => s.settings);
   const projects = useApp((s) => s.projects);
+  const apiAgents = useApp((s) => s.apiAgents);
   const firstReady = PROVIDERS.find((id) => providers?.[id]?.installed) || 'claude';
 
-  const [provider, setProvider] = useState<ProviderId>(preset.provider || firstReady);
+  const presetAgent = preset.agentId && apiAgents.some((a) => a.id === preset.agentId) ? preset.agentId : apiAgents[0]?.id || '';
+  const [provider, setProvider] = useState<ProviderId>(preset.provider === 'api' && !presetAgent ? firstReady : preset.provider || firstReady);
+  const [agentId, setAgentId] = useState(presetAgent);
+  const [apiModels, setApiModels] = useState<{ agentId: string; models: ApiModel[]; error?: string } | null>(null);
   const [cwd, setCwdState] = useState(preset.cwd || settings.defaultCwd || '');
   const [model, setModel] = useState('default');
   const [effort, setEffort] = useState('default');
@@ -53,10 +58,29 @@ function NewSessionForm({ preset }: { preset: Preset }) {
   const proj = useMemo(() => (folder ? projectFor(folder, projects) : null), [folder, projects]);
   const subOf = proj && folderKey(proj.path) !== folderKey(folder) ? proj : null;
   const recent = (settings.recentFolders || []).slice(0, 8);
-  const p = providers?.[provider];
+  const p = provider === 'api' ? undefined : providers?.[provider];
+  const agent = provider === 'api' ? apiAgents.find((a) => a.id === agentId) || null : null;
+
+  // API agents: their model list comes from the API (fetched when the agent is picked).
+  useEffect(() => {
+    if (provider !== 'api' || !agentId || apiModels?.agentId === agentId) return;
+    let live = true;
+    api.apiAgentModels({ id: agentId })
+      .then((models) => { if (live) setApiModels({ agentId, models }); })
+      .catch((e) => { if (live) setApiModels({ agentId, models: [], error: e?.message || String(e) }); });
+    return () => { live = false; };
+  }, [provider, agentId, apiModels?.agentId]);
+  const modelOptions = provider === 'api'
+    ? [
+      { id: 'default', label: agent?.model ? `Padrão do agente (${agent.model})` : 'Padrão do agente' },
+      ...(apiModels?.agentId === agentId ? apiModels.models.filter((m) => m.id !== agent?.model).map((m) => ({ id: m.id, label: m.label && m.label !== m.id ? `${m.label} · ${m.id}` : m.id })) : []),
+    ]
+    : DEFAULT_MODELS[provider];
 
   const setCwd = (f: string) => { setCwdState(f); setInvalid(false); };
   const pickProvider = (id: ProviderId) => { setProvider(id); setModel('default'); setEffort('default'); setError(null); };
+  const pickAgent = (id: string) => { pickProvider('api'); setAgentId(id); };
+  const newAgent = () => { setApp({ newSession: null, apiAgentDialog: { mode: 'edit', back: 'newSession', cwd: folder || undefined } }); };
   const choose = async () => {
     const f = await api.pickFolder(folder || undefined);
     if (f) setCwd(f);
@@ -64,12 +88,15 @@ function NewSessionForm({ preset }: { preset: Preset }) {
 
   const create = async () => {
     if (!folder) { setInvalid(true); cwdRef.current?.focus(); return; }
+    if (provider === 'api' && !agent) { setError('Escolha um agente de API (ou crie um).'); return; }
+    if (provider === 'api' && model === 'default' && !agent?.model) { setError(`O agente "${agent?.name}" não tem modelo padrão: escolha um modelo.`); return; }
     setBusy(true);
     setError(null);
     try {
       await A.createSession({
         provider, cwd: folder, model, effort, permissionMode, addProject,
         ...(provider === 'claude' ? { remoteControl } : {}),
+        ...(provider === 'api' ? { agentId } : {}),
       });
     } catch (e: any) {
       setBusy(false);
@@ -82,6 +109,12 @@ function NewSessionForm({ preset }: { preset: Preset }) {
   else if (p && p.auth?.loggedIn === false) authHint = <>Faça login no terminal: <code>{p.loginHint}</code>.</>;
   else if (provider === 'codex') authHint = 'A lista completa de modelos do Codex aparece no seletor depois que a sessão inicia.';
   else if (provider === 'gemini') authHint = 'Integração experimental: usa o modo headless (stream-json) do Gemini CLI, um processo por mensagem.';
+  else if (agent) {
+    authHint = agent.kind === 'ollama'
+      ? <>Modelo local via Ollama ({agent.baseUrl || 'localhost:11434'}). O app roda o agente: ler, buscar e editar arquivos e rodar comandos na pasta, pedindo permissão conforme o modo.</>
+      : <>Usa a API da {API_KIND_META[agent.kind]?.name} com a chave do agente: <b className="font-medium text-text-2">cobrança por token</b>, não pela assinatura. O app roda o agente: ler, buscar e editar arquivos e rodar comandos na pasta, pedindo permissão conforme o modo.</>;
+    if (apiModels?.agentId === agentId && apiModels.error) authHint = <>{authHint} <span className="text-warn">Não foi possível listar os modelos: {apiModels.error}</span></>;
+  }
 
   return (
     <>
@@ -93,7 +126,7 @@ function NewSessionForm({ preset }: { preset: Preset }) {
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-1">
         {/* agent / subscription */}
         <div className="flex flex-col gap-1.5">
-          <div className={fieldLabel}>Assinatura / agente</div>
+          <div className={fieldLabel}>Assinatura (CLI)</div>
           <div role="radiogroup" aria-label="Agente" className="grid grid-cols-3 gap-2.5">
             {PROVIDERS.map((id) => {
               const info = providers?.[id];
@@ -118,6 +151,45 @@ function NewSessionForm({ preset }: { preset: Preset }) {
                 </button>
               );
             })}
+          </div>
+          <div className="mt-1 flex items-center gap-2">
+            <div className={fieldLabel}>Agentes de API</div>
+            <span className="flex-1" />
+            <Button type="button" size="xs" variant="ghost" className="h-6 text-xs text-muted-foreground" onClick={() => setApp({ newSession: null, apiAgentDialog: { mode: 'list' } })}>
+              <Settings2 /> Gerenciar
+            </Button>
+          </div>
+          <div role="radiogroup" aria-label="Agente de API" className="grid grid-cols-3 gap-2.5">
+            {apiAgents.map((a) => {
+              const sel = provider === 'api' && agentId === a.id;
+              const noKey = a.kind !== 'ollama' && !a.hasKey && !a.baseUrl;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={sel}
+                  onClick={() => pickAgent(a.id)}
+                  className={cn(
+                    'flex min-w-0 flex-col rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors outline-none hover:border-border-strong focus-visible:border-ring',
+                    sel && 'border-info shadow-[inset_0_0_0_1px_var(--info)] hover:border-info',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground"><ProviderDot provider="api" /><span className="truncate">{a.name}</span></span>
+                  <span className="mt-[3px] truncate text-[11px] text-muted-foreground">{API_KIND_META[a.kind]?.short} · {a.model || 'sem modelo padrão'}</span>
+                  <span className={cn('mt-1.5 truncate text-[11.5px]', noKey ? 'text-warn' : 'text-ok')}>{noKey ? 'sem chave de API' : a.kind === 'ollama' ? 'local' : 'chave salva'}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={newAgent}
+              className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-border px-3 py-2.5 text-[12px] text-muted-foreground transition-colors outline-none hover:border-border-strong hover:text-foreground focus-visible:border-ring"
+            >
+              <Plus className="size-4" />
+              Novo agente de API
+              <span className="text-[11px]">OpenAI · Anthropic · Ollama</span>
+            </button>
           </div>
           {authHint && <div className={hintCls}>{authHint}</div>}
         </div>
@@ -199,7 +271,7 @@ function NewSessionForm({ preset }: { preset: Preset }) {
             <Select value={model} onValueChange={setModel}>
               <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {DEFAULT_MODELS[provider].map((m) => <SelectItem key={m.id} value={m.id} className="text-[12.5px]">{m.label}</SelectItem>)}
+                {modelOptions.map((m) => <SelectItem key={m.id} value={m.id} className="text-[12.5px]">{m.label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

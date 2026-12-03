@@ -10,6 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, fmtClock, fmtMs, fmtTokens, fmtUntil, fmtUsd, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
 import { useApp, useClock } from '@/store/app-store';
+import * as A from '@/store/actions';
 import type { Providers, SessionState } from '@/store/types';
 import { splitUsage, type TokenSplit } from '@/lib/usage';
 import { useThrottledSession } from '@/features/session/use-throttled-session';
@@ -20,6 +21,7 @@ import { ContextSection } from './ContextSection';
 import { ChartsSection, chartKeys } from './UsageCharts';
 import { SessionSection, StartupSection } from './SessionSection';
 import { TimelineSection } from './TimelineSection';
+import { BgTaskList } from '@/features/session/BgTasks';
 
 // ---- Agora ---------------------------------------------------------------------------
 /** Re-render every second while idle (the "since" timer), every clock tick while busy. */
@@ -41,6 +43,7 @@ function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
   const turnMs = turn ? now - turn.startedAt : null;
   const rate = turn?.firstTokenAt && turn.outChars ? (turn.outChars / 4) / Math.max(0.5, (now - turn.firstTokenAt) / 1000) : null;
   const pending = s.permissions.length;
+  const bg = s.bgTasks.filter((t) => t.status === 'running').length;
   return (
     <Section id="state" title="Agora">
       <div className="flex items-center gap-2.5">
@@ -56,6 +59,7 @@ function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
         {turn?.tools ? <span>ferramentas: {turn.tools}</span> : null}
         {rate ? <span>~{rate.toFixed(0)} tokens/s</span> : null}
         {pending ? <span className="text-warn">{pending} aprovação(ões) pendente(s)</span> : null}
+        {bg ? <button type="button" className="text-info hover:underline" onClick={() => A.showBgTasks()}>{bg} em background</button> : null}
       </Facts>
     </Section>
   );
@@ -203,6 +207,17 @@ function PlanSectionImpl({ s }: { s: SessionState; v: number }) {
 }
 const PlanSection = memo(PlanSectionImpl);
 
+// ---- Em background ----------------------------------------------------------------------
+function BgSectionImpl({ s }: { s: SessionState; v: number }) {
+  const running = s.bgTasks.filter((t) => t.status === 'running').length;
+  return (
+    <Section id="bg" title={running ? `Em background (${running} rodando)` : 'Em background'}>
+      <BgTaskList sessionId={s.meta.id} tasks={s.bgTasks} />
+    </Section>
+  );
+}
+const BgSection = memo(BgSectionImpl);
+
 // ---- Alterações do turno ----------------------------------------------------------------
 function DiffSectionImpl({ diff }: { diff: string }) {
   const lines = useMemo(() => diff.split('\n').slice(0, 800), [diff]);
@@ -252,6 +267,7 @@ function SessionInspector({ s }: { s: SessionState }) {
   return (
     <>
       <StatusSection s={s} v={v} />
+      {s.bgTasks.length ? <BgSection s={s} v={v} /> : null}
       <ContextSection s={s} v={v} />
       <TokensSection s={s} v={v} />
       <ChartsSection s={s} tk={keys.tk} ck={keys.ck} />

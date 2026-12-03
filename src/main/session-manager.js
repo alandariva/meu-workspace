@@ -9,18 +9,25 @@ const crypto = require('crypto');
 const { ClaudeProvider } = require('./providers/claude');
 const { CodexProvider } = require('./providers/codex');
 const { GeminiProvider } = require('./providers/gemini');
+const { ApiProvider } = require('./providers/api');
+const attach = require('./attachments');
 
-const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider };
+// 'api': sessions of an API agent (OpenAI / Anthropic / Ollama with a key), see api-agents.js.
+const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
 
 class SessionManager {
-  constructor({ userData, emit, getCommandPath, uiBridge, getSettings }) {
+  constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec }) {
+    this.userData = userData;
     this.dir = path.join(userData, 'sessions');
     this.logDir = path.join(userData, 'logs');
+    this.apiDir = path.join(userData, 'api-conversations'); // API agents' conversations (API format)
+    this.apiAgents = apiAgents || null;
     fs.mkdirSync(this.dir, { recursive: true });
     fs.mkdirSync(this.logDir, { recursive: true });
     this.emitToRenderer = emit;
     this.getCommandPath = getCommandPath;
     this.uiBridge = uiBridge || null; // lets agents show A2UI surfaces (see ui-bridge.js)
+    this.kbServerSpec = kbServerSpec || (() => null); // id -> kb MCP server spec, or null when the KB is off
     this.getSettings = getSettings || (() => ({}));
     this.metas = new Map();
     this.providers = new Map();
@@ -42,6 +49,7 @@ class SessionManager {
 
   file(id) { return path.join(this.dir, `${id}.json`); }
   logFile(id) { return path.join(this.logDir, `${id}.jsonl`); }
+  apiConversationFile(id) { return path.join(this.apiDir, `${id}.json`); }
 
   readFile(id) {
     try { return JSON.parse(fs.readFileSync(this.file(id), 'utf8')); } catch { return { meta: this.metas.get(id), snapshot: null }; }
@@ -61,13 +69,19 @@ class SessionManager {
     }));
   }
 
-  create({ provider, cwd, model, effort, permissionMode, title, remoteControl }) {
+  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId }) {
     if (!PROVIDER_CLASSES[provider]) throw new Error(`Provedor desconhecido: ${provider}`);
+    let agent = null;
+    if (provider === 'api') {
+      agent = this.apiAgents && agentId ? this.apiAgents.get(agentId) : null;
+      if (!agent) throw new Error('Escolha um agente de API.');
+    }
     const id = crypto.randomUUID();
     const now = Date.now();
     const meta = {
       id, provider, cwd, title: title || 'Nova sessão', model: model || 'default', effort: effort || 'default',
-      permissionMode: permissionMode || 'ask', remoteControl: !!remoteControl, nativeId: null, createdAt: now, updatedAt: now, logFile: this.logFile(id),
+      permissionMode: permissionMode || 'ask', remoteControl: provider === 'claude' && !!remoteControl, nativeId: null, createdAt: now, updatedAt: now, logFile: this.logFile(id),
+      ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
     };
     this.metas.set(id, meta);
     fs.writeFileSync(this.file(id), JSON.stringify({ meta, snapshot: null }));
@@ -120,8 +134,13 @@ class SessionManager {
         if (this.uiBridge) {
           try { await this.uiBridge.start(); uiServer = this.uiBridge.mcpServerSpec(id); } catch { uiServer = null; }
         }
+        let kbServer = null;
+        try { kbServer = await this.kbServerSpec(id); } catch { kbServer = null; }
         const settings = this.getSettings() || {};
-        provider = new Cls({ ...meta }, { commandPath: this.getCommandPath(meta.provider), uiServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs });
+        const extra = meta.provider === 'api'
+          ? { agent: this.apiAgents ? this.apiAgents.resolve(meta.agentId) : null, conversationFile: this.apiConversationFile(id) }
+          : { commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
+        provider = new Cls({ ...meta }, extra);
         provider.on('event', (ev) => this.onProviderEvent(id, provider, ev));
         await provider.start();
         this.providers.set(id, provider);
@@ -179,16 +198,26 @@ class SessionManager {
     s.write(JSON.stringify({ ts: ev.ts, kind: ev.kind, dir: ev.dir, level: ev.level, source: ev.source, line: ev.line, text: ev.text }) + '\n');
   }
 
-  async send(id, text) {
+  async send(id, text, attachments) {
+    text = typeof text === 'string' ? text : '';
+    const files = attach.normalize(attachments); // re-read from disk; throws on a missing file
+    if (!text.trim() && !files.length) throw new Error('Mensagem vazia.');
     const meta = this.metas.get(id);
     if (meta) {
-      if (meta.title === 'Nova sessão' || !meta.title) meta.title = text.replace(/\s+/g, ' ').trim().slice(0, 70) || 'Sessão';
+      if (meta.title === 'Nova sessão' || !meta.title) meta.title = (text.replace(/\s+/g, ' ').trim() || attach.titleFor(files)).slice(0, 70) || 'Sessão';
       meta.updatedAt = Date.now(); // a message sent is the session's latest event (projects sort by it)
       this.writeMeta(id);
     }
     const p = await this.ensureProvider(id);
-    await p.send(text);
+    if (files.length) await p.send(text, files);
+    else await p.send(text);
     return this.metas.get(id);
+  }
+
+  /** Pasted bytes (a clipboard image) saved as a file of this session, ready to attach. */
+  saveAttachment(id, name, bytes) {
+    if (!this.metas.has(id)) throw new Error('Sessão não encontrada.');
+    return attach.saveBytes(this.userData, id, name, bytes);
   }
 
   async interrupt(id) {
@@ -219,6 +248,16 @@ class SessionManager {
   }
 
   async action(id, name, arg) {
+    if (name === 'stopTask' || name === 'taskOutput') {
+      // Background tasks live inside the running CLI process: never start one just for this.
+      if (typeof arg !== 'string' || !arg) throw new Error('Tarefa não informada.');
+      const running = this.providers.get(id);
+      const provider = running?.meta?.provider || this.metas.get(id)?.provider;
+      const handler = running ? running[name] : PROVIDER_CLASSES[provider]?.prototype[name];
+      if (typeof handler !== 'function') throw new Error(name === 'stopTask' ? 'Este provedor não permite parar tarefas em background.' : 'Este provedor não disponibiliza a saída de tarefas em background.');
+      if (!running) throw new Error(name === 'stopTask' ? 'O processo desta sessão não está em execução — a tarefa já foi encerrada.' : 'Saída desta tarefa não encontrada.');
+      return running[name](arg);
+    }
     const p = await this.ensureProvider(id);
     if (name === 'setupSandbox' && p.setupSandbox) return p.setupSandbox();
     if (name === 'mcpRefresh') {
@@ -275,8 +314,32 @@ class SessionManager {
     await this.stop(id);
     this.metas.delete(id);
     try { fs.unlinkSync(this.file(id)); } catch { /* ignore */ }
+    try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
+    if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images
     const s = this.logStreams.get(id);
     if (s) { s.end(); this.logStreams.delete(id); }
+  }
+
+  /**
+   * An API agent was edited or removed: its idle sessions drop their running adapter so the
+   * next message starts with the new settings (key, URL, instructions). Busy ones keep going.
+   */
+  async apiAgentChanged(agentId, removed = false) {
+    const agent = !removed && this.apiAgents ? this.apiAgents.get(agentId) : null;
+    for (const meta of this.metas.values()) {
+      if (meta.provider !== 'api' || meta.agentId !== agentId) continue;
+      if (agent && (meta.agentName !== agent.name || meta.agentKind !== agent.kind)) {
+        meta.agentName = agent.name;
+        meta.agentKind = agent.kind;
+        this.writeMeta(meta.id);
+      }
+      const p = this.providers.get(meta.id);
+      if (p && !p.busy) {
+        this.providers.delete(meta.id);
+        await p.dispose();
+        this.onProviderEvent(meta.id, p, { kind: 'status', ts: Date.now(), state: 'idle', detail: removed ? 'Agente removido' : 'Agente atualizado: reinicia na próxima mensagem' });
+      }
+    }
   }
 
   async disposeAll() {

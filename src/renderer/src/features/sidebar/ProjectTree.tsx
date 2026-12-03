@@ -1,9 +1,10 @@
-// Sidebar tree: projects (folders) with their sessions nested, then sessions outside any project.
+// Sidebar tree: one visually separate group per project (header row + its sessions hanging from a
+// thin guide line), then the sessions outside any project as their own group at the bottom.
 // One shared context menu serves every row (rows record what was right-clicked).
-import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { ChevronRight, Folder, FolderOpen, FileText, ExternalLink, FolderPlus, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { ChevronRight, Folder, FolderOpen, FileText, ExternalLink, FolderPlus, Inbox, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { BUSY_STATES, PROVIDER_META, STATE_LABEL, fmtRelative } from '@/lib/format';
+import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { groupSessions, projectFor, relativeTo } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
@@ -27,68 +28,104 @@ function liveDot(id: string): string | null {
   return s && BUSY_STATES.has(s) ? s : 'running';
 }
 
+/** 'waiting' wins over 'running'; null when every session of the group is idle. */
+function groupBusy(list: SessionMeta[]): 'waiting' | 'running' | null {
+  let busy: 'waiting' | 'running' | null = null;
+  for (const m of list) {
+    const st = sessions.get(m.id);
+    if (st?.permissions?.length) return 'waiting';
+    if (st?.turn) busy = 'running';
+  }
+  return busy;
+}
+
 const onKeyActivate = (fn: () => void) => (e: KeyboardEvent) => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); }
 };
 
+// "Sem projeto" group open/closed: a tiny external store (persisted locally) so the
+// "expand/collapse all" button in the Projetos header can drive it too.
+const ORPHANS_KEY = 'mw-orphans-open';
+let orphansOpen = (() => { try { return localStorage.getItem(ORPHANS_KEY) !== '0'; } catch { return true; } })();
+const orphanListeners = new Set<() => void>();
+export function setOrphansOpen(open: boolean) {
+  if (open === orphansOpen) return;
+  orphansOpen = open;
+  try { localStorage.setItem(ORPHANS_KEY, open ? '1' : '0'); } catch { /* private mode */ }
+  for (const fn of orphanListeners) fn();
+}
+export function useOrphansOpen() {
+  return useSyncExternalStore((fn) => { orphanListeners.add(fn); return () => { orphanListeners.delete(fn); }; }, () => orphansOpen);
+}
+
 // ------------------------------------------------------------------ rows
 
+const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring';
+
 interface SessionRowProps {
-  id: string; provider: string; title: string; cwd: string; sub: string; time: string;
-  dot: string | null; state: string; active: boolean; nested: boolean;
+  id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; time: string;
+  dot: string | null; state: string; active: boolean;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, title, cwd, sub, time, dot, state, active, nested, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, time, dot, state, active, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
+  const prov = sessionAgentLabel({ provider, agentName }) || '?';
   return (
     <div
       role="button"
       tabIndex={0}
-      title={`${title}\n${cwd}\n${STATE_LABEL[state] || state}`}
+      data-tree-row=""
+      aria-current={active ? 'true' : undefined}
+      title={`${title}\n${prov} · ${cwd}\n${STATE_LABEL[state] || state}`}
       onClick={open}
       onKeyDown={onKeyActivate(open)}
       onContextMenu={() => onMenu(id)}
-      className={cn(
-        'grid cursor-pointer grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-2 py-[5px] outline-none hover:bg-surface-2 focus-visible:ring-1 focus-visible:ring-ring',
-        nested && 'ml-[18px] pl-1.5',
-        active && 'bg-surface-3 hover:bg-surface-3',
-      )}
+      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2 hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
     >
-      <span className={cn('size-2 rounded-[2px]', PROV_BG[provider] || 'bg-faint')} />
-      <div className="min-w-0">
-        <div className={cn('truncate text-[12.5px] leading-[1.35]', active ? 'text-foreground' : 'text-text-2')}>{title}</div>
-        <div className="truncate text-[11px] leading-[1.35] text-muted-foreground">{sub ? `↳ ${sub} · ${time}` : time}</div>
+      {/* the active session lights up its piece of the guide line */}
+      {active && <span aria-hidden className="absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full bg-info" />}
+      <div className="min-w-0 flex-1">
+        <div className={cn('truncate text-[12.5px] leading-[1.4]', active ? 'text-foreground' : 'text-text-2')}>{title}</div>
+        <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[1.35] text-faint">
+          <span className={cn('size-1.5 shrink-0 rounded-full', PROV_BG[provider] || 'bg-faint')} />
+          <span className="shrink-0">{prov}</span>
+          {time && <span className="shrink-0">· {time}</span>}
+          {sub && <span className="min-w-0 truncate">· ↳ {sub}</span>}
+        </div>
       </div>
-      {dot ? <StateDot state={dot} title={STATE_LABEL[dot] || dot} /> : <span />}
+      {dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
     </div>
   );
 });
 
-interface ProjectRowProps {
-  project: Project; open: boolean; count: number; busy: 'waiting' | 'running' | null;
-  time: string | null; lastAt: number; active: boolean; current: boolean;
-  onMenu: (id: string) => void;
-}
-
-const ProjectRow = memo(function ProjectRow({ project: p, open, count, busy, time, lastAt, active, current, onMenu }: ProjectRowProps) {
-  const select = () => A.selectProject(p.id);
-  const Icon = p.pinned ? Pin : open ? FolderOpen : Folder;
+/** Shared shape of a group header (project or "Sem projeto"). */
+function GroupHeader({
+  open, onToggle, onActivate, onMenu, icon, label, after, count, busy, title, active, current, actions, muted,
+}: {
+  open: boolean; onToggle: () => void; onActivate: () => void; onMenu?: () => void;
+  icon: ReactNode; label: ReactNode; after?: ReactNode; count: number; busy: 'waiting' | 'running' | null;
+  title: string; active?: boolean; current?: boolean; actions?: ReactNode; muted?: boolean;
+}) {
   return (
     <div
       role="button"
       tabIndex={0}
+      data-tree-row=""
+      data-tree-head=""
       aria-expanded={open}
-      title={`${p.path}${lastAt ? `\nÚltima atividade: ${new Date(lastAt).toLocaleString('pt-BR')}` : ''}`}
-      onClick={select}
+      title={title}
+      onClick={onActivate}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowRight' && !open) { e.preventDefault(); A.toggleProject(p.id); }
-        else if (e.key === 'ArrowLeft' && open) { e.preventDefault(); A.toggleProject(p.id); }
-        else onKeyActivate(select)(e);
+        if (e.key === 'ArrowRight' && !open) { e.preventDefault(); onToggle(); }
+        else if (e.key === 'ArrowLeft' && open) { e.preventDefault(); onToggle(); }
+        else onKeyActivate(onActivate)(e);
       }}
-      onContextMenu={() => onMenu(p.id)}
+      onContextMenu={onMenu}
       className={cn(
-        'group flex cursor-pointer items-center gap-1.5 rounded-md py-[5px] pr-1.5 pl-1 text-[12.5px] text-text-2 outline-none hover:bg-surface-2 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring',
+        rowBase,
+        'group/head flex h-7 items-center gap-1.5 pr-1 pl-1 text-[13px] hover:bg-surface-2',
+        muted ? 'text-muted-foreground hover:text-text-2' : 'text-text-2 hover:text-foreground',
         current && 'text-foreground',
         active && 'bg-surface-3 hover:bg-surface-3',
       )}
@@ -97,31 +134,86 @@ const ProjectRow = memo(function ProjectRow({ project: p, open, count, busy, tim
         type="button"
         tabIndex={-1}
         aria-label={open ? 'Recolher' : 'Expandir'}
-        onClick={(e) => { e.stopPropagation(); A.toggleProject(p.id); }}
+        onClick={(e) => { e.stopPropagation(); onToggle(); }}
         className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground"
       >
-        <ChevronRight className={cn('size-3 transition-transform', open && 'rotate-90')} />
+        <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />
       </button>
-      <Icon className={cn('size-3.5 shrink-0', p.pinned ? 'text-info' : 'text-warn/80')} />
-      <span className="min-w-0 flex-1 truncate font-semibold">{p.name}</span>
+      {icon}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <span className={cn('min-w-0 truncate', muted ? 'font-medium' : 'font-semibold')}>{label}</span>
+        {after}
+      </span>
       {busy && <StateDot state={busy} title={busy === 'waiting' ? 'Sessão aguardando você' : 'Sessão trabalhando'} />}
-      {time != null && <span className="shrink-0 text-[10.5px] whitespace-nowrap text-faint">{time}</span>}
-      <span className="shrink-0 rounded-full bg-surface-3 px-1.5 text-[10.5px] leading-4 text-muted-foreground">{count}</span>
-      <button
-        type="button"
-        tabIndex={-1}
-        title="Nova sessão neste projeto"
-        aria-label="Nova sessão neste projeto"
-        onClick={(e) => { e.stopPropagation(); A.openNewSession({ cwd: p.path }); }}
-        className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100"
-      >
-        <Plus className="size-3.5" />
-      </button>
+      <span className={cn('min-w-4 shrink-0 text-center text-[11px] text-faint tabular-nums', actions && 'group-focus-within/head:hidden group-hover/head:hidden')}>{count}</span>
+      {actions && <span className="hidden shrink-0 items-center group-focus-within/head:flex group-hover/head:flex">{actions}</span>}
     </div>
+  );
+}
+
+interface ProjectHeadProps {
+  project: Project; open: boolean; count: number; busy: 'waiting' | 'running' | null;
+  lastAt: number; active: boolean; current: boolean;
+  onMenu: (id: string) => void;
+}
+
+const ProjectHead = memo(function ProjectHead({ project: p, open, count, busy, lastAt, active, current, onMenu }: ProjectHeadProps) {
+  const Icon = open ? FolderOpen : Folder;
+  const n = `${count} ${count === 1 ? 'sessão' : 'sessões'}`;
+  return (
+    <GroupHeader
+      open={open}
+      onToggle={() => A.toggleProject(p.id)}
+      onActivate={() => A.selectProject(p.id)}
+      onMenu={() => onMenu(p.id)}
+      icon={<Icon className={cn('size-4 shrink-0', current ? 'text-warn' : 'text-warn/70')} />}
+      label={p.name}
+      after={p.pinned && <Pin aria-label="Fixado" className="size-3 shrink-0 rotate-45 text-info/80" />}
+      count={count}
+      busy={busy}
+      title={`${p.name}${p.pinned ? ' (fixado)' : ''} · ${n}\n${p.path}${lastAt ? `\nÚltima atividade: ${new Date(lastAt).toLocaleString('pt-BR')} (${fmtRelative(lastAt)})` : ''}`}
+      active={active}
+      current={current}
+      actions={(
+        <button
+          type="button"
+          tabIndex={-1}
+          title="Nova sessão neste projeto"
+          aria-label="Nova sessão neste projeto"
+          onClick={(e) => { e.stopPropagation(); A.openNewSession({ cwd: p.path }); }}
+          className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+        >
+          <Plus className="size-3.5" />
+        </button>
+      )}
+    />
   );
 });
 
+/** Sessions of a group, hanging from a thin vertical guide aligned with the header's chevron. */
+function Branch({ children }: { children: ReactNode }) {
+  return <div role="group" className="mt-px ml-3 border-l border-border pl-1.5">{children}</div>;
+}
+
 // ------------------------------------------------------------------ tree
+
+/** Up/Down/Home/End move focus between rows; Left on a session goes to its group header. */
+function onTreeKeys(e: KeyboardEvent<HTMLDivElement>) {
+  const el = e.target as HTMLElement;
+  if (!el.hasAttribute('data-tree-row')) return;
+  const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[data-tree-row]'));
+  const i = rows.indexOf(el);
+  let next: HTMLElement | null | undefined = null;
+  if (e.key === 'ArrowDown') next = rows[i + 1];
+  else if (e.key === 'ArrowUp') next = rows[i - 1];
+  else if (e.key === 'Home') next = rows[0];
+  else if (e.key === 'End') next = rows[rows.length - 1];
+  else if (e.key === 'ArrowLeft' && !el.hasAttribute('data-tree-head')) next = el.closest('[data-tree-group]')?.querySelector<HTMLElement>('[data-tree-head]');
+  if (!next) return;
+  e.preventDefault();
+  next.focus();
+  next.scrollIntoView({ block: 'nearest' });
+}
 
 export function ProjectTree() {
   const projects = useApp((s) => s.projects);
@@ -131,6 +223,7 @@ export function ProjectTree() {
   const expanded = useApp((s) => s.expanded);
   const activeId = useApp((s) => s.activeId);
   const activeProjectId = useApp((s) => s.activeProjectId);
+  const orphansOpen = useOrphansOpen();
   // Relative times refresh every 30 s; while a session runs, re-sort by live activity every ~10 s.
   const now = useNow(30000);
   const liveTick = useApp((s) => Math.floor(s.clock / 20));
@@ -141,6 +234,7 @@ export function ProjectTree() {
     const { byProject, orphans } = groupSessions(projects, metas);
     // Inside a project the most recently active session comes first (live events included).
     for (const list of byProject.values()) list.sort((a, b) => recency(b) - recency(a));
+    orphans.sort((a, b) => recency(b) - recency(a));
     return { activity, sorted, byProject, orphans };
     // listTick / now / liveTick: the mutable session states changed (or time passed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -173,6 +267,7 @@ export function ProjectTree() {
         key={m.id}
         id={m.id}
         provider={m.provider}
+        agentName={m.agentName}
         title={m.title}
         cwd={m.cwd}
         sub={project ? relativeTo(project.path, m.cwd) : ''}
@@ -180,55 +275,66 @@ export function ProjectTree() {
         dot={liveDot(m.id)}
         state={st?.status?.state || 'idle'}
         active={m.id === activeId}
-        nested={!!project}
         onMenu={onSessionMenu}
       />
     );
   };
 
   const empty = !projects.length && !metas.length;
+  const orphans = tree.orphans;
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild onContextMenu={onTriggerMenu}>
-        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5" aria-label="Projetos e sessões">
+        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" aria-label="Projetos e sessões" onKeyDown={onTreeKeys}>
           {empty && (
             <div className="px-3 py-2 text-xs text-muted-foreground">Nenhum projeto ainda. Use <Plus className="inline size-3" /> para abrir uma pasta como projeto.</div>
           )}
           {tree.sorted.map((p) => {
             const list = tree.byProject.get(p.id) || [];
             const open = expanded.includes(p.id);
-            let busy: 'waiting' | 'running' | null = null;
-            for (const m of list) {
-              const st = sessions.get(m.id);
-              if (st?.permissions?.length) { busy = 'waiting'; break; }
-              if (st?.turn) busy = 'running';
-            }
-            const lastAt = tree.activity.get(p.id) || 0;
             return (
-              <div key={p.id}>
-                <ProjectRow
+              <div key={p.id} data-tree-group="" className={cn('mb-1', open && 'mb-2.5')}>
+                <ProjectHead
                   project={p}
                   open={open}
                   count={list.length}
-                  busy={busy}
-                  time={sortMode === 'activity' ? (lastAt && list.length ? fmtRelative(lastAt) : '') : null}
-                  lastAt={lastAt}
+                  busy={groupBusy(list)}
+                  lastAt={tree.activity.get(p.id) || 0}
                   active={p.id === activeProjectId && !activeId}
                   current={p.id === activeProjectId}
                   onMenu={onProjectMenu}
                 />
-                {open && (list.length
-                  ? list.map((m) => sessionRow(m, p))
-                  : <div className="ml-[34px] pt-0.5 pb-1.5 text-xs text-muted-foreground">Sem sessões.</div>)}
+                {open && (
+                  <Branch>
+                    {list.length ? list.map((m) => sessionRow(m, p)) : (
+                      <div className="flex items-center gap-1 py-1 pl-2 text-[11.5px] text-faint">
+                        Sem sessões ·
+                        <button type="button" className="text-muted-foreground hover:text-foreground hover:underline" onClick={() => A.openNewSession({ cwd: p.path })}>
+                          iniciar uma
+                        </button>
+                      </div>
+                    )}
+                  </Branch>
+                )}
               </div>
             );
           })}
-          {tree.orphans.length > 0 && (
-            <>
-              <div className="px-2 pt-2.5 pb-1 text-[10.5px] tracking-[.7px] text-faint uppercase">Sem projeto ({tree.orphans.length})</div>
-              {tree.orphans.map((m) => sessionRow(m, null))}
-            </>
+          {orphans.length > 0 && (
+            <div data-tree-group="" className={cn('pt-2', projects.length > 0 && 'mt-1 border-t border-border')}>
+              <GroupHeader
+                open={orphansOpen}
+                onToggle={() => setOrphansOpen(!orphansOpen)}
+                onActivate={() => setOrphansOpen(!orphansOpen)}
+                icon={<Inbox className="size-4 shrink-0 text-faint" />}
+                label="Sem projeto"
+                count={orphans.length}
+                busy={groupBusy(orphans)}
+                title="Sessões cuja pasta não pertence a nenhum projeto (clique direito numa sessão para criar um projeto com a pasta dela)"
+                muted
+              />
+              {orphansOpen && <Branch>{orphans.map((m) => sessionRow(m, null))}</Branch>}
+            </div>
           )}
         </div>
       </ContextMenuTrigger>
@@ -250,7 +356,7 @@ function ProjectMenu({ project: p }: { project: Project }) {
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{p.name}</ContextMenuLabel>
       <ContextMenuItem className={itemCls} onSelect={() => A.selectProject(p.id)}><FolderOpen />Abrir página do projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => A.openNewSession({ cwd: p.path })}><Plus />Nova sessão neste projeto</ContextMenuItem>
-      <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(p.path); }}><ExternalLink />Abrir pasta no Explorer</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(p.path); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.pinProject(p.id, !p.pinned); }}>
         {p.pinned ? <><PinOff />Desafixar</> : <><Pin />Fixar no topo</>}
       </ContextMenuItem>
@@ -264,9 +370,9 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
   const orphan = !projectFor(meta.cwd, projects);
   return (
     <>
-      <ContextMenuLabel className="truncate text-xs text-muted-foreground">{PROVIDER_META[meta.provider]?.short} · {meta.title}</ContextMenuLabel>
+      <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
       <ContextMenuItem className={itemCls} onSelect={() => { A.selectSession(meta.id); }}><MessageSquare />Abrir</ContextMenuItem>
-      <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no Explorer</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
       {orphan && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.openLog(meta.id); }}><FileText />Mostrar arquivo de log</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.stopSession(meta.id); }}><Power />Parar processo do CLI</ContextMenuItem>
@@ -275,4 +381,3 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
     </>
   );
 }
-

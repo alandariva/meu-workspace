@@ -7,14 +7,14 @@ export function folderKey(p) {
   if (!p) return '';
   let k = String(p).replace(/[\\/]+$/, '');
   if (WIN) k = k.replace(/\//g, '\\').toLowerCase();
-  return k;
+  return k || (WIN ? '\\' : '/'); // the POSIX root '/' would otherwise become ''
 }
 
 export function inFolder(folder, cwd) {
   const a = folderKey(folder);
   const b = folderKey(cwd);
   const sep = WIN ? '\\' : '/';
-  return !!a && !!b && (b === a || b.startsWith(a + sep));
+  return !!a && !!b && (b === a || b.startsWith(a.endsWith(sep) ? a : a + sep));
 }
 
 export function projectFor(cwd, projects) {

@@ -18,6 +18,8 @@ import { BottomDrawer, DrawerBar } from '@/features/drawer/BottomDrawer';
 import { Dialogs } from '@/features/dialogs/Dialogs';
 import { CommandPalette } from '@/features/command/CommandPalette';
 import { TabBar } from '@/features/layout/TabBar';
+import { KnowledgeView } from '@/features/knowledge/KnowledgeView';
+import { installKbListener } from '@/features/knowledge/kb-store';
 
 function ResizeHandle({ vertical = false }: { vertical?: boolean }) {
   return (
@@ -32,9 +34,11 @@ function ResizeHandle({ vertical = false }: { vertical?: boolean }) {
 function CenterArea() {
   const activeTab = useApp((s) => s.activeTab);
   const hasTabs = useApp((s) => s.tabs.length > 0);
+  const kbOpen = useApp((s) => s.kbOpen);
   const session = useActiveSession();
   const project = useActiveProject();
   const chat = activeTab === 'chat';
+  const kb = activeTab === 'kb';
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TabBar />
@@ -48,8 +52,13 @@ function CenterArea() {
             </>
           ) : project ? <ProjectPage /> : <Welcome />}
         </div>
+        {kbOpen && (
+          <div className={kb ? 'absolute inset-0 flex flex-col' : 'hidden'}>
+            <KnowledgeView />
+          </div>
+        )}
         {hasTabs && (
-          <div className={chat ? 'hidden' : 'absolute inset-0 flex flex-col'}>
+          <div className={chat || kb ? 'hidden' : 'absolute inset-0 flex flex-col'}>
             <EditorView />
           </div>
         )}
@@ -82,6 +91,7 @@ export function App() {
   const panels = useApp((s) => s.panels);
   const drawerOpen = useApp((s) => s.drawer.open);
   useShortcuts();
+  useEffect(() => { installKbListener(); }, []);
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-screen flex-col bg-background text-foreground">

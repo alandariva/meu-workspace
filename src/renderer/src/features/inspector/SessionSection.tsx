@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { fmtMs, PROVIDER_META } from '@/lib/format';
+import { fmtMs, PROVIDER_META, API_KIND_META } from '@/lib/format';
 import { api } from '@/store/api';
 import * as A from '@/store/actions';
 import type { McpServer, SessionState } from '@/store/types';
@@ -91,7 +91,8 @@ function SessionSectionImpl({ s }: { s: SessionState; v: number }) {
     <Section id="session" title="Sessão" actions={actions}>
       <KV
         rows={[
-          ['Provedor', PROVIDER_META[m.provider]?.name, 'sans'],
+          ['Provedor', m.provider === 'api' ? `Agente de API: ${m.agentName || '?'}${i.apiAgent ? ` (${API_KIND_META[i.apiAgent.kind]?.name || i.apiAgent.kind})` : ''}` : PROVIDER_META[m.provider]?.name, 'sans'],
+          ['URL da API', i.apiAgent?.baseUrl || null],
           ['Modelo', i.model || m.resolvedModel || m.model],
           ['Esforço', i.reasoningEffort || m.effort],
           ['Permissões', i.permissionMode || m.permissionMode],

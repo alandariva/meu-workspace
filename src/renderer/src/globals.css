@@ -57,8 +57,9 @@
   --claude: #d97757;
   --codex: #10a37f;
   --gemini: #4f8cff;
-  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace;
-  --sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --api: #a37ee8;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Ubuntu Mono', 'Courier New', monospace;
+  --sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Ubuntu, Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif;
 }
 
 @theme inline {
@@ -114,6 +115,7 @@
   --color-claude: var(--claude);
   --color-codex: var(--codex);
   --color-gemini: var(--gemini);
+  --color-api: var(--api);
   --font-mono: var(--mono);
   --font-sans: var(--sans);
 }

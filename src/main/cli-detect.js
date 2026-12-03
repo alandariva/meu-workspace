@@ -7,8 +7,14 @@ const path = require('path');
 const os = require('os');
 const { cleanEnv, resolveSpawn } = require('./providers/base');
 
+const isWin = process.platform === 'win32';
+
 const PROVIDERS = {
-  claude: { name: 'Claude', vendor: 'Anthropic', bin: 'claude', install: 'irm https://claude.ai/install.ps1 | iex', login: 'claude  (e depois /login)' },
+  claude: {
+    name: 'Claude', vendor: 'Anthropic', bin: 'claude',
+    install: isWin ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash',
+    login: 'claude  (e depois /login)',
+  },
   codex: { name: 'ChatGPT · Codex', vendor: 'OpenAI', bin: 'codex', install: 'npm install -g @openai/codex', login: 'codex login' },
   gemini: { name: 'Gemini', vendor: 'Google', bin: 'gemini', install: 'npm install -g @google/gemini-cli', login: 'gemini  (escolha "Login with Google")' },
 };
@@ -33,7 +39,25 @@ function candidates(bin) {
       path.join(local, 'Programs', 'OpenAI', 'Codex', 'bin', `${bin}.exe`),
     ];
   }
-  return [path.join(home, '.local', 'bin', bin), `/usr/local/bin/${bin}`, `/opt/homebrew/bin/${bin}`, path.join(home, '.npm-global', 'bin', bin)];
+  // Linux/macOS. Launched from a desktop menu, PATH often lacks the user's bin folders (see shell-env.js),
+  // so look where the official installers and common Node managers put the CLIs.
+  const list = [
+    path.join(home, '.local', 'bin', bin),
+    path.join(home, '.claude', 'local', bin), // older Claude "local" install
+    `/usr/local/bin/${bin}`,
+    `/usr/bin/${bin}`,
+    `/opt/homebrew/bin/${bin}`,
+    path.join(home, '.npm-global', 'bin', bin),
+    path.join(home, '.volta', 'bin', bin),
+    path.join(home, '.bun', 'bin', bin),
+  ];
+  // nvm: every installed Node version has its own global bin folder (newest first).
+  try {
+    const nvm = path.join(process.env.NVM_DIR || path.join(home, '.nvm'), 'versions', 'node');
+    const versions = fs.readdirSync(nvm).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+    for (const v of versions) list.push(path.join(nvm, v, 'bin', bin));
+  } catch { /* no nvm */ }
+  return list;
 }
 
 async function which(bin) {

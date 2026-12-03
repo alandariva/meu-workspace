@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { ExternalLink, FileWarning, FolderOpen, Loader2, RotateCw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { basename } from '@/lib/format';
+import { FILE_MANAGER, basename } from '@/lib/format';
 import { getApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { monaco, THEME } from './monaco-setup';
@@ -239,7 +239,7 @@ export default function MonacoPane({ path }: { path: string }) {
             <RotateCw /> Recarregar do disco
           </Button>
         )}
-        <Button variant="ghost" size="xs" onClick={() => window.api.reveal(path).catch((e) => toast.error(e.message))} title="Mostrar no Explorador de Arquivos">
+        <Button variant="ghost" size="xs" onClick={() => window.api.reveal(path).catch((e) => toast.error(e.message))} title={`Mostrar no ${FILE_MANAGER}`}>
           <FolderOpen /> Mostrar na pasta
         </Button>
         {entry?.kind === 'text' && (
@@ -284,7 +284,7 @@ export default function MonacoPane({ path }: { path: string }) {
               onMount={onMount}
               options={{
                 fontSize: 13,
-                fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace",
+                fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Ubuntu Mono', 'Courier New', monospace",
                 fontLigatures: false,
                 minimap: { enabled: true, renderCharacters: false },
                 scrollBeyondLastLine: false,

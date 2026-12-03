@@ -53,3 +53,12 @@
 .mw-a2ui-host { font-size: 13px; }
 
 
+
+/* Knowledge base notes: [[wikilinks]] and clickable task checkboxes. */
+.mw-kb-md { font-size: 14px; }
+.mw-kb-md h1 { font-size: 1.55em; margin-top: 0; }
+.mw-wikilink { color: var(--info); text-decoration: none; border-bottom: 1px dashed color-mix(in oklab, var(--info) 45%, transparent); cursor: pointer; }
+.mw-wikilink:hover { border-bottom-style: solid; }
+.mw-wikilink-missing { color: var(--muted-foreground); border-bottom-color: var(--border-strong); }
+.mw-md li.mw-task input { cursor: pointer; accent-color: var(--info); }
+.mw-md li.mw-task-done { color: var(--muted-foreground); }

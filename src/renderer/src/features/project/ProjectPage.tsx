@@ -5,10 +5,10 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { BUSY_STATES, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
+import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
 import { projectFor } from '@/lib/projects.js';
 import { api } from '@/store/api';
-import { getApp, sessions, useActiveProject, useApp } from '@/store/app-store';
+import { getApp, sessions, setApp, useActiveProject, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { ExternalSession, ExternalState, Project, Providers, SessionMeta } from '@/store/types';
 import { Button } from '@/components/ui/button';
@@ -138,7 +138,7 @@ function Header({ project }: { project: Project }) {
         </div>
       </div>
       <div className="flex shrink-0 gap-1.5 pt-5 @max-[600px]:pt-0">
-        <Button size="sm" variant="outline" className="h-7 text-xs" title="Abrir a pasta do projeto no Explorer" onClick={() => api.openPath(project.path)}>
+        <Button size="sm" variant="outline" className="h-7 text-xs" title={`Abrir a pasta do projeto no ${FILE_MANAGER}`} onClick={() => api.openPath(project.path)}>
           <FolderOpen /> Abrir pasta
         </Button>
         <Button
@@ -161,10 +161,14 @@ const PROV_HOVER: Record<string, string> = {
   claude: 'hover:border-claude focus-visible:border-claude',
   codex: 'hover:border-codex focus-visible:border-codex',
   gemini: 'hover:border-gemini focus-visible:border-gemini',
+  api: 'hover:border-api focus-visible:border-api',
 };
-const PROV_PLUS: Record<string, string> = { claude: 'group-hover:text-claude', codex: 'group-hover:text-codex', gemini: 'group-hover:text-gemini' };
+const PROV_PLUS: Record<string, string> = { claude: 'group-hover:text-claude', codex: 'group-hover:text-codex', gemini: 'group-hover:text-gemini', api: 'group-hover:text-api' };
+/** CLIs plus API agents, for the per-agent session counts. */
+const ALL_PROVIDERS = [...PROVIDERS, 'api'] as const;
 
 function NewSessionButtons({ project, providers }: { project: Project; providers: Providers | null }) {
+  const apiAgents = useApp((s) => s.apiAgents);
   return (
     <section className="flex min-w-0 flex-col">
       <div className={cn(sectionTitle, 'mb-2')}>Nova sessão neste projeto</div>
@@ -200,6 +204,29 @@ function NewSessionButtons({ project, providers }: { project: Project; providers
             </Tooltip>
           );
         })}
+        {apiAgents.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            title={`Nova sessão com o agente de API "${a.name}" nesta pasta`}
+            onClick={() => A.openNewSession({ provider: 'api', agentId: a.id, cwd: project.path })}
+            className={cn('group flex w-full min-w-0 flex-col gap-[3px] rounded-[10px] border border-border bg-surface-1 px-3 py-2.5 text-left transition-colors outline-none hover:bg-surface-2', PROV_HOVER.api)}
+          >
+            <span className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
+              <ProviderDot provider="api" />
+              <span className="min-w-0 flex-1 truncate">{a.name}</span>
+              <Plus className={cn('size-3.5 text-faint transition-colors', PROV_PLUS.api)} />
+            </span>
+            <span className="truncate pl-4 text-[11.5px] text-muted-foreground">API · {a.model || 'sem modelo padrão'}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={() => setApp({ apiAgentDialog: { mode: 'edit' } })}
+          className="flex w-full min-w-0 items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-border px-3 py-2.5 text-[12px] text-muted-foreground transition-colors outline-none hover:border-border-strong hover:text-foreground"
+        >
+          <Plus className="size-3.5" /> Agente de API
+        </button>
       </div>
     </section>
   );
@@ -221,7 +248,7 @@ function Stat({ label, value, sub, subCls, title, wide, children }: {
 }
 
 function Stats({ list }: { list: Summary[] }) {
-  const counts: Record<string, number> = { claude: 0, codex: 0, gemini: 0 };
+  const counts: Record<string, number> = { claude: 0, codex: 0, gemini: 0, api: 0 };
   let turns = 0; let anyTurns = false; let cost = 0; let last = 0; let busy = 0; let waiting = 0;
   for (const s of list) {
     if (s.provider in counts) counts[s.provider]++;
@@ -238,12 +265,12 @@ function Stats({ list }: { list: Summary[] }) {
       <Stat label="Sessões" value={fmtNum(total)} sub={live || null} subCls={busy ? 'text-info' : waiting ? 'text-warn' : ''} />
       <Stat label="Por agente" wide>
         <div className="mt-[9px] mb-[7px] flex h-1.5 gap-0.5 overflow-hidden rounded-[3px] bg-surface-3">
-          {PROVIDERS.filter((id) => counts[id]).map((id) => (
+          {ALL_PROVIDERS.filter((id) => counts[id]).map((id) => (
             <i key={id} className={cn('block h-full', PROV_BG[id])} style={{ width: `${(counts[id] / total) * 100}%` }} />
           ))}
         </div>
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-2">
-          {PROVIDERS.map((id) => (
+          {ALL_PROVIDERS.filter((id) => id !== 'api' || counts.api).map((id) => (
             <span key={id} className={cn('inline-flex items-center gap-[5px] whitespace-nowrap', !counts[id] && 'opacity-45')}>
               <ProviderDot provider={id} />{PROVIDER_META[id].short}<b className="font-mono font-semibold text-foreground">{counts[id]}</b>
             </span>
@@ -252,7 +279,7 @@ function Stats({ list }: { list: Summary[] }) {
       </Stat>
       <Stat label="Turnos" value={anyTurns ? fmtNum(turns) : '—'} />
       {cost > 0 && (
-        <Stat label="Custo equivalente API" value={fmtUsd(cost)} title="Soma do custo informado pelos CLIs, calculado a preço de API. Usando a assinatura, você não paga esse valor." />
+        <Stat label="Custo equivalente API" value={fmtUsd(cost)} title="Soma do custo informado pelos CLIs, calculado a preço de API (na assinatura você não paga esse valor), mais a estimativa das sessões de agentes de API (essas, sim, cobradas na sua conta da API)." />
       )}
       <Stat label="Última atividade" value={last ? ago(last) : '—'} title={last ? fullDate(last) : undefined} />
     </div>

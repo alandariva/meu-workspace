@@ -189,16 +189,18 @@ class BaseProvider extends EventEmitter {
     return proc;
   }
 
-  writeLine(proc, obj) {
+  // `shown`: optional stand-in for the raw log (e.g. the message with base64 attachments elided).
+  writeLine(proc, obj, shown) {
     if (!proc || !proc.stdin || proc.stdin.destroyed) throw new Error('Processo do CLI não está em execução.');
     const line = JSON.stringify(obj);
-    this.raw('out', line);
+    this.raw('out', capRaw(shown ? JSON.stringify(shown) : line));
     proc.stdin.write(line + '\n');
   }
 
   // --- interface each provider implements ---
   async start() {}
-  async send(_text) { throw new Error('not implemented'); }
+  // attachments: [{ path, name, mime, size, isImage }] (validated by attachments.normalize)
+  async send(_text, _attachments) { throw new Error('not implemented'); }
   async interrupt() {}
   async respondPermission(_requestId, _response) {}
   async update(_patch) {}

@@ -4,11 +4,13 @@
 //
 // Client -> server requests used: initialize, account/read, account/rateLimits/read,
 //   model/list, thread/start, thread/resume, turn/start, turn/interrupt,
-//   windowsSandbox/readiness, windowsSandbox/setupStart
+//   windowsSandbox/readiness, windowsSandbox/setupStart, thread/backgroundTerminals/{list,terminate}
 // Server -> client requests answered: command/file-change/permission approvals,
 //   tool user input, MCP elicitation.
 
 const { BaseProvider, toolKind } = require('./base');
+const attach = require('../attachments');
+const BACKGROUND_POLL_MS = 2000;
 
 // UI permission mode -> Codex approval policy + sandbox.
 const MODES = {
@@ -39,6 +41,17 @@ function sandboxPolicy(mode, cwd) {
   return { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
 }
 
+// turn/start input: images as `localImage` items (the CLI reads and encodes them), every other
+// file as a path in the text for the agent to open with its tools.
+function userInput(text, attachments) {
+  const files = attachments || [];
+  const images = files.filter((f) => attach.INLINE_IMAGE.has(f.mime));
+  const body = attach.joinText(text, attach.pathsBlock(files.filter((f) => !images.includes(f))));
+  const input = body || !images.length ? [{ type: 'text', text: body, text_elements: [] }] : [];
+  for (const f of images) input.push({ type: 'localImage', path: f.path });
+  return input;
+}
+
 class CodexProvider extends BaseProvider {
   constructor(meta, options) {
     super(meta, options);
@@ -50,6 +63,12 @@ class CodexProvider extends BaseProvider {
     this.turnId = null;
     this.contextWindow = null;
     this.rateLimits = null;
+    this.backgroundTerminals = new Map();
+    this.backgroundStops = new Set();
+    this.backgroundRevision = 0;
+    this.backgroundPoll = null;
+    this.backgroundRefresh = null;
+    this.backgroundRefreshRequested = false;
   }
 
   alive() {
@@ -155,23 +174,27 @@ class CodexProvider extends BaseProvider {
     this.refreshMcp().catch((e) => this.log('debug', `mcpServerStatus/list: ${e.message}`));
   }
 
-  // `-c` overrides that register the workspace_ui MCP server (A2UI forms) for this process.
+  // `-c` overrides that register the app's MCP servers for this process: workspace_ui (A2UI
+  // forms) and kb (the knowledge base).
   uiServerArgs() {
-    const ui = this.options.uiServer;
-    if (!ui) return [];
     const str = (s) => (String(s).includes("'") ? JSON.stringify(String(s)) : `'${s}'`);
-    const env = Object.entries(ui.env || {}).map(([k, v]) => `${k}=${str(v)}`).join(', ');
-    const base = 'mcp_servers.workspace_ui';
-    return [
-      '-c', `${base}.command=${str(ui.command)}`,
-      '-c', `${base}.args=[${(ui.args || []).map(str).join(', ')}]`,
-      '-c', `${base}.env={ ${env} }`,
-      '-c', `${base}.startup_timeout_sec=30`,
-      '-c', `${base}.tool_timeout_sec=${6 * 3600}`,
-    ];
+    const server = (name, spec, toolTimeoutSec) => {
+      if (!spec) return [];
+      const env = Object.entries(spec.env || {}).map(([k, v]) => `${k}=${str(v)}`).join(', ');
+      const base = `mcp_servers.${name}`;
+      return [
+        '-c', `${base}.command=${str(spec.command)}`,
+        '-c', `${base}.args=[${(spec.args || []).map(str).join(', ')}]`,
+        '-c', `${base}.env={ ${env} }`,
+        '-c', `${base}.startup_timeout_sec=30`,
+        '-c', `${base}.tool_timeout_sec=${toolTimeoutSec}`,
+      ];
+    };
+    return [...server('workspace_ui', this.options.uiServer, 6 * 3600), ...server('kb', this.options.kbServer, 120)];
   }
 
   onExit(code) {
+    this.clearBackgroundPoll();
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
     this.pending.clear();
     if (this.busy) {
@@ -181,14 +204,110 @@ class CodexProvider extends BaseProvider {
     if (!this.disposed) this.status('stopped', `app-server encerrado (code=${code}). Será reiniciado no próximo envio.`);
   }
 
-  async send(text) {
+  async dispose() {
+    this.clearBackgroundPoll();
+    await super.dispose();
+  }
+
+  clearBackgroundPoll() {
+    clearTimeout(this.backgroundPoll);
+    this.backgroundPoll = null;
+    this.backgroundRefreshRequested = false;
+    this.backgroundTerminals.clear();
+    this.backgroundRevision++;
+  }
+
+  refreshBackgroundTerminals() {
+    if (this.disposed || !this.alive() || !this.threadId) return;
+    clearTimeout(this.backgroundPoll);
+    this.backgroundPoll = null;
+    this.backgroundRefreshRequested = true;
+    if (!this.backgroundRefresh) {
+      this.backgroundRefresh = this.pollBackgroundTerminals().finally(() => {
+        this.backgroundRefresh = null;
+        if (this.backgroundRefreshRequested) return this.refreshBackgroundTerminals();
+        if (!this.disposed && this.alive() && this.backgroundTerminals.size) {
+          this.backgroundPoll = setTimeout(() => this.refreshBackgroundTerminals(), BACKGROUND_POLL_MS);
+          this.backgroundPoll.unref();
+        }
+      });
+    }
+    return this.backgroundRefresh;
+  }
+
+  async pollBackgroundTerminals() {
+    while (this.backgroundRefreshRequested) {
+      this.backgroundRefreshRequested = false;
+      if (this.backgroundStops.size) continue;
+      const { proc, threadId, backgroundRevision } = this;
+      const isCurrent = () => !this.disposed && this.alive() && this.proc === proc && this.threadId === threadId && this.backgroundRevision === backgroundRevision;
+      try {
+        const terminals = new Map();
+        let cursor;
+        do {
+          const page = await this.rpc('thread/backgroundTerminals/list', { threadId, ...(cursor == null ? {} : { cursor }) }, 10000);
+          if (!isCurrent()) break;
+          for (const terminal of page.data) terminals.set(terminal.processId, terminal);
+          cursor = page.nextCursor;
+        } while (cursor != null);
+        // A stop in flight must publish its final status before a list can remove it.
+        if (!isCurrent()) continue;
+        this.applyBackgroundTerminals(terminals);
+      } catch (e) {
+        if (isCurrent()) this.log('debug', `thread/backgroundTerminals/list: ${e.message}`);
+      }
+    }
+  }
+
+  applyBackgroundTerminals(terminals) {
+    const tasks = [];
+    for (const [taskId, terminal] of terminals) {
+      const { itemId: toolId, command, cpuPercent, rssKb, osPid } = terminal;
+      const shortCommand = command.replace(/\s+/g, ' ').trim();
+      const description = shortCommand.length > 140 ? `${shortCommand.slice(0, 139)}…` : shortCommand || 'Comando em background';
+      const task = { taskId, taskType: 'local_bash', description };
+      if (!this.backgroundTerminals.has(taskId)) this.event('bg.start', { ...task, toolId, backgrounded: true });
+      this.event('bg.update', { taskId, stats: { cpuPercent, rssKb, osPid } });
+      tasks.push(task);
+    }
+    for (const [taskId, { itemId: toolId }] of this.backgroundTerminals) {
+      if (terminals.has(taskId)) continue;
+      const item = this.items.get(toolId);
+      if (item?.exitCode != null) this.event('bg.end', { taskId, toolId, status: item.exitCode === 0 ? 'completed' : 'failed' });
+    }
+    this.backgroundTerminals = terminals;
+    this.event('bg.list', { tasks });
+  }
+
+  async stopTask(taskId) {
+    if (!taskId) throw new Error('Tarefa não informada.');
+    if (this.disposed || !this.alive() || !this.threadId) throw new Error('O processo do Codex não está em execução.');
+    if (this.backgroundStops.has(taskId)) throw new Error('Esta tarefa já está sendo parada.');
+    const { proc, threadId } = this;
+    this.backgroundStops.add(taskId);
+    this.backgroundRevision++;
+    try {
+      const { terminated } = await this.rpc('thread/backgroundTerminals/terminate', { threadId, processId: taskId }, 10000);
+      if (!terminated) throw new Error('Não foi possível parar a tarefa em background. Ela pode já ter terminado.');
+      if (!this.disposed && this.proc === proc && this.threadId === threadId) {
+        const toolId = this.backgroundTerminals.get(taskId)?.itemId;
+        this.backgroundTerminals.delete(taskId);
+        this.event('bg.end', { taskId, toolId, status: 'stopped' });
+      }
+    } finally {
+      this.backgroundStops.delete(taskId);
+      if (this.proc === proc && this.threadId === threadId) await this.refreshBackgroundTerminals();
+    }
+  }
+
+  async send(text, attachments = []) {
     if (!this.alive() || !this.threadId) await this.start();
     this.busy = true;
     const mode = MODES[this.meta.permissionMode] || MODES.ask;
     this.status('running', 'Enviando mensagem…');
     const params = {
       threadId: this.threadId,
-      input: [{ type: 'text', text, text_elements: [] }],
+      input: userInput(text, attachments),
       approvalPolicy: mode.approvalPolicy,
       sandboxPolicy: sandboxPolicy(mode.sandbox, this.meta.cwd),
       summary: 'detailed',
@@ -368,11 +487,12 @@ class CodexProvider extends BaseProvider {
         // a form described by a JSON schema, or a URL to open. Rendered as an A2UI form.
         if (params._meta?.codex_approval_kind === 'mcp_tool_call') {
           const m = params._meta;
-          if (params.serverName === 'workspace_ui') {
-            // Asking the user a question must not itself need approval (same as --allowedTools on Claude).
+          if (params.serverName === 'workspace_ui' || params.serverName === 'kb') {
+            // Asking the user a question / using the knowledge base must not need approval
+            // (same as --allowedTools on Claude).
             this.reply(id, { action: 'accept', content: {}, _meta: { persist: 'session' } });
             this.serverRequests.delete(requestId);
-            this.log('info', `aprovação automática: workspace_ui.${m.tool_name}`, 'a2ui');
+            this.log('info', `aprovação automática: ${params.serverName}.${m.tool_name}`, 'a2ui');
             return;
           }
           this.event('permission', {
@@ -467,6 +587,7 @@ class CodexProvider extends BaseProvider {
         if (t.error) this.event('notice', { level: 'error', text: `Erro: ${t.error.message}${t.error.additionalDetails ? ' — ' + t.error.additionalDetails : ''}` });
         this.status('ready', 'Pronto');
         this.refreshMcp().catch(() => {});
+        this.refreshBackgroundTerminals();
         return;
       }
       case 'thread/status/changed':
@@ -492,6 +613,9 @@ class CodexProvider extends BaseProvider {
       case 'item/commandExecution/outputDelta':
       case 'item/fileChange/outputDelta':
         this.event('tool.output', { toolId: p.itemId, delta: p.delta || '' });
+        return;
+      case 'item/commandExecution/terminalInteraction':
+        this.refreshBackgroundTerminals();
         return;
       case 'item/mcpToolCall/progress':
         this.event('tool.output', { toolId: p.itemId, delta: (p.message || JSON.stringify(p)) + '\n' });
@@ -680,6 +804,7 @@ class CodexProvider extends BaseProvider {
           isError: item.status !== 'completed' || (item.exitCode != null && item.exitCode !== 0),
         });
         this.status('running', 'Processando resultado…');
+        this.refreshBackgroundTerminals();
         return;
       case 'fileChange':
         this.event('tool.end', {

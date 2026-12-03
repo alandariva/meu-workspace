@@ -28,7 +28,13 @@ const crypto = require('crypto');
 const path = require('path');
 const { EventEmitter } = require('events');
 
-const MCP_SERVER_SCRIPT = path.join(__dirname, 'mcp', 'workspace-ui-mcp.js');
+// The CLIs spawn this script as a separate process, so in a packaged build it must be a
+// real file: electron-builder unpacks it (asarUnpack) next to app.asar.
+const MCP_SERVER_SCRIPT = path.join(__dirname, 'mcp', 'workspace-ui-mcp.js')
+  .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+// The kb MCP server (knowledge base) talks to the app through this same bridge (POST /v1/kb).
+const KB_MCP_SCRIPT = path.join(__dirname, 'mcp', 'kb-mcp.js')
+  .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 const TOOLS = new Set(['render_ui', 'ask_user']);
 
 const DEFAULTS = {
@@ -62,6 +68,7 @@ class UiBridge extends EventEmitter {
     this.server = null;
     this.url = null;
     this.pending = new Map(); // requestId -> { desc, res, timer }
+    this.routes = new Map(); // extra POST routes: path -> async (body) => JSON (see route())
     this._starting = null;
   }
 
@@ -96,12 +103,20 @@ class UiBridge extends EventEmitter {
     return { url: this.url, token };
   }
 
-  /** How a CLI should spawn the workspace_ui MCP server for one session. Requires start(). */
-  mcpServerSpec(sessionId) {
+  /**
+   * Adds a JSON route (same auth and body limits as /v1/ui). The handler gets the parsed body
+   * and returns the JSON answer; a thrown error becomes HTTP 500 { error }.
+   */
+  route(pathname, handler) {
+    this.routes.set(pathname, handler);
+  }
+
+  /** How a CLI should spawn the workspace_ui (or another bridge) MCP server for one session. Requires start(). */
+  mcpServerSpec(sessionId, script = MCP_SERVER_SCRIPT) {
     if (!this.url || !this.#token) throw new Error('UiBridge.start() must be called before mcpServerSpec()');
     return {
       command: process.execPath,
-      args: [MCP_SERVER_SCRIPT],
+      args: [script],
       env: {
         ELECTRON_RUN_AS_NODE: '1',
         MW_BRIDGE_URL: this.url,
@@ -164,7 +179,8 @@ class UiBridge extends EventEmitter {
   _handle(req, res) {
     let pathname = '';
     try { pathname = new URL(req.url, 'http://127.0.0.1').pathname; } catch { /* leave empty */ }
-    if (req.method !== 'POST' || pathname !== '/v1/ui') return this._reply(res, 404, { error: 'not found' });
+    const route = this.routes.get(pathname);
+    if (req.method !== 'POST' || (pathname !== '/v1/ui' && !route)) return this._reply(res, 404, { error: 'not found' });
     if (!this._authorized(req.headers.authorization)) return this._reply(res, 401, { error: 'unauthorized' });
 
     const declared = Number(req.headers['content-length']);
@@ -188,7 +204,8 @@ class UiBridge extends EventEmitter {
     req.on('end', () => {
       if (done) return;
       done = true;
-      this._accept(Buffer.concat(chunks), res);
+      if (route) this._route(route, Buffer.concat(chunks), res);
+      else this._accept(Buffer.concat(chunks), res);
     });
     req.on('error', () => { done = true; });
   }
@@ -235,6 +252,17 @@ class UiBridge extends EventEmitter {
     this._emitSafe('request', { ...desc });
   }
 
+  async _route(handler, buf, res) {
+    let body;
+    try { body = JSON.parse(buf.toString('utf8')); } catch { return this._reply(res, 400, { error: 'invalid JSON body' }); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return this._reply(res, 400, { error: 'body must be a JSON object' });
+    try {
+      this._reply(res, 200, await handler(body));
+    } catch (e) {
+      this._reply(res, 500, { error: e && e.message ? e.message : String(e) });
+    }
+  }
+
   _settle(requestId, body, cancelReason) {
     const entry = this.pending.get(requestId);
     if (!entry) return false;
@@ -279,4 +307,4 @@ class UiBridge extends EventEmitter {
   }
 }
 
-module.exports = { UiBridge, MCP_SERVER_SCRIPT };
+module.exports = { UiBridge, MCP_SERVER_SCRIPT, KB_MCP_SCRIPT };

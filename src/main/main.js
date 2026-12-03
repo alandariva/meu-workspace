@@ -1,14 +1,22 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { SessionManager } = require('./session-manager');
 const { detectAll } = require('./cli-detect');
 const fsService = require('./fs-service');
+const attachments = require('./attachments');
 const { UiBridge } = require('./ui-bridge');
 const { ProjectStore } = require('./projects');
 const { HistoryService } = require('./history');
 const { TerminalManager } = require('./terminal');
+const { ensureShellPath } = require('./shell-env');
+const { ApiAgentStore } = require('./api-agents');
+const { KbHost } = require('./kb/host');
+const { listModels, KINDS: API_KINDS } = require('./providers/api/catalog');
+
+// Linux/macOS: pick up the login shell's PATH (CLIs in ~/.local/bin, nvm, …) before detecting the CLIs.
+const shellPathReady = ensureShellPath();
 
 const isDev = process.argv.includes('--dev');
 const argValue = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null; };
@@ -23,6 +31,8 @@ let uiBridge = null;
 let projects = null;
 let history = null;
 let terminals = null;
+let apiAgents = null;
+let kbHost = null;
 
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
@@ -68,7 +78,7 @@ function createWindow() {
   const built = path.join(__dirname, '..', '..', 'dist', 'renderer', 'index.html');
   if (devUrl) win.loadURL(devUrl);
   else if (fs.existsSync(built)) win.loadFile(built);
-  else win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="background:#0f1115;color:#e6e8ee;font:14px Segoe UI;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>')}`);
+  else win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="background:#0f1115;color:#e6e8ee;font:14px \'Segoe UI\',system-ui,sans-serif;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>')}`);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -107,9 +117,15 @@ function sendToWindow(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
+const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:action', 'history:list', 'history:import']);
+
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
-    try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
+    try {
+      if (NEEDS_SHELL_PATH.has(channel)) await shellPathReady;
+      return { ok: true, data: await fn(...args) };
+    } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
   });
 
   handle('app:info', () => ({
@@ -121,23 +137,46 @@ function registerIpc() {
   handle('settings:set', (patch) => { const s = { ...readSettings(), ...patch }; writeSettings(s); providersCache = null; return s; });
 
   handle('providers:detect', async (force) => {
+    await shellPathReady;
     if (!providersCache || force) providersCache = await detectAll(readSettings().paths || {});
     return providersCache;
   });
 
   handle('session:list', () => sessions.list());
   handle('session:create', (opts) => {
-    const s = readSettings();
-    s.recentFolders = [opts.cwd, ...(s.recentFolders || []).filter((f) => f !== opts.cwd)].slice(0, 12);
-    s.defaultCwd = opts.cwd;
-    writeSettings(s);
+    // remember: false (e.g. organizing the knowledge base) leaves the default/recent folders alone.
+    if (opts.remember !== false) {
+      const s = readSettings();
+      s.recentFolders = [opts.cwd, ...(s.recentFolders || []).filter((f) => f !== opts.cwd)].slice(0, 12);
+      s.defaultCwd = opts.cwd;
+      writeSettings(s);
+    }
     // A session in a folder outside every project starts a project for that folder (unless declined).
     if (opts.addProject !== false && opts.cwd && !projects.projectFor(opts.cwd)) {
       try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
     }
-    const { addProject, ...rest } = opts;
+    const { addProject, remember, ...rest } = opts;
     return sessions.create(rest);
   });
+
+  // API agents (OpenAI / Anthropic / Ollama with an API key). Keys stay in this process.
+  handle('apiAgents:list', () => ({
+    agents: apiAgents.list(),
+    kinds: Object.fromEntries(Object.entries(API_KINDS).map(([id, k]) => [id, { label: k.label, defaultBaseUrl: k.defaultBaseUrl, needsKey: k.needsKey }])),
+    keychain: safeStorage.isEncryptionAvailable(),
+  }));
+  handle('apiAgents:save', async (agent) => {
+    const saved = apiAgents.save(agent);
+    if (agent && agent.id) await sessions.apiAgentChanged(saved.id);
+    return saved;
+  });
+  handle('apiAgents:remove', async (id) => {
+    const ok = apiAgents.remove(id);
+    if (ok) await sessions.apiAgentChanged(id, true);
+    return ok;
+  });
+  // Lists the models of a saved agent or of the form being edited (doubles as a connection test).
+  handle('apiAgents:models', (draft) => listModels(apiAgents.connection(draft || {})));
 
   // Sessions that already exist in the CLIs for a project folder (created outside the app).
   handle('history:list', async (projectId, force) => {
@@ -169,7 +208,7 @@ function registerIpc() {
   handle('projects:remove', (id) => projects.remove(id));
   handle('session:load', (id) => sessions.load(id));
   handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
-  handle('session:send', (id, text) => sessions.send(id, text));
+  handle('session:send', (id, text, files) => sessions.send(id, text, files));
   handle('session:interrupt', (id) => sessions.interrupt(id));
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));
@@ -180,11 +219,20 @@ function registerIpc() {
   handle('session:remove', (id) => sessions.remove(id));
   handle('session:openLog', (id) => shell.showItemInFolder(sessions.logFile(id)));
   handle('ui:resolve', (requestId, result) => sessions.uiResolve(requestId, result));
+  kbHost.registerIpc(handle, { openPath: (p) => shell.openPath(p) });
 
   handle('dialog:pickFolder', async (defaultPath) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: defaultPath || undefined });
     return r.canceled ? null : r.filePaths[0];
   });
+  // Chat attachments: picked / dropped paths or pasted bytes → [{ path, name, mime, size, isImage, thumb? }].
+  const described = (list) => list.map((d) => attachments.withThumb(d, nativeImage));
+  handle('attach:pick', async (defaultPath) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Anexar arquivos', properties: ['openFile', 'multiSelections'], defaultPath: defaultPath || undefined });
+    return r.canceled ? [] : described(r.filePaths.map(attachments.describe));
+  });
+  handle('attach:describe', (paths) => described((Array.isArray(paths) ? paths : []).map(attachments.describe)));
+  handle('attach:save', (id, name, bytes) => described([sessions.saveAttachment(id, name, bytes)])[0]);
   handle('fs:list', (dir) => fsService.list(dir));
   handle('fs:read', (file) => fsService.read(file));
   handle('fs:write', (file, content) => fsService.write(file, content));
@@ -206,12 +254,19 @@ function registerIpc() {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   uiBridge = new UiBridge();
+  apiAgents = new ApiAgentStore(path.join(app.getPath('userData'), 'api-agents.json'), {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (text) => safeStorage.encryptString(text).toString('base64'),
+    decrypt: (b64) => safeStorage.decryptString(Buffer.from(b64, 'base64')),
+  });
   sessions = new SessionManager({
+    apiAgents,
     userData: app.getPath('userData'),
     emit,
     uiBridge,
     getSettings: readSettings,
     getCommandPath: commandPathFor,
+    kbServerSpec: (id) => kbHost.kbServerSpec(id),
   });
   history = new HistoryService({ getCommandPath: commandPathFor });
   terminals = new TerminalManager({
@@ -223,8 +278,23 @@ app.whenReady().then(() => {
   uiBridge.start().catch((e) => console.error('ui bridge:', e.message));
   projects = new ProjectStore(path.join(app.getPath('userData'), 'projects.json'));
   projects.migrateFromSessions(sessions.list());
+  // Knowledge base: one vault (Documentos\Base de Conhecimento by default), shared by every session.
+  kbHost = new KbHost({
+    getSettings: readSettings,
+    saveSettings: (patch) => writeSettings({ ...readSettings(), ...patch }),
+    documentsDir: app.getPath('documents'),
+    uiBridge,
+    send: sendToWindow,
+    sessionInfo: (id) => {
+      const m = sessions.metas.get(id);
+      if (!m) return null;
+      const p = projects.projectFor(m.cwd);
+      return { title: m.title, provider: m.provider, cwd: m.cwd, project: p ? { name: p.name } : null };
+    },
+  });
+  kbHost.ensure().catch((e) => console.error('kb:', e.message));
   registerIpc();
-  detectAll(readSettings().paths || {}).then((r) => { providersCache = r; }).catch(() => {});
+  shellPathReady.then(() => detectAll(readSettings().paths || {})).then((r) => { providersCache = r; }).catch(() => {});
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
@@ -234,4 +304,14 @@ app.on('window-all-closed', async () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => { if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll(); });
+let kbFlushed = false;
+app.on('before-quit', (e) => {
+  // Pending knowledge-base commits are written before the app exits (at most a few seconds).
+  if (kbHost && !kbFlushed) {
+    e.preventDefault();
+    kbFlushed = true;
+    Promise.race([kbHost.dispose(), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
+    return;
+  }
+  if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll();
+});

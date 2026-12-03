@@ -10,6 +10,7 @@ import { useExternalStoreRuntime, type AppendMessage, type ThreadMessageLike } f
 import * as A from '@/store/actions';
 import type { Item, Part, SessionState } from '@/store/types';
 import { drafts, itemSig } from './context';
+import { pendingAttachments } from './attachments';
 
 /** `id` is the message id: the item id, made unique if a (corrupted) snapshot repeats one. */
 export interface ItemRef { readonly item: Item; readonly id: string; readonly sig: number; readonly running: boolean }
@@ -117,7 +118,8 @@ export function useChatRuntime(s: SessionState, refs: ItemRef[]) {
     onNew: async (m: AppendMessage) => {
       drafts.delete(sessionId);
       const text = textOf(m);
-      if (text) void A.send(text);
+      const files = pendingAttachments.take(sessionId);
+      if (text || files.length) void A.send(text, files);
     },
     onCancel: async () => { await A.interrupt(); },
     unstable_capabilities: { copy: true },

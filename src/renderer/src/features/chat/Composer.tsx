@@ -1,18 +1,20 @@
 // Prompt box built on assistant-ui's Composer primitives (Root / Input / Send / Cancel) over the
 // session runtime, plus model / effort / permission selectors, the context mini-bar, the
-// follow-up suggestion chip and a cmdk slash-command menu.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+// follow-up suggestion chip, a cmdk slash-command menu and file attachments (paperclip picker,
+// drag-and-drop onto the box, pasted images).
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { Command, CommandItem, CommandList } from '@/components/ui/command';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { CornerDownLeft, Lightbulb, Square } from 'lucide-react';
+import { CornerDownLeft, Lightbulb, Paperclip, Square } from 'lucide-react';
 import * as A from '@/store/actions';
 import { useApp } from '@/store/app-store';
 import type { SessionState } from '@/store/types';
 import { DEFAULT_MODELS, EFFORTS, fmtTokens, PERMISSION_MODES, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { drafts } from './context';
+import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
 
 interface Opt { id: string; label: string }
 
@@ -70,6 +72,50 @@ export function Composer({ s }: { s: SessionState }) {
       const el = inputRef.current;
       if (el) { el.focus(); el.setSelectionRange(t.length, t.length); }
     });
+  };
+
+  // ---- attachments ---------------------------------------------------------------------
+  const atts = usePendingAttachments(id);
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const filesOnly = !text.trim() && atts.length > 0;
+  // assistant-ui only sends non-empty text; a message with just files is sent here.
+  const onSubmit = (e: FormEvent) => {
+    if (!filesOnly || running) return;
+    e.preventDefault(); // skips assistant-ui's own submit
+    drafts.delete(id);
+    aui.composer().setText('');
+    void A.send('', pendingAttachments.take(id));
+  };
+  const onDragEnter = (e: DragEvent) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current++;
+    setDragging(true);
+  };
+  const onDragOver = (e: DragEvent) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (e: DragEvent) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (!dragDepth.current) setDragging(false);
+  };
+  const onDrop = (e: DragEvent) => {
+    if (!hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    void addFiles(id, Array.from(e.dataTransfer.files));
+    inputRef.current?.focus();
+  };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.files || []);
+    if (!files.length) return; // plain text: normal paste
+    e.preventDefault();
+    void addFiles(id, files);
   };
 
   // Back on the chat tab: focus the prompt (like the original UI).
@@ -134,8 +180,21 @@ export function Composer({ s }: { s: SessionState }) {
         </button>
       ) : null}
       <ComposerPrimitive.Root
-        className="relative mx-auto max-w-[872px] rounded-xl border border-border-strong bg-surface-1 px-2.5 py-2 transition-colors focus-within:border-ring"
+        onSubmit={onSubmit}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        className={cn(
+          'relative mx-auto max-w-[872px] rounded-xl border border-border-strong bg-surface-1 px-2.5 py-2 transition-colors focus-within:border-ring',
+          dragging && 'border-dashed border-info bg-info/5 focus-within:border-info',
+        )}
       >
+        {dragging && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-1.5 rounded-xl bg-surface-1/95 text-[12.5px] font-medium text-info">
+            <Paperclip className="size-3.5" /> Solte os arquivos para anexar
+          </div>
+        )}
         {menuOpen && (
           <div ref={listRef} className="absolute inset-x-0 bottom-full z-10 mb-1.5 overflow-hidden rounded-lg border border-border-strong bg-popover shadow-[0_8px_24px_#0008]">
             <Command shouldFilter={false} value={matches[selIndex]?.name} className="bg-transparent">
@@ -158,6 +217,7 @@ export function Composer({ s }: { s: SessionState }) {
             </Command>
           </div>
         )}
+        <AttachmentList items={atts} onRemove={(a) => removeAttachment(id, a.path)} className="px-1 pt-0.5 pb-1.5" />
         <ComposerPrimitive.Input
           ref={inputRef}
           autoFocus
@@ -166,11 +226,22 @@ export function Composer({ s }: { s: SessionState }) {
           submitMode="enter"
           cancelOnEscape={false}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           onChange={(e) => { const v = e.target.value; if (v) drafts.set(id, v); else drafts.delete(id); if (dismissed && v !== dismissed) setDismissed(null); }}
           placeholder="Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha, / para comandos)"
           className="block max-h-[280px] min-h-[44px] w-full resize-none border-none bg-transparent px-1 py-1 leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground"
         />
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            title="Anexar arquivos (também dá para arrastar arquivos ou colar imagens com Ctrl+V)"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => { void pickAttachments(id, s.meta.cwd).then(() => inputRef.current?.focus()); }}
+          >
+            <Paperclip />
+          </Button>
           <BarSelect
             value={s.meta.model}
             title="Modelo"
@@ -197,6 +268,10 @@ export function Composer({ s }: { s: SessionState }) {
                 <Square className="fill-current" /> Parar
               </Button>
             </ComposerPrimitive.Cancel>
+          ) : filesOnly ? (
+            <Button size="xs" type="submit" title="Enviar os anexos (Enter)">
+              Enviar <CornerDownLeft />
+            </Button>
           ) : (
             <ComposerPrimitive.Send asChild>
               <Button size="xs" title="Enviar (Enter)">

@@ -113,7 +113,7 @@ export function newTerminal(cwd?: string | null): string {
   const key = `t${++seq}`;
   const folder = cwd ?? A.currentFolder() ?? '';
   const term = new Terminal({
-    fontFamily: cssVar('--mono', "'Cascadia Code', Consolas, monospace"),
+    fontFamily: cssVar('--mono', "'Cascadia Code', Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace"),
     fontSize: 13,
     lineHeight: 1.15,
     cursorBlink: true,

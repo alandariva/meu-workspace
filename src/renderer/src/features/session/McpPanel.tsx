@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { fmtClock, truncate } from '@/lib/format';
+import { fmtClock, truncate, NO_MCP } from '@/lib/format';
 import { useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { McpServer, ProviderId } from '@/store/types';
@@ -85,7 +85,7 @@ export function McpPanel() {
         <span className="min-w-0 truncate text-muted-foreground">{summary}</span>
         <span className="flex-1" />
         {s.info.mcpUpdatedAt ? <span className="shrink-0 text-xs text-muted-foreground">atualizado {fmtClock(s.info.mcpUpdatedAt)}</span> : null}
-        {s.meta.provider !== 'gemini' && (
+        {!NO_MCP.has(s.meta.provider) && (
           <Button variant="outline" size="xs" className="h-6 shrink-0 text-xs" onClick={() => void A.refreshMcp()}>
             <RefreshCw /> Atualizar
           </Button>
@@ -97,7 +97,9 @@ export function McpPanel() {
       <div className="flex flex-col gap-1">
         {!list.length && (
           <div className="text-xs text-muted-foreground">
-            {s.meta.provider === 'gemini'
+            {s.meta.provider === 'api'
+              ? 'Agentes de API usam só as ferramentas locais do app (ler, buscar, editar arquivos e rodar comandos); servidores MCP não estão disponíveis.'
+              : s.meta.provider === 'gemini'
               ? 'O Gemini CLI não informa os servidores MCP no modo headless.'
               : 'O CLI ainda não informou os servidores MCP (aparecem quando a sessão inicia).'}
           </div>

@@ -47,7 +47,11 @@ export const fmtUsd = (v?: number | null) => (v == null ? '—' : v < 0.01 ? `$$
 
 export const basename = (p?: string | null) => (p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
 
-export const truncate = (s: unknown, n: number) => { const t = String(s ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
+// Name of the OS file manager, for "Abrir no …" labels (Explorer / Finder / generic on Linux).
+const UA = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+export const FILE_MANAGER = UA.includes('Windows') ? 'Explorer' : UA.includes('Mac') ? 'Finder' : 'gerenciador de arquivos';
+
+export const truncate =(s: unknown, n: number) => { const t = String(s ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 
 export function pretty(v: unknown): string {
   if (v == null) return '';
@@ -59,7 +63,22 @@ export const PROVIDER_META: Record<string, { name: string; short: string; color:
   claude: { name: 'Claude', short: 'Claude', color: 'var(--claude)' },
   codex: { name: 'ChatGPT · Codex', short: 'Codex', color: 'var(--codex)' },
   gemini: { name: 'Gemini', short: 'Gemini', color: 'var(--gemini)' },
+  api: { name: 'Agente de API', short: 'API', color: 'var(--api)' },
 };
+
+/** Kinds of API connection for API agents. */
+export const API_KIND_META: Record<string, { name: string; short: string; keyHint: string; urlHint: string }> = {
+  openai: { name: 'OpenAI', short: 'OpenAI', keyHint: 'sk-…', urlHint: 'Outro servidor compatível com a API da OpenAI (OpenRouter, LM Studio, Groq…)? Troque a URL.' },
+  anthropic: { name: 'Anthropic (Claude)', short: 'Claude API', keyHint: 'sk-ant-…', urlHint: 'Só troque a URL se usar um proxy compatível com a API da Anthropic.' },
+  ollama: { name: 'Ollama (local)', short: 'Ollama', keyHint: 'opcional', urlHint: 'Ollama na sua máquina ou em outro computador da rede (endpoint compatível com OpenAI, /v1).' },
+};
+
+/** Short name shown for a session's agent: the CLI, or the API agent's own name. */
+export const sessionAgentLabel = (m: { provider: string; agentName?: string }) =>
+  (m.provider === 'api' ? m.agentName || 'API' : PROVIDER_META[m.provider]?.short || m.provider);
+
+/** Providers without MCP servers to show (Gemini headless, API agents). */
+export const NO_MCP = new Set(['gemini', 'api']);
 
 export const STATE_LABEL: Record<string, string> = {
   idle: 'Inativa', starting: 'Iniciando', ready: 'Pronto', running: 'Trabalhando', thinking: 'Pensando',
@@ -81,10 +100,12 @@ export const DEFAULT_MODELS: Record<string, { id: string; label: string }[]> = {
   claude: [{ id: 'default', label: 'Padrão' }, { id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }, { id: 'haiku', label: 'Haiku' }, { id: 'fable', label: 'Fable' }],
   codex: [{ id: 'default', label: 'Padrão do Codex' }],
   gemini: [{ id: 'default', label: 'Padrão do CLI' }, { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }, { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }],
+  api: [{ id: 'default', label: 'Padrão do agente' }],
 };
 
 export const EFFORTS: Record<string, string[]> = {
   claude: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['default', 'low', 'medium', 'high', 'xhigh'],
   gemini: ['default'],
+  api: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
 };

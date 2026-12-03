@@ -3,7 +3,7 @@
 // stderr, subagent activity, id).
 import { memo, useState, type ReactNode } from 'react';
 import {
-  Bot, Brain, Check, ChevronRight, FilePen, FileText, Globe, ListChecks, LoaderCircle, Plug, Search,
+  Bot, Brain, Check, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
   SquareTerminal, Wrench, X, type LucideIcon,
 } from 'lucide-react';
 import * as A from '@/store/actions';
@@ -11,6 +11,9 @@ import type { Part, ToolPart } from '@/store/types';
 import { fmtMs, pretty, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { expandedOutputs, openState } from './context';
+import { Pill, Spinner } from './pills';
+import { BgOutputView, bgStatus } from '@/features/session/BgTasks';
+import { sessions, useApp } from '@/store/app-store';
 
 const OUTPUT_LIMIT = 30000;
 
@@ -20,14 +23,7 @@ export const CATEGORY_ICON: Record<string, LucideIcon> = {
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function Pill({ tone = 'muted', children, className }: { tone?: 'ok' | 'err' | 'warn' | 'info' | 'muted'; children: ReactNode; className?: string }) {
-  const tones = {
-    ok: 'bg-ok/15 text-ok', err: 'bg-err/15 text-err', warn: 'bg-warn/15 text-warn', info: 'bg-info/15 text-info', muted: 'bg-surface-3 text-text-2',
-  };
-  return <span className={cn('inline-flex items-center rounded px-1.5 py-px text-[10.5px] leading-4 font-medium whitespace-nowrap', tones[tone], className)}>{children}</span>;
-}
-
-export const Spinner = ({ className }: { className?: string }) => <LoaderCircle className={cn('size-3.5 shrink-0 animate-spin text-info', className)} />;
+export { Pill, Spinner };
 
 /** Diff lines for edit-like tools (Claude structuredPatch / old→new strings / Codex changes / Write). */
 export function editDiff(part: ToolPart): string[] | null {
@@ -84,6 +80,27 @@ function Section({ label, children }: { label: ReactNode; children: ReactNode })
 
 const CodeBox = ({ text, err }: { text: string; err?: boolean }) => <pre className={cn('mw-codebox', err && 'err')}>{text}</pre>;
 
+/** The background task a tool call started: status, summary and the live output file. */
+function BgSection({ part }: { part: ToolPart }) {
+  const sessionId = useApp((st) => st.activeId);
+  const task = sessionId ? sessions.get(sessionId)?.bgTasks.find((t) => t.id === part.bgTaskId) : undefined;
+  const outputFile = useApp((st) => st.activeId ? sessions.get(st.activeId)?.bgTasks.find((t) => t.id === part.bgTaskId)?.outputFile : undefined);
+  if (!sessionId || !task) return null;
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-info/25 bg-info/5 px-2 py-1.5">
+      <div className="flex items-center gap-2 text-[12px]">
+        <span className="text-text-2">Tarefa em background</span>
+        <Pill tone={bgStatus(task.status).tone}>{bgStatus(task.status).label}</Pill>
+        {task.summary && task.status !== 'running' ? <span className="min-w-0 truncate text-muted-foreground" title={task.summary}>{task.summary}</span> : null}
+        {task.status === 'running' && (
+          <button type="button" className="ml-auto rounded border border-err/40 px-1.5 py-px text-[11px] text-err hover:bg-err/10" onClick={() => void A.stopBgTask(task.id, sessionId)}>parar</button>
+        )}
+      </div>
+      {outputFile && <BgOutputView sessionId={sessionId} task={task} />}
+    </div>
+  );
+}
+
 function ToolBody({ part }: { part: ToolPart; v: number }) {
   const [full, setFull] = useState(() => expandedOutputs.has(part.toolId));
   const input = part.input;
@@ -132,6 +149,7 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
   } else if (!part.done) {
     sections.push(<div key="running" className="text-muted-foreground">Executando…</div>);
   }
+  if (part.bgTaskId) sections.push(<BgSection key="bg" part={part} />);
   if (part.structured && !diff && part.structured.stderr) {
     sections.push(<Section key="stderr" label="stderr"><CodeBox text={String(part.structured.stderr)} err /></Section>);
   }
@@ -193,6 +211,11 @@ export const ToolCard = memo(function ToolCard({ part, v }: { part: ToolPart; v:
         </span>
         <span className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
           {part.children?.length ? <Pill>{part.children.length} sub-eventos</Pill> : null}
+          {part.bgStatus ? (
+            <Pill tone={bgStatus(part.bgStatus).tone} className="gap-1">
+              {part.bgStatus === 'running' ? <Spinner className="size-3" /> : null}background: {bgStatus(part.bgStatus).label}
+            </Pill>
+          ) : null}
           {part.exitCode != null && <Pill tone={part.exitCode === 0 ? 'ok' : 'err'}>exit {part.exitCode}</Pill>}
           {dur != null && <span className="tabular-nums">{fmtMs(dur)}</span>}
           {!part.done ? <Spinner /> : part.interrupted ? <Pill tone="warn">interrompido</Pill> : part.isError ? <Pill tone="err">erro</Pill> : <Pill tone="ok">ok</Pill>}

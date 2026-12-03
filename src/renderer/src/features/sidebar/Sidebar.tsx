@@ -2,21 +2,24 @@
 // (projects and files split vertically; the split is resizable and remembered).
 import { useRef } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { ArrowDownAZ, Clock, ExternalLink, Plus, RefreshCw } from 'lucide-react';
+import { BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { PROVIDER_META } from '@/lib/format';
+import { FILE_MANAGER, PROVIDER_META } from '@/lib/format';
+import { projectFor, relativeTo } from '@/lib/projects.js';
 import { api } from '@/store/api';
-import { setApp, useApp } from '@/store/app-store';
+import { getApp, setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { PROVIDERS } from '@/features/project/shared';
+import { openKb } from '@/features/knowledge/kb-store';
 import { IconButton, SectionTitle } from './IconButton';
-import { ProjectTree } from './ProjectTree';
+import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
 import { FileExplorer, selectCurrentFolder, type FileExplorerHandle } from './FileExplorer';
 
 function ProviderPills() {
   const providers = useApp((s) => s.providers);
+  const apiAgents = useApp((s) => s.apiAgents);
   return (
     <div className="mt-2 flex flex-wrap gap-1.5">
       {PROVIDERS.map((id) => {
@@ -39,12 +42,40 @@ function ProviderPills() {
           </Tooltip>
         );
       })}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            onClick={() => setApp({ apiAgentDialog: apiAgents.length ? { mode: 'list' } : { mode: 'edit' } })}
+            className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface-2 px-2 py-px text-[11px] text-text-2 transition-colors hover:border-border-strong hover:text-foreground"
+          >
+            <span className={cn('size-[7px] rounded-full', apiAgents.length ? 'bg-api' : 'bg-faint')} />
+            API{apiAgents.length ? ` · ${apiAgents.length}` : ''}
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {apiAgents.length ? apiAgents.map((a) => a.name).join(', ') : 'Nenhum agente de API'}
+          <br /><span className="opacity-70">Agentes via API (OpenAI, Anthropic, Ollama): clique para gerenciar</span>
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 }
 
+/** Expands every project (and the "Sem projeto" group), or collapses them all if all are open. */
+function setAllExpanded(open: boolean) {
+  const ids = open ? getApp().projects.map((p) => p.id) : [];
+  setApp({ expanded: ids });
+  setOrphansOpen(open);
+  api.setSettings({ expandedProjects: ids }).catch(() => {});
+}
+
 function ProjectsHeader() {
   const sort = useApp((s) => s.projectSort);
+  const anyOpen = useApp((s) => s.projects.some((p) => s.expanded.includes(p.id)));
+  const hasProjects = useApp((s) => s.projects.length > 0);
+  const orphansOpen = useOrphansOpen();
+  const collapse = anyOpen || (!hasProjects && orphansOpen);
   const byActivity = sort === 'activity';
   return (
     <SectionTitle title="Projetos">
@@ -56,6 +87,9 @@ function ProjectsHeader() {
       >
         {byActivity ? <Clock /> : <ArrowDownAZ />}
       </IconButton>
+      <IconButton tip={collapse ? 'Recolher todos' : 'Expandir todos'} onClick={() => setAllExpanded(!collapse)}>
+        {collapse ? <ChevronsDownUp /> : <ChevronsUpDown />}
+      </IconButton>
       <IconButton tip="Abrir uma pasta como projeto" onClick={() => A.addProjectFromFolder()}>
         <Plus />
       </IconButton>
@@ -63,14 +97,37 @@ function ProjectsHeader() {
   );
 }
 
+const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+
+/** "Arquivos · <project>/<subfolder>" so it is clear which folder the explorer shows. */
 function FilesHeader({ explorer }: { explorer: React.MutableRefObject<FileExplorerHandle | null> }) {
   const folder = useApp(selectCurrentFolder);
+  const projects = useApp((s) => s.projects);
+  const proj = folder ? projectFor(folder, projects) : null;
+  const sub = proj && folder ? relativeTo(proj.path, folder) : '';
+  const label = folder ? (proj ? `${proj.name}${sub ? `/${sub}` : ''}` : baseName(folder)) : '';
+  const title = (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="shrink-0">Arquivos</span>
+      {folder && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="flex min-w-0 items-center gap-1 font-normal tracking-normal text-text-2 normal-case">
+              <FolderOpen className="size-3.5 shrink-0 text-warn/70" />
+              <span className="truncate text-[12px]">{label}</span>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="max-w-[340px] break-all">{folder}</TooltipContent>
+        </Tooltip>
+      )}
+    </span>
+  );
   return (
-    <SectionTitle title="Arquivos">
+    <SectionTitle title={title}>
       <IconButton tip="Atualizar" disabled={!folder} onClick={() => explorer.current?.refresh()}>
         <RefreshCw />
       </IconButton>
-      <IconButton tip={folder ? `Abrir no Explorer\n${folder}` : 'Abrir no Explorer'} disabled={!folder} onClick={() => { const p = A.currentFolder(); if (p) api.openPath(p); }}>
+      <IconButton tip={folder ? `Abrir no ${FILE_MANAGER}\n${folder}` :`Abrir no ${FILE_MANAGER}`} disabled={!folder} onClick={() => { const p = A.currentFolder(); if (p) api.openPath(p); }}>
         <ExternalLink />
       </IconButton>
     </SectionTitle>
@@ -88,14 +145,22 @@ export function Sidebar() {
         </div>
         <ProviderPills />
       </div>
-      <div className="shrink-0 px-3 pb-2.5">
+      <div className="flex shrink-0 gap-1.5 px-3 pb-2.5">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button size="sm" className="h-8 w-full" onClick={() => A.openNewSession()}>
+            <Button size="sm" className="h-8 min-w-0 flex-1" onClick={() => A.openNewSession()}>
               <Plus /> Nova sessão
             </Button>
           </TooltipTrigger>
           <TooltipContent side="right">Nova sessão (Ctrl+N)</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="sm" variant="secondary" className="h-8 px-2.5" onClick={() => openKb()} aria-label="Base de conhecimento">
+              <BookOpen />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">Base de conhecimento</TooltipContent>
         </Tooltip>
       </div>
       <Group

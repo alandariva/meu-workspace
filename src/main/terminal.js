@@ -44,8 +44,9 @@ function findInPath(exe) {
 
 function defaultShell() {
   if (isWin) return findInPath('pwsh.exe') || findInPath('powershell.exe') || 'powershell.exe';
-  if (process.env.SHELL) return process.env.SHELL;
-  return fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  if (process.env.SHELL && fs.existsSync(process.env.SHELL)) return process.env.SHELL;
+  for (const sh of ['/bin/bash', '/usr/bin/bash', '/bin/zsh', '/usr/bin/zsh']) if (fs.existsSync(sh)) return sh;
+  return '/bin/sh';
 }
 
 function shellArgs(shell) {

@@ -1,15 +1,15 @@
 // Start screen (no session and no project open): what the app is, the CLIs found, and the
 // two ways to begin.
-import { FolderOpen, Plus } from 'lucide-react';
+import { Bot, FolderOpen, Plus } from 'lucide-react';
 import { PROVIDER_META } from '@/lib/format';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { PROVIDERS, ProviderDot } from './shared';
-import type { ProviderId, ProviderInfo } from '@/store/types';
+import type { CliId, ProviderInfo } from '@/store/types';
 
-function ProviderCard({ id, p }: { id: ProviderId; p: ProviderInfo | undefined }) {
+function ProviderCard({ id, p }: { id: CliId; p: ProviderInfo | undefined }) {
   const pm = PROVIDER_META[id];
   const login = p?.auth?.loggedIn
     ? `logado${p.auth.plan ? ' · plano ' + p.auth.plan : p.auth.method ? ' · ' + p.auth.method : ''}`
@@ -32,6 +32,7 @@ function ProviderCard({ id, p }: { id: ProviderId; p: ProviderInfo | undefined }
 
 export function Welcome() {
   const providers = useApp((s) => s.providers);
+  const apiAgents = useApp((s) => s.apiAgents);
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto mt-[8vh] max-w-[720px] px-6 pb-10 text-text-2">
@@ -43,6 +44,22 @@ export function Welcome() {
         <div className="mt-[18px] grid grid-cols-3 gap-3 max-md:grid-cols-1">
           {PROVIDERS.map((id) => <ProviderCard key={id} id={id} p={providers?.[id]} />)}
         </div>
+        <button
+          type="button"
+          onClick={() => setApp({ apiAgentDialog: apiAgents.length ? { mode: 'list' } : { mode: 'edit' } })}
+          className="mt-3 flex w-full min-w-0 items-center gap-3 rounded-[10px] border border-border bg-surface-1 p-3.5 text-left transition-colors hover:border-border-strong"
+        >
+          <Bot className="size-5 shrink-0 text-api" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-foreground">Agentes de API</span>
+            <span className="block truncate text-xs text-muted-foreground">
+              {apiAgents.length
+                ? apiAgents.map((a) => a.name).join(' · ')
+                : 'OpenAI, Anthropic ou Ollama local com chave de API (cobrança por token), sem precisar de CLI'}
+            </span>
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">{apiAgents.length ? 'gerenciar' : 'adicionar'}</span>
+        </button>
         <div className="mt-5 flex flex-wrap items-center gap-2">
           <Button onClick={() => A.addProjectFromFolder()}><FolderOpen /> Abrir pasta como projeto</Button>
           <Button variant="outline" onClick={() => A.openNewSession()}><Plus /> Nova sessão</Button>

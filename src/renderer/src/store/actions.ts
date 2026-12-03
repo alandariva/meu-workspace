@@ -4,12 +4,12 @@ import { toast } from 'sonner';
 import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, snapshotOf, tickRunningParts } from './session';
-import type { ExternalSession, Permission, ProviderId, SessionMeta, SessionState, UiItem, WsEvent } from './types';
+import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, SessionMeta, SessionState, UiItem, WsEvent } from './types';
 // Pure JS modules shared with the node tests.
 import { projectFor } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
 
-export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
 
 export const active = (): SessionState | null => { const id = getApp().activeId; return id ? sessions.get(id) || null : null; };
 export const activeProject = () => { const st = getApp(); return st.projects.find((p) => p.id === st.activeProjectId) || null; };
@@ -37,6 +37,7 @@ export async function init() {
   });
   api.onEvents(onEvents);
   detectProviders(false);
+  void loadApiAgents();
   const lastSession = metas.find((m) => m.id === settings.lastSessionId);
   if (lastSession) await selectSession(lastSession.id);
   else if (settings.lastProjectId && projects.some((p) => p.id === settings.lastProjectId)) selectProject(settings.lastProjectId);
@@ -50,7 +51,40 @@ export async function detectProviders(force: boolean) {
   try { setApp({ providers: await api.detectProviders(force) }); } catch (e: any) { toast.error(`Falha ao detectar CLIs: ${e.message}`); }
 }
 
-export async function setProviderPath(id: ProviderId, path: string | null) {
+// ------------------------------------------------------------------ API agents
+export async function loadApiAgents() {
+  try {
+    const r = await api.listApiAgents();
+    setApp({ apiAgents: r.agents, apiKinds: r.kinds, keychain: r.keychain });
+  } catch (e: any) { toast.error(`Falha ao carregar os agentes de API: ${e.message}`); }
+}
+
+export async function saveApiAgent(draft: ApiAgentDraft) {
+  const saved = await api.saveApiAgent(draft);
+  await loadApiAgents();
+  // Sessions show the agent's name: keep the open ones in sync with a rename.
+  for (const s of sessions.values()) {
+    if (s.meta.agentId === saved.id && s.meta.agentName !== saved.name) { s.meta.agentName = saved.name; s.meta.agentKind = saved.kind; bumpSessions([s.meta.id]); }
+  }
+  refreshMetas();
+  return saved;
+}
+
+export async function removeApiAgent(id: string) {
+  const a = getApp().apiAgents.find((x) => x.id === id);
+  const used = getApp().metas.filter((m) => m.agentId === id).length;
+  const ok = await confirm(
+    `Remover o agente "${a?.name || ''}"?`,
+    `A chave de API salva para ele será apagada.${used ? ` ${used} sessão(ões) usam este agente: o histórico continua visível, mas elas não poderão mais enviar mensagens.` : ''}`,
+    'Remover',
+  );
+  if (!ok) return false;
+  await api.removeApiAgent(id);
+  await loadApiAgents();
+  return true;
+}
+
+export async function setProviderPath(id: CliId, path: string | null) {
   const paths = { ...(getApp().settings.paths || {}) };
   if (path) paths[id] = path; else delete paths[id];
   setApp({ settings: await api.setSettings({ paths }) });
@@ -76,7 +110,7 @@ function onEvents(batch: WsEvent[]) {
     pendingTicks.add(ev.sessionId);
     if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status'].includes(ev.kind)) listDirty = true;
     if (ev.kind === 'turn.end') { scheduleSave(ev.sessionId); refreshMetas(); notifyDone(s, ev); }
-    if (ev.kind === 'permission' && !document.hasFocus()) notify(`${PROVIDER_SHORT[s.meta.provider]}: aprovação necessária`, ev.title || ev.toolName);
+    if (ev.kind === 'permission' && !document.hasFocus()) notify(`${s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]}: aprovação necessária`, ev.title || ev.toolName);
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
   }
@@ -106,13 +140,13 @@ function notify(title: string, body?: string) {
 }
 function notifyDone(s: SessionState, ev: WsEvent) {
   if (document.hasFocus() && s.meta.id === getApp().activeId) return;
-  notify(`${PROVIDER_SHORT[s.meta.provider]}: turno concluído`, ev.isError ? `Erro: ${ev.error || ''}` : s.meta.title);
+  notify(`${s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]}: turno concluído`, ev.isError ? `Erro: ${ev.error || ''}` : s.meta.title);
 }
 
 function tick() {
   const s = active();
   let running = false;
-  for (const st of sessions.values()) if (st.turn || st.permissions.length) { running = true; break; }
+  for (const st of sessions.values()) if (st.turn || st.permissions.length || st.bgTasks.some((t) => t.status === 'running')) { running = true; break; }
   if (s && (s.turn || (s.status.state !== 'ready' && s.status.state !== 'idle' && s.status.state !== 'stopped'))) {
     if (tickRunningParts(s)) bumpSessions([s.meta.id]);
     running = true;
@@ -174,7 +208,7 @@ export async function selectSession(id: string) {
   }
 }
 
-export function openNewSession(preset: { provider?: ProviderId; cwd?: string } = {}) {
+export function openNewSession(preset: { provider?: ProviderId; cwd?: string; agentId?: string } = {}) {
   const proj = activeProject() || (active() && projectFor(active()!.meta.cwd, getApp().projects));
   setApp({ newSession: { ...preset, cwd: preset.cwd || proj?.path || getApp().settings.defaultCwd || undefined } });
 }
@@ -188,13 +222,15 @@ export async function createSession(opts: Parameters<typeof api.createSession>[0
   return meta;
 }
 
-export async function send(text: string) {
+export async function send(text: string, attachments: Attachment[] = []) {
   const s = active();
-  if (!s || !text.trim()) return;
-  addUserMessage(s, text);
+  if (!s || (!text.trim() && !attachments.length)) return;
+  addUserMessage(s, text, attachments);
   bumpSessions([s.meta.id]);
   try {
-    const meta = await api.send(s.meta.id, text);
+    // Thumbnails stay in the transcript; the main process only needs the paths.
+    const files = attachments.map(({ thumb: _thumb, ...a }) => a);
+    const meta = await (files.length ? api.send(s.meta.id, text, files) : api.send(s.meta.id, text));
     if (meta?.title && meta.title !== s.meta.title) { s.meta.title = meta.title; refreshMetas(); }
   } catch (e: any) {
     applyEvent(s, { sessionId: s.meta.id, kind: 'notice', level: 'error', text: `Falha ao enviar: ${e.message}`, ts: Date.now() });
@@ -272,7 +308,7 @@ export async function refreshSession(id?: string) {
 
 export async function refreshMcp() {
   const s = active();
-  if (!s || s.meta.provider === 'gemini') return;
+  if (!s || s.meta.provider === 'gemini' || s.meta.provider === 'api') return;
   try { await api.sessionAction(s.meta.id, 'mcpRefresh'); } catch (e: any) { toast.error(`MCP: ${e.message}`); }
 }
 
@@ -293,6 +329,23 @@ export async function sessionAction(name: string, arg?: any) {
   const s = active();
   if (!s) return;
   try { await api.sessionAction(s.meta.id, name, arg); } catch (e: any) { toast.error(e.message, { duration: 7000 }); }
+}
+
+// ------------------------------------------------------------------ background tasks
+export async function stopBgTask(taskId: string, sessionId?: string) {
+  const s = sessionId ? sessions.get(sessionId) : active();
+  if (!s) return;
+  try { await api.sessionAction(s.meta.id, 'stopTask', taskId); } catch (e: any) { toast.error(`Não foi possível parar a tarefa: ${e.message}`, { duration: 7000 }); }
+}
+
+export interface BgOutput { taskId: string; outputFile?: string; size: number; content: string; truncated?: boolean; missing?: boolean }
+export function readBgOutput(taskId: string, sessionId: string): Promise<BgOutput> {
+  return api.sessionAction(sessionId, 'taskOutput', taskId);
+}
+
+export function showBgTasks() {
+  if (!getApp().panels.inspector) togglePanel('inspector');
+  requestAnimationFrame(() => document.querySelector('[data-section="bg"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
 
 export async function stopSession(id?: string) {
@@ -429,10 +482,14 @@ export function openFile(path: string) {
 export function switchTab(tab: string) { setApp({ activeTab: tab }); }
 
 export async function closeTab(path: string) {
+  if (path === 'kb') {
+    setApp((st) => ({ kbOpen: false, activeTab: st.activeTab === 'kb' ? st.tabs[st.tabs.length - 1] || 'chat' : st.activeTab }));
+    return;
+  }
   if (getApp().dirtyFiles.includes(path) && !(await confirm('Descartar alterações?', `${path.split(/[\\/]/).pop()} tem alterações não salvas.`, 'Descartar'))) return;
   setApp((st) => {
     const tabs = st.tabs.filter((t) => t !== path);
-    return { tabs, dirtyFiles: st.dirtyFiles.filter((d) => d !== path), activeTab: st.activeTab === path ? tabs[tabs.length - 1] || 'chat' : st.activeTab };
+    return { tabs, dirtyFiles: st.dirtyFiles.filter((d) => d !== path), activeTab: st.activeTab === path ? tabs[tabs.length - 1] || (st.kbOpen ? 'kb' : 'chat') : st.activeTab };
   });
 }
 
