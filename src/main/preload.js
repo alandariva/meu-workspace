@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('api', {
   removeSession: (id) => call('session:remove', id),
   openLog: (id) => call('session:openLog', id),
   resolveUi: (requestId, result) => call('ui:resolve', requestId, result),
+  focusWindow: () => call('window:focus'),
+  requestAttention: () => call('window:attention'),
 
   listApiAgents: () => call('apiAgents:list'),
   saveApiAgent: (agent) => call('apiAgents:save', agent),
@@ -71,6 +73,17 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('term:exit', listener);
   },
   debugCapture: (file) => call('debug:capture', file),
+
+  // Search over every conversation (src/main/search).
+  searchSync: () => call('search:sync'),
+  searchRefresh: (sessionId) => call('search:refresh', sessionId),
+  searchQuery: (opts) => call('search:query', opts),
+  searchDescribe: (key) => call('search:describe', key),
+  onSearchStatus: (cb) => {
+    const listener = (_e, msg) => cb(msg);
+    ipcRenderer.on('search:status', listener);
+    return () => ipcRenderer.removeListener('search:status', listener);
+  },
 
   // Knowledge base (src/main/kb): one vault shared by every session.
   kbStatus: () => call('kb:status'),

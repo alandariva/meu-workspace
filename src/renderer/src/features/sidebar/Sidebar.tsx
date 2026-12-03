@@ -2,7 +2,7 @@
 // (projects and files split vertically; the split is resizable and remembered).
 import { useRef } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw } from 'lucide-react';
+import { BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, PROVIDER_META } from '@/lib/format';
 import { projectFor, relativeTo } from '@/lib/projects.js';
@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { PROVIDERS } from '@/features/project/shared';
 import { openKb } from '@/features/knowledge/kb-store';
+import { openSearch } from '@/features/search/search-store';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
 import { FileExplorer, selectCurrentFolder, type FileExplorerHandle } from './FileExplorer';
@@ -153,6 +154,14 @@ export function Sidebar() {
             </Button>
           </TooltipTrigger>
           <TooltipContent side="right">Nova sessão (Ctrl+N)</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="sm" variant="secondary" className="h-8 px-2.5" onClick={() => openSearch()} aria-label="Buscar em todas as conversas">
+              <Search />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">Buscar em todas as conversas (Ctrl+Shift+F)</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>

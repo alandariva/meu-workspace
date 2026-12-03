@@ -74,8 +74,9 @@ const KvLabel = ({ children }: { children: ReactNode }) => (
   <div className="mb-0.5 flex justify-between text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">{children}</div>
 );
 
-function Section({ label, children }: { label: ReactNode; children: ReactNode }) {
-  return <div><KvLabel>{label}</KvLabel>{children}</div>;
+// col: which search column the section shows (see features/chat/reveal.ts).
+function Section({ label, children, col }: { label: ReactNode; children: ReactNode; col?: 'cmd' | 'out' }) {
+  return <div data-mw-col={col}><KvLabel>{label}</KvLabel>{children}</div>;
 }
 
 const CodeBox = ({ text, err }: { text: string; err?: boolean }) => <pre className={cn('mw-codebox', err && 'err')}>{text}</pre>;
@@ -108,20 +109,20 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
   const sections: ReactNode[] = [];
   const hasInput = input && typeof input === 'object' && Object.keys(input).length > 0;
   if (hasInput) {
-    if (input.command) sections.push(<Section key="cmd" label="Comando"><CodeBox text={String(Array.isArray(input.command) ? input.command.join(' ') : input.command) + (input.cwd ? `\n# cwd: ${input.cwd}` : '')} /></Section>);
+    if (input.command) sections.push(<Section key="cmd" col="cmd" label="Comando"><CodeBox text={String(Array.isArray(input.command) ? input.command.join(' ') : input.command) + (input.cwd ? `\n# cwd: ${input.cwd}` : '')} /></Section>);
     const file = input.file_path || input.path;
     if (file && typeof file === 'string') {
       sections.push(
-        <div key="file" className="flex items-baseline gap-2">
+        <div key="file" data-mw-col="file" className="flex items-baseline gap-2">
           <span className="text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">Arquivo</span>
           <button type="button" className="min-w-0 truncate text-left font-mono text-[12px] text-info hover:underline" title="Abrir no editor" onClick={() => A.openFile(file)}>{file}</button>
         </div>,
       );
     }
-    if (diff) sections.push(<Section key="diff" label="Alterações"><DiffBox lines={diff} /></Section>);
+    if (diff) sections.push(<Section key="diff" col="cmd" label="Alterações"><DiffBox lines={diff} /></Section>);
     const rest: Record<string, unknown> = { ...input };
     for (const k of ['command', 'cwd', 'file_path', 'old_string', 'new_string', 'content', 'changes', 'edits']) if (diff || k === 'command' || k === 'cwd') delete rest[k];
-    if (Object.keys(rest).length) sections.push(<Section key="in" label="Entrada"><CodeBox text={pretty(rest)} /></Section>);
+    if (Object.keys(rest).length) sections.push(<Section key="in" col="cmd" label="Entrada"><CodeBox text={pretty(rest)} /></Section>);
   } else if (part.partial) {
     sections.push(<Section key="partial" label="Entrada (sendo gerada)"><CodeBox text={part.partial} /></Section>);
   }
@@ -129,7 +130,7 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
   if (out) {
     const shown = full || out.length <= OUTPUT_LIMIT ? out : out.slice(0, OUTPUT_LIMIT);
     sections.push(
-      <div key="out">
+      <div key="out" data-mw-col="out">
         <KvLabel>
           <span>{part.done ? (part.isError ? 'Erro' : 'Resultado') : 'Saída (ao vivo)'}</span>
           <span>{out.length.toLocaleString('pt-BR')} caracteres</span>
@@ -151,7 +152,7 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
   }
   if (part.bgTaskId) sections.push(<BgSection key="bg" part={part} />);
   if (part.structured && !diff && part.structured.stderr) {
-    sections.push(<Section key="stderr" label="stderr"><CodeBox text={String(part.structured.stderr)} err /></Section>);
+    sections.push(<Section key="stderr" col="out" label="stderr"><CodeBox text={String(part.structured.stderr)} err /></Section>);
   }
   if (part.children?.length) {
     sections.push(
@@ -169,7 +170,7 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
 function ChildRow({ c }: { c: Part }) {
   if (c.type === 'text' || c.type === 'thinking') {
     return (
-      <div className={cn('text-[12.5px] whitespace-pre-wrap', c.type === 'thinking' ? 'text-muted-foreground' : 'text-text-2')}>
+      <div data-mw-part={c.blockId} className={cn('text-[12.5px] whitespace-pre-wrap', c.type === 'thinking' ? 'text-muted-foreground' : 'text-text-2')}>
         {c.type === 'thinking' && <Brain className="mr-1 inline size-3 align-[-1px] text-think" />}
         {truncate(c.text, 2000)}
       </div>
@@ -177,7 +178,7 @@ function ChildRow({ c }: { c: Part }) {
   }
   const Icon = CATEGORY_ICON[c.category || 'other'] || Wrench;
   return (
-    <div className="flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground">
+    <div data-mw-part={c.toolId} className="flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground">
       <Icon className="size-3 shrink-0 text-tool" />
       <span className="text-text-2">{c.name}</span>
       <span className="min-w-0 truncate">{truncate(c.title || '', 100)}</span>
@@ -206,7 +207,7 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
   const dur = part.done ? part.durationMs : Date.now() - part.startedAt;
   const failed = calls.filter((c) => c.isError && !c.interrupted).length;
   return (
-    <div className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-[#3b3470]')}>
+    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-[#3b3470]')}>
       <button
         type="button"
         onClick={toggle}
@@ -229,10 +230,10 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
       </button>
       {open && (
         <div className="flex flex-col gap-2 border-t border-border px-2.5 py-2">
-          <Section label="Código (JavaScript)">
+          <Section col="cmd" label="Código (JavaScript)">
             {code ? <CodeBox text={code} /> : <div className="text-[12px] text-muted-foreground">O código aparece quando o turno termina (vem do transcript do CLI).</div>}
           </Section>
-          {part.done && part.output ? <Section label={part.isError ? 'Erro' : 'Saída do script'}><CodeBox text={truncate(part.output, OUTPUT_LIMIT)} err={part.isError} /></Section> : null}
+          {part.done && part.output ? <Section col="out" label={part.isError ? 'Erro' : 'Saída do script'}><CodeBox text={truncate(part.output, OUTPUT_LIMIT)} err={part.isError} /></Section> : null}
           <div className="font-mono text-[11px] text-muted-foreground">id: {part.toolId}</div>
         </div>
       )}
@@ -262,7 +263,7 @@ const ToolCallCard = memo(function ToolCallCard({ part, v }: { part: ToolPart; v
   if (title === name) title = '';
   const dur = part.done ? part.durationMs : Date.now() - part.startedAt;
   return (
-    <div className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-border')}>
+    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-border')}>
       <button
         type="button"
         onClick={toggle}

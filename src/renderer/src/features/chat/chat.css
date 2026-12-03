@@ -62,3 +62,11 @@
 .mw-wikilink-missing { color: var(--muted-foreground); border-bottom-color: var(--border-strong); }
 .mw-md li.mw-task input { cursor: pointer; accent-color: var(--info); }
 .mw-md li.mw-task-done { color: var(--muted-foreground); }
+
+/* A search result shown in the chat (features/chat/reveal.ts). */
+::highlight(mw-search) { background-color: rgb(250 204 21 / .4); color: #fff; }
+[data-mw-jump] { border-radius: 8px; animation: mw-jump 2.4s ease-out; }
+@keyframes mw-jump {
+  0%, 45% { box-shadow: 0 0 0 2px var(--info); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}

@@ -24,6 +24,8 @@ npm start
 
 `npm start` compila a interface (Vite) e abre o app. Para desenvolver com recarga automática da interface, use `npm run dev`.
 
+Só abre **uma instância por pasta de dados**: abrir de novo traz a janela existente para a frente. Isso vale também entre o app instalado e o `npm start` / `npm run dev`, que usam os mesmos dados. Para rodar os dois ao mesmo tempo, dê outra pasta ao de desenvolvimento: `npm run build` e depois `npx electron . --profile=<pasta>`.
+
 ### Gerar o executável (Windows)
 
 ```powershell
@@ -108,6 +110,19 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
   - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. Claude, Gemini e agentes de API não têm um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.
   - Com o agente parado, `Enter` e `Ctrl+Enter` simplesmente enviam.
 - Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
+- O texto digitado e ainda não enviado fica guardado por sessão, inclusive depois de fechar o app (os anexos pendentes, não).
+- **Notificações:** com a janela sem foco, um pedido de aprovação ou uma pergunta do agente gera uma notificação e faz o ícone piscar na barra de tarefas; o fim de um turno só notifica. Clicar na notificação traz o app para a frente na sessão certa.
+
+**Busca em todas as conversas (`Ctrl+Shift+F`)**
+- Também pelo botão de lupa ao lado de **Nova sessão** e pela paleta (`Ctrl+K`).
+- **`Ctrl+F`** na aba do chat procura **só na conversa aberta** (na página de um projeto, só nas conversas dele). Num arquivo aberto, `Ctrl+F` continua sendo o do editor. O seletor "onde" na própria busca alterna entre todas as conversas, o projeto (sem os projetos aninhados nele) e a conversa aberta.
+- Procura nas sessões do app e nas criadas direto no Claude Code e no Codex, de qualquer pasta: mensagens, raciocínio, comandos e entradas das ferramentas, saídas e erros, arquivos tocados, avisos e títulos.
+- Todas as palavras precisam estar no mesmo trecho (uma mensagem, ou uma chamada de ferramenta com comando e saída). Elas valem pelo começo e ignoram acentos e maiúsculas (`migra` acha "migração", mas `gração` não). Use `"aspas"` para a frase exata.
+- Filtros por tipo de trecho, agente e origem (app ou só no CLI), ordenados por relevância ou data.
+- Abrir um resultado leva ao ponto exato do chat: o card é expandido, a tela rola até a palavra e ela fica marcada. No modo Minimalista, a mensagem aberta aparece como no Compacto.
+- Conversas marcadas "só no CLI" são importadas ao abrir (o mesmo que **continuar →** na página do projeto; se estiver em uso, abre uma cópia).
+- **Local e sem IA:** o índice é um SQLite FTS5 em `search-index.sqlite`, montado numa thread separada. Nada é enviado a modelo algum, e os dados dos CLIs só são lidos. Ele é atualizado quando a busca é aberta: a primeira vez lê todo o histórico (os resultados vão aparecendo), as seguintes só o que mudou. Pode ser apagado com o app fechado; é reconstruído.
+- Limites: textos muito longos são indexados só pelo começo e pelo fim (saídas acima de 16 mil caracteres, por exemplo). Numa sessão já importada vale o que está no chat do app, então o trecho antigo que ficou fora da importação não aparece. Sessões do Gemini criadas fora do app não são lidas.
 
 **Inspetor (direita)**
 - **Agora**: estado atual (pensando, escrevendo, usando ferramenta, aguardando você…) com cronômetro.
@@ -122,7 +137,7 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - **Logs**: stderr, hooks, servidores MCP e o comando exato usado para iniciar o CLI.
 - **Terminal** (``Ctrl+` ``): shells reais (PowerShell 7 quando instalado) via node-pty, em abas, abertos na pasta da sessão ou do projeto. Continuam rodando com a gaveta fechada.
   - Copiar: `Ctrl+Shift+C` (ou `Ctrl+C` com texto selecionado). Colar: `Ctrl+V`. O botão direito copia a seleção ou, sem seleção, cola.
-  - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` `` e `Ctrl+K` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
+  - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` ``, `Ctrl+K` e `Ctrl+Shift+F` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
 - Tudo também vai para um arquivo `.jsonl` por sessão (botão "arquivo de log").
 
 **IDE**
@@ -136,6 +151,8 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 |---|---|
 | `Ctrl+K` | paleta de comandos |
 | `Ctrl+N` | nova sessão |
+| `Ctrl+Shift+F` | buscar em todas as conversas |
+| `Ctrl+F` | buscar na conversa aberta (ou no projeto) |
 | `Enter` | enviar (enfileirar, se o agente estiver trabalhando) |
 | `Ctrl+Enter` | enviar agora, redirecionando o turno em andamento sem cancelá-lo (Codex) |
 | `Shift+Enter` | nova linha |
@@ -320,6 +337,9 @@ Na pasta de dados do app (`%APPDATA%\Minha Workspace`):
 - `settings.json`: pastas recentes e caminhos personalizados dos CLIs.
 - `api-agents.json`: agentes de API (chaves criptografadas pelo cofre do sistema).
 - `api-conversations\<id>.json`: conversa das sessões de agentes de API, no formato da API.
+- `search-index.sqlite`: índice da busca (cópia do texto das conversas; é um cache).
+
+Sessões, projetos, configurações e agentes de API são gravados num arquivo temporário, descarregado no disco e só então renomeado: se o app ou o computador cair no meio, fica o conteúdo antigo ou o novo, nunca metade. Um arquivo de sessão que não puder ser lido é mantido como está (o app avisa no console e não grava por cima).
 
 A conversa em si também fica no histórico do próprio CLI (`~/.claude`, `~/.codex`, `~/.gemini`).
 
@@ -333,9 +353,14 @@ src/main/
   fs-service.js        explorador/editor
   ui-bridge.js         ponte HTTP local entre o servidor MCP workspace_ui e a janela
   projects.js          projetos (pasta → sessões)
+  atomic-write.js      gravação atômica dos arquivos de dados
+  window-attention.js  trazer a janela para a frente e piscar na barra de tarefas
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
   mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user e render_ui
   mcp/kb-mcp.js        servidor MCP (stdio) da base de conhecimento (repassa para POST /v1/kb na ponte)
+  search/              busca em todas as conversas: text.js (o que é indexado, consulta, trechos),
+                       index-db.js (SQLite FTS5), indexer.js (sessões do app, Claude Code e Codex),
+                       worker.js (thread própria), host.js (processo principal, IPC)
   kb/                  base de conhecimento: service.js (único escritor), index-db.js (SQLite FTS5),
                        git.js (histórico), frontmatter.js, markdown.js, schema.js (tipos), tools.js
                        (ferramentas kb_* em texto compacto), host.js (configuração, IPC, MCP)
@@ -355,7 +380,7 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
   src/
     App.tsx            painéis redimensionáveis, atalhos, diálogos, paleta de comandos, toasts
     store/             types.ts, session.ts (eventos → estado), app-store.ts (Zustand), actions.ts, api.ts
-    features/          chat, sidebar, project, session, inspector, editor, drawer, terminal, dialogs, command, layout
+    features/          chat, sidebar, project, session, inspector, editor, drawer, terminal, dialogs, command, search, layout
     components/ui/     componentes shadcn/ui
     a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
     lib/               formatação, projetos e ordenação
@@ -365,9 +390,12 @@ test/
   bridge.test.js       ponte + servidor MCP workspace_ui
   a2ui-*.test.mjs      modelo do renderizador A2UI e conversores
   projects.test.mjs    projetos e ordenação
+  reliability.test.js  gravação atômica (inclusive com o processo morto no meio), sessões ilegíveis, janela
+  drafts.test.mjs      rascunhos que sobrevivem ao reinício
   *-history.test.js    leitura das sessões já existentes do Claude Code e do Codex
   session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
   terminal.test.js     terminais node-pty
+  search*.test.*       busca: indexação (históricos sintéticos), consulta, thread, localizar o resultado
   kb.test.js           base de conhecimento: gravação, duplicatas, notas do usuário, tarefas, git e o MCP kb
   fixtures/*.jsonl     tráfego real (anonimizado) do Claude e do Codex
 ```

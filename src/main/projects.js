@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { writeFileAtomic } = require('./atomic-write');
 
 // Comparable key for a folder: absolute, no trailing separator, case-insensitive on Windows.
 function folderKey(p) {
@@ -29,8 +30,7 @@ class ProjectStore {
   }
 
   save() {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify({ projects: this.items }, null, 2));
+    writeFileAtomic(this.file, JSON.stringify({ projects: this.items }, null, 2));
   }
 
   list() {

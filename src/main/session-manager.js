@@ -11,6 +11,7 @@ const { CodexProvider } = require('./providers/codex');
 const { GeminiProvider } = require('./providers/gemini');
 const { ApiProvider } = require('./providers/api');
 const attach = require('./attachments');
+const { writeFileAtomic, removeLeftovers } = require('./atomic-write');
 const toolModes = require('./tool-modes');
 const toolModeStats = require('./tool-modes/stats');
 const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude') };
@@ -42,12 +43,13 @@ class SessionManager {
   }
 
   loadAll() {
+    removeLeftovers(this.dir);
     for (const f of fs.readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
       try {
         const data = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8'));
         if (data.meta?.id) this.metas.set(data.meta.id, data.meta);
-      } catch { /* skip corrupt file */ }
+      } catch (e) { console.warn(`sessão ilegível, mantida no disco: ${path.join(this.dir, f)} (${e.message})`); }
     }
   }
 
@@ -55,16 +57,25 @@ class SessionManager {
   logFile(id) { return path.join(this.logDir, `${id}.jsonl`); }
   apiConversationFile(id) { return path.join(this.apiDir, `${id}.json`); }
 
+  // Only a missing file counts as empty. A file that cannot be read or parsed throws, so
+  // that no write ever replaces a conversation with nothing.
   readFile(id) {
-    try { return JSON.parse(fs.readFileSync(this.file(id), 'utf8')); } catch { return { meta: this.metas.get(id), snapshot: null }; }
+    let text;
+    try { text = fs.readFileSync(this.file(id), 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') return { meta: this.metas.get(id), snapshot: null };
+      throw e;
+    }
+    return JSON.parse(text);
   }
+
+  writeData(id, data) { writeFileAtomic(this.file(id), JSON.stringify(data)); }
 
   writeMeta(id) {
     const meta = this.metas.get(id);
     if (!meta) return;
     const data = this.readFile(id);
     data.meta = meta;
-    fs.writeFileSync(this.file(id), JSON.stringify(data));
+    this.writeData(id, data);
   }
 
   list() {
@@ -92,7 +103,7 @@ class SessionManager {
       ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
     };
     this.metas.set(id, meta);
-    fs.writeFileSync(this.file(id), JSON.stringify({ meta, snapshot: null }));
+    this.writeData(id, { meta, snapshot: null });
     return meta;
   }
 
@@ -112,7 +123,7 @@ class SessionManager {
       createdAt: desc.createdAt || now, updatedAt: desc.updatedAt || now, logFile: this.logFile(id),
     };
     this.metas.set(id, meta);
-    fs.writeFileSync(this.file(id), JSON.stringify({ meta, snapshot: { items: transcript?.items || [] } }));
+    this.writeData(id, { meta, snapshot: { items: transcript?.items || [] } });
     return meta;
   }
 
@@ -125,7 +136,7 @@ class SessionManager {
     const data = this.readFile(id);
     data.meta = this.metas.get(id) || data.meta;
     data.snapshot = snapshot;
-    fs.writeFileSync(this.file(id), JSON.stringify(data));
+    this.writeData(id, data);
   }
 
   async ensureProvider(id) {
@@ -188,7 +199,8 @@ class SessionManager {
       // Per-session totals kept in the metadata so project pages can sum them without loading transcripts.
       if (ev.kind === 'usage' && ev.scope === 'turn' && typeof ev.costUsd === 'number') meta.costUsd = (meta.costUsd || 0) + ev.costUsd;
       if (provider.meta.nativeId && provider.meta.nativeId !== meta.nativeId) { meta.nativeId = provider.meta.nativeId; dirty = true; }
-      if (dirty) this.writeMeta(id);
+      // A failed write must not take the event stream down; the next change tries again.
+      if (dirty) { try { this.writeMeta(id); } catch (e) { console.error(`não foi possível salvar a sessão ${id}: ${e.message}`); } }
     }
     this.queue.push({ sessionId: id, ...ev });
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 24);

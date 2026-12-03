@@ -606,11 +606,12 @@ class CodexCatalog {
     return n;
   }
 
-  async listSessions({ folder, limit = 200, maxScan = 2000, counts = true, countBudgetMs = 5000 } = {}) {
-    if (!folder || typeof folder !== 'string') throw new Error('codex-history: folder é obrigatório');
+  // allFolders: every thread, whatever its folder (the conversation search).
+  async listSessions({ folder, allFolders = false, limit = 200, maxScan = 2000, counts = true, countBudgetMs = 5000 } = {}) {
+    if (!allFolders && (!folder || typeof folder !== 'string')) throw new Error('codex-history: folder é obrigatório');
     const t0 = Date.now();
     limit = Math.max(1, Math.min(Number(limit) || 200, 5000));
-    const match = makeFolderMatcher(folder, this.platform);
+    const match = allFolders ? () => true : makeFolderMatcher(folder, this.platform);
     const stats = { folder, pages: 0, scanned: 0, topLevelScanned: 0, matched: 0, subAgents: 0, ephemeral: 0, capped: false, stoppedEarly: false, stateDbOnly: true, ms: 0, countMs: 0 };
     const matched = [];
     const subByParent = new Map();

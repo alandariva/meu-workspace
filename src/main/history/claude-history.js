@@ -671,6 +671,52 @@ async function listSessions({ folder, limit = 200 } = {}) {
   return rows.filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, max);
 }
 
+// ------------------------------------------------------------------ every folder (search)
+
+/** Every session transcript of every folder, newest first (stat only, nothing is parsed). */
+async function listAllFiles() {
+  const projects = projectsDir();
+  let dirs;
+  try { dirs = await fsp.readdir(projects, { withFileTypes: true }); } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+  const files = [];
+  await mapLimit(dirs.filter((d) => d.isDirectory()), CONCURRENCY, async (d) => {
+    const dir = path.join(projects, d.name);
+    for (const n of await fsp.readdir(dir)) {
+      if (!n.endsWith('.jsonl') || n.startsWith('agent-')) continue;
+      const file = path.join(dir, n);
+      const st = await fsp.stat(file).catch(() => null);
+      if (st && st.isFile() && st.size) files.push({ nativeId: n.slice(0, -6), dirName: d.name, file, size: st.size, mtimeMs: st.mtimeMs });
+    }
+  });
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+/** Title, folder and state of one transcript of listAllFiles; null when it holds no conversation. */
+async function describeFile(f) {
+  const { acc, full, sampledBytes } = await sampleTranscript(f.file, f.size);
+  const recorded = acc.cwd || acc.relocatedCwd;
+  if (!acc.mainLines || !recorded) return null;
+  // Folder renamed after the session: the project dir name is what `claude --resume` looks up.
+  const cwd = encodedMatches(f.dirName, recorded) ? recorded : (await resolveEncodedDir(path.dirname(recorded), f.dirName, { n: 100 })) || recorded;
+  const titleFile = acc.customTitle ? null : await readCustomTitleFile(path.dirname(f.file), f.nativeId);
+  const live = await liveProcesses(claudeConfigDir());
+  return {
+    cwd,
+    title: pickTitle(acc, titleFile).title,
+    createdAt: acc.createdAt ?? Math.round(f.mtimeMs),
+    updatedAt: acc.updatedAt ?? Math.round(f.mtimeMs),
+    model: acc.model || acc.requestModel || acc.costModel || null,
+    gitBranch: acc.gitBranch || null,
+    source: sourceFromEntrypoint(acc.entrypoint),
+    messageCount: full ? acc.messages : estimateMessages(acc, f.size, sampledBytes),
+    sizeBytes: f.size,
+    inUse: Date.now() - f.mtimeMs < IN_USE_MS || live.has(f.nativeId),
+  };
+}
+
 // ------------------------------------------------------------------ transcript
 
 async function findTranscriptFile(nativeId, cwd) {
@@ -748,8 +794,8 @@ function slimStructured(tur) {
  * Convert one Claude Code session into transcript items.
  * @returns {Promise<{ items: object[], totalMessages: number, truncated: boolean }>}
  */
-async function loadTranscript({ nativeId, cwd, maxItems = 600 } = {}) {
-  const file = await findTranscriptFile(nativeId, cwd);
+async function loadTranscript({ nativeId, cwd, maxItems = 600, file: known } = {}) {
+  const file = known || await findTranscriptFile(nativeId, cwd);
   const keep = Math.max(1, Number.isFinite(maxItems) ? Math.floor(maxItems) : 600);
 
   const items = [];
@@ -945,6 +991,8 @@ async function loadTranscript({ nativeId, cwd, maxItems = 600 } = {}) {
 
 module.exports = {
   listSessions,
+  listAllFiles,
+  describeFile,
   loadTranscript,
   // helpers (exported for wiring/tests)
   claudeConfigDir,

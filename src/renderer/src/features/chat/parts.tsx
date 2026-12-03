@@ -15,13 +15,13 @@ export function TextPartView(props: TextMessagePartProps) {
   const ctx = useItemCtx();
   const part = (props.id ? ctx?.parts.get(props.id) : undefined) as TextPart | undefined;
   const done = part ? part.done : props.status?.type !== 'running';
-  return <TextBlock text={props.text} done={done} label={part?.label} />;
+  return <TextBlock text={props.text} done={done} label={part?.label} id={part?.blockId} />;
 }
 
 /** The agent's text (markdown, with the typing cursor while it streams). */
-export function TextBlock({ text, done, label }: { text: string; done: boolean; label?: string | null }) {
+export function TextBlock({ text, done, label, id }: { text: string; done: boolean; label?: string | null; id?: string }) {
   return (
-    <div className={cn('my-1.5', label === 'comentário' && 'text-text-2')}>
+    <div className={cn('my-1.5', label === 'comentário' && 'text-text-2')} data-mw-part={id}>
       {label ? <div className="text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">{label}</div> : null}
       <PartMarkdown text={text} done={done} />
     </div>
@@ -51,7 +51,7 @@ export const ThinkingCard = memo(function ThinkingCard({ part, text }: { part: T
     if (open && !part.done && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
   });
   return (
-    <div className="my-1.5 rounded-r-lg border-l-2 border-think bg-think/5">
+    <div className="my-1.5 rounded-r-lg border-l-2 border-think bg-think/5" data-mw-part={part.blockId}>
       <button
         type="button"
         aria-expanded={open}

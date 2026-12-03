@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { ThreadPrimitive } from '@assistant-ui/react';
 import { ArrowDown } from 'lucide-react';
-import { useActiveSession, useClock } from '@/store/app-store';
+import { useActiveSession, useApp, useClock } from '@/store/app-store';
 import type { Item, Part, SessionState } from '@/store/types';
 import { fmtMs, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
 import { Kbd } from '@/components/ui/kbd';
@@ -13,6 +13,7 @@ import { ItemCtx, partKey } from './context';
 import { MESSAGE_COMPONENTS } from './messages';
 import type { ItemRef } from './runtime';
 import { Spinner } from './ToolCard';
+import { pendingJump, revealJump } from './reveal';
 
 const NO_PARTS = new Map<string, Part>();
 const STICK_PX = 60;
@@ -22,10 +23,12 @@ const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: 
     () => ({ item, sig, parts: item.type === 'assistant' ? new Map(item.parts.map((p) => [partKey(p), p] as const)) : NO_PARTS }),
     [item, sig],
   );
+  // A search result pointing here remounts the row, so cards read their "open" state again.
+  const jumped = useApp((st) => (st.jump?.itemId === item.id ? st.jump.nonce : 0));
   return (
-    <div className="mx-auto min-h-px max-w-[920px] px-6">
+    <div className="mx-auto min-h-px max-w-[920px] px-6" data-mw-item={item.id}>
       <ItemCtx.Provider value={value}>
-        <ThreadPrimitive.Unstable_MessageById messageId={id} components={MESSAGE_COMPONENTS} />
+        <ThreadPrimitive.Unstable_MessageById key={jumped} messageId={id} components={MESSAGE_COMPONENTS} />
       </ItemCtx.Provider>
     </div>
   );
@@ -57,10 +60,13 @@ function LiveStrip({ context }: { context?: ListCtx }) {
 
 const COMPONENTS = { Footer: LiveStrip };
 
-export function Transcript({ refs }: { s: SessionState; refs: ItemRef[] }) {
+export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
   const virtuoso = useRef<VirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
-  const stick = useRef(true);
+  const jump = useApp((st) => (st.jump?.sessionId === s.meta.id ? st.jump : null));
+  // Mounting straight onto a search result: open there instead of at the bottom.
+  const [openAt] = useState(() => (pendingJump(jump) ? refs.findIndex((r) => r.item.id === jump!.itemId) : -1));
+  const stick = useRef(openAt < 0);
   const dragging = useRef(false);
   const [atBottom, setAtBottom] = useState(true);
 
@@ -108,6 +114,19 @@ export function Transcript({ refs }: { s: SessionState; refs: ItemRef[] }) {
   useLayoutEffect(() => { follow(); }, [refs, follow]);
   useEffect(() => () => setScroller(null), [setScroller]);
 
+  // Show a search result: bring its row in, then reveal the matched part inside it.
+  const revealing = useRef<{ nonce: number; stop: () => void } | null>(null);
+  useEffect(() => {
+    if (!pendingJump(jump) || revealing.current?.nonce === jump!.nonce) return;
+    const index = refs.findIndex((r) => r.item.id === jump!.itemId);
+    if (index < 0) return; // the runtime does not have it yet
+    revealing.current?.stop();
+    const toRow = () => { stick.current = false; virtuoso.current?.scrollToIndex({ index, align: 'start' }); };
+    toRow();
+    revealing.current = { nonce: jump!.nonce, stop: revealJump(() => scroller.current, jump!, toRow) };
+  }, [jump, refs]);
+  useEffect(() => () => { revealing.current?.stop(); revealing.current = null; }, []);
+
   const context = useMemo<ListCtx>(() => ({ follow }), [follow]);
   const itemContent = useCallback((_: number, ref: ItemRef) => <Row item={ref.item} id={ref.id} sig={ref.sig} />, []);
 
@@ -121,7 +140,7 @@ export function Transcript({ refs }: { s: SessionState; refs: ItemRef[] }) {
         components={COMPONENTS}
         computeItemKey={(_, ref) => ref.id}
         itemContent={itemContent}
-        initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
+        initialTopMostItemIndex={openAt >= 0 ? { index: openAt, align: 'start' } : { index: 'LAST', align: 'end' }}
         followOutput={() => (stick.current ? 'auto' : false)}
         atBottomThreshold={STICK_PX}
         atBottomStateChange={setAtBottom}

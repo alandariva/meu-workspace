@@ -182,8 +182,37 @@ export interface ExternalSession {
   provider: 'claude' | 'codex'; nativeId: string; cwd: string; title: string; createdAt: number; updatedAt: number;
   messageCount: number | null; model: string | null; gitBranch: string | null; source: string | null; inUse: boolean;
   sizeBytes: number | null; extra?: any; importedId?: string | null;
+  maxItems?: number;        // import at least this many items (to include a search result)
 }
 export interface ExternalState { loading: boolean; sessions: ExternalSession[]; errors?: Record<string, string>; scannedAt?: number }
+
+// ---- search over every conversation (src/main/search) ----------------------------------
+export type SearchScope = 'all' | 'msg' | 'cmd' | 'out' | 'file' | 'think';
+export type SearchColumn = Exclude<SearchScope, 'all'>;
+export interface SearchTerm { tokens: string[]; exact: boolean }
+export interface SearchQuery {
+  q: string; scope?: SearchScope; provider?: string; origin?: 'app' | 'cli'; sort?: 'relevance' | 'recent';
+  limit?: number; perConversation?: number; key?: string;
+  folder?: string; exclude?: string[];   // only conversations in this folder, minus these inside it
+  titles?: boolean;                      // false: matches in conversation titles are left out
+}
+export interface SearchHit {
+  item: string; part: string | null; parents: string[]; ord: number; ts: number; error: boolean;
+  kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'notice' | 'ui' | 'title'; label: string | null;
+  column: SearchColumn; snippet: string;
+}
+/** A conversation with matches. origin 'cli': it only exists in the CLI's history (opening imports it). */
+export interface SearchGroup {
+  key: string; origin: 'app' | 'cli'; provider: ProviderId; sessionId: string | null; nativeId: string | null;
+  cwd: string | null; title: string; updatedAt: number; items: number; agentName: string | null; count: number; hits: SearchHit[];
+}
+export interface SearchResults { groups: SearchGroup[]; hits: number; conversations: number; terms: SearchTerm[]; tooShort?: boolean }
+export interface SearchStatus {
+  running: boolean; done: number; total: number; finishedAt?: number | null; conversations?: number; docs?: number;
+  errors: { app?: string; claude?: string; codex?: string; failed?: number; lastFailure?: string };
+}
+/** A search result being shown in the chat (features/search/open-hit.ts). */
+export interface JumpTarget { sessionId: string; itemId: string; partKey: string | null; parents: string[]; column: SearchColumn; terms: SearchTerm[]; nonce: number }
 
 // ---- knowledge base (src/main/kb) ----------------------------------------------------
 export interface KbStatus {

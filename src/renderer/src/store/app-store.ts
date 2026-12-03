@@ -6,7 +6,7 @@
 // memoized components also compare each item/part `v` to skip work.
 import { create } from 'zustand';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
-import type { ApiAgent, ApiKind, ApiKindInfo, CliId, ExternalState, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
+import type { ApiAgent, ApiKind, ApiKindInfo, CliId, ExternalState, JumpTarget, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
@@ -33,6 +33,8 @@ export interface AppState {
   drawer: { open: boolean; tab: DrawerTab };
   panels: { sidebar: boolean; inspector: boolean };
   commandOpen: boolean;
+  searchOpen: boolean;            // search over every conversation (Ctrl+Shift+F)
+  jump: JumpTarget | null;        // search result shown in the chat
   newSession: null | { provider?: ProviderId; cwd?: string; agentId?: string };
   providerDialog: CliId | null;
   apiAgents: ApiAgent[];
@@ -67,6 +69,8 @@ export const useApp = create<AppState>(() => ({
   drawer: { open: false, tab: 'raw' },
   panels: { sidebar: true, inspector: true },
   commandOpen: false,
+  searchOpen: false,
+  jump: null,
   newSession: null,
   providerDialog: null,
   apiAgents: [],

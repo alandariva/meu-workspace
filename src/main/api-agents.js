@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { KINDS } = require('./providers/api/catalog');
+const { writeFileAtomic } = require('./atomic-write');
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -26,8 +27,7 @@ class ApiAgentStore {
   }
 
   persist() {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify({ version: 1, agents: this.agents }, null, 2));
+    writeFileAtomic(this.file, JSON.stringify({ version: 1, agents: this.agents }, null, 2));
   }
 
   /** Public view (no key). */

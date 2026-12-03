@@ -17,6 +17,8 @@ import { EditorView } from '@/features/editor/EditorView';
 import { BottomDrawer, DrawerBar } from '@/features/drawer/BottomDrawer';
 import { Dialogs } from '@/features/dialogs/Dialogs';
 import { CommandPalette } from '@/features/command/CommandPalette';
+import { SearchDialog } from '@/features/search/SearchDialog';
+import { openSearch, useSearch } from '@/features/search/search-store';
 import { TabBar } from '@/features/layout/TabBar';
 import { KnowledgeView } from '@/features/knowledge/KnowledgeView';
 import { installKbListener } from '@/features/knowledge/kb-store';
@@ -74,6 +76,14 @@ function useShortcuts() {
       const k = e.key.toLowerCase();
       const st = useApp.getState();
       if (mod && k === 'k') { e.preventDefault(); A.setCommandOpen(!st.commandOpen); }
+      else if (mod && e.shiftKey && k === 'f') {
+        e.preventDefault();
+        if (st.searchOpen && useSearch.getState().within === 'all') A.setSearchOpen(false); else openSearch('all');
+      } else if (mod && !e.shiftKey && !e.altKey && k === 'f' && st.activeTab === 'chat' && (st.activeId || st.activeProjectId)) {
+        // Only on the chat tab: in an open file, Ctrl+F stays with the editor.
+        e.preventDefault();
+        openSearch(st.activeId ? 'conversation' : 'project');
+      }
       else if (mod && k === 'n') { e.preventDefault(); A.openNewSession(); }
       else if (mod && k === 'j') { e.preventDefault(); A.toggleDrawer(); }
       else if (mod && (k === '`' || k === "'")) { e.preventDefault(); A.toggleDrawer('terminal'); }
@@ -134,6 +144,7 @@ export function App() {
       </div>
       <Dialogs />
       <CommandPalette />
+      <SearchDialog />
       <Toaster position="bottom-right" richColors closeButton />
     </TooltipProvider>
   );

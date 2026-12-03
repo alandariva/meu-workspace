@@ -5,7 +5,7 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye } from 'lucide-react';
+import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { projectFor } from '@/lib/projects.js';
@@ -13,6 +13,7 @@ import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useTranscriptMode } from '@/store/app-store';
 import { TRANSCRIPT_MODES } from '@/lib/activity';
 import * as A from '@/store/actions';
+import { openSearch, searchFor } from '@/features/search/search-store';
 import { openDiary, openKb } from '@/features/knowledge/kb-store';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@/components/ui/command';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -88,6 +89,9 @@ function useEntries(): Entry[] {
       ['agente de api', a.kind, a.model, proj?.name], undefined,
       <><ProviderDot provider="api" className="mx-[3px]" />Nova sessão {a.name}<span className="text-muted-foreground">API{proj ? ` · em ${proj.name}` : ''}</span></>);
   }
+  if (session) act('search-here', 'Buscar nesta conversa', <Search />, () => openSearch('conversation'), ['pesquisar', 'procurar', 'localizar', 'find'], 'Ctrl+F');
+  if (proj) act('search-project', `Buscar no projeto ${proj.name}`, <Search />, () => openSearch('project'), ['pesquisar', 'procurar', 'conversas']);
+  act('search', 'Buscar em todas as conversas', <Search />, () => openSearch(), ['pesquisar', 'procurar', 'historico', 'mensagens', 'comandos', 'erro'], 'Ctrl+Shift+F');
   act('api-agents', 'Agentes de API', <Bot />, () => setApp({ apiAgentDialog: { mode: 'list' } }), ['openai', 'anthropic', 'ollama', 'chave', 'api key', 'adicionar agente']);
   act('open-folder', 'Abrir pasta como projeto', <FolderPlus />, () => A.addProjectFromFolder(), ['adicionar projeto', 'folder']);
   act('sort', `Ordenar projetos ${sortMode === 'activity' ? 'por nome' : 'por atividade recente'}`, sortMode === 'activity' ? <ArrowDownAZ /> : <Clock />,
@@ -222,6 +226,13 @@ function PaletteBody({ run }: { run: (fn: () => unknown) => void }) {
             </CommandGroup>
           </div>
         ))}
+        {search.trim().length >= 2 && (
+          <CommandItem value="search-everywhere" onSelect={() => run(() => searchFor(search.trim()))} className="gap-2.5 py-1.5 text-[12.5px] [&_svg]:size-3.5">
+            <Search />
+            <span className="min-w-0 truncate">Buscar “{search.trim()}” no conteúdo das conversas</span>
+            <CommandShortcut className="text-[11px] tracking-normal">Ctrl+Shift+F</CommandShortcut>
+          </CommandItem>
+        )}
       </CommandList>
       <div className="flex items-center gap-3 border-t border-border px-3 py-1.5 text-[11px] text-faint">
         <span>↑↓ navegar</span><span>Enter executar</span><span>Esc fechar</span>

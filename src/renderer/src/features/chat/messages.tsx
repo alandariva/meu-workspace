@@ -74,10 +74,18 @@ function useWaitingTools(): ReadonlySet<string> {
   return ids ? new Set(ids.split(' ')) : NO_IDS;
 }
 
+/** Whether a search result points into this item (shown even if the view mode would hide it). */
+function useIsJumpTarget(id: string | undefined): boolean {
+  return useApp((st) => !!id && st.jump?.itemId === id);
+}
+
 export function AssistantMessage() {
   const ctx = useItemCtx();
   const s = useChatSession();
-  const mode = useTranscriptMode();
+  const saved = useTranscriptMode();
+  // Minimal mode hides activity: the message a search result points to is drawn compact.
+  const jumped = useIsJumpTarget(ctx?.item.id);
+  const mode = jumped && saved === 'minimal' ? 'compact' : saved;
   const waiting = useWaitingTools();
   // Is this the message the running turn is writing to? (re-renders when that changes)
   const running = useApp((st) => {
@@ -110,9 +118,10 @@ export function AssistantMessage() {
 export function SystemMessage() {
   const ctx = useItemCtx();
   const mode = useTranscriptMode();
+  const jumped = useIsJumpTarget(ctx?.item.id);
   if (!ctx) return null;
   // Minimal mode keeps warnings and errors; informational notices are internal activity.
-  if (ctx.item.type === 'notice') return mode === 'minimal' && ctx.item.level === 'info' ? null : <Notice item={ctx.item} />;
+  if (ctx.item.type === 'notice') return mode === 'minimal' && ctx.item.level === 'info' && !jumped ? null : <Notice item={ctx.item} />;
   if (ctx.item.type === 'ui') return <UiMessage item={ctx.item} sig={ctx.sig} />;
   return null;
 }

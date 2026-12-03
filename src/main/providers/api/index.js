@@ -19,6 +19,7 @@ const { KINDS, listModels, ollamaContext, knownWindow, costFor } = require('./ca
 const { HttpError } = require('./http');
 const { createAnthropicAdapter } = require('./anthropic');
 const { createOpenAiAdapter } = require('./openai');
+const { writeFileAtomic } = require('../../atomic-write');
 
 const MAX_STEPS = 100;          // model requests per turn
 const RETRIES = 3;              // on 429 / 5xx / network errors before any output
@@ -120,8 +121,7 @@ class ApiProvider extends BaseProvider {
   save() {
     if (!this.convFile) return;
     try {
-      fs.mkdirSync(path.dirname(this.convFile), { recursive: true });
-      fs.writeFileSync(this.convFile, JSON.stringify({ version: 1, kind: this.kind, agentId: this.agent.id, messages: this.messages }));
+      writeFileAtomic(this.convFile, JSON.stringify({ version: 1, kind: this.kind, agentId: this.agent.id, messages: this.messages }));
     } catch (e) { this.log('warn', `não foi possível salvar a conversa: ${e.message}`, 'api'); }
   }
 

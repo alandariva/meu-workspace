@@ -1,6 +1,6 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
-import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, Providers, SessionMeta, Settings, WsEvent } from './types';
+import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, WsEvent } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -25,6 +25,10 @@ export interface WorkspaceApi {
   removeSession(id: string): Promise<void>;
   openLog(id: string): Promise<void>;
   resolveUi(requestId: string, result: any): Promise<boolean>;
+  /** Brings the window to the front (a clicked notification). */
+  focusWindow(): Promise<boolean>;
+  /** Flashes the taskbar entry while the window is not focused. */
+  requestAttention(): Promise<boolean>;
 
   // API agents (keys stay in the main process)
   listApiAgents(): Promise<{ agents: ApiAgent[]; kinds: Record<ApiKind, ApiKindInfo>; keychain: boolean }>;
@@ -79,6 +83,16 @@ export interface WorkspaceApi {
   kbRevert(sha: string): Promise<string>;
   kbOpenFolder(rel?: string): Promise<string>;
   onKbChanged(cb: (c: { paths: string[]; author?: string; sessionId?: string | null; all?: boolean }) => void): () => void;
+
+  // search over every conversation (see src/main/search)
+  /** Starts bringing the index up to date; progress comes through onSearchStatus. */
+  searchSync(): Promise<SearchStatus>;
+  /** Indexes one app session now, without waiting for a full pass. */
+  searchRefresh(sessionId: string): Promise<boolean>;
+  searchQuery(opts: SearchQuery): Promise<SearchResults>;
+  /** A conversation that only exists in a CLI, ready to be imported (null: gone). */
+  searchDescribe(key: string): Promise<ExternalSession | null>;
+  onSearchStatus(cb: (s: SearchStatus) => void): () => void;
 
   debugCapture(file: string): Promise<string>;
   onEvents(cb: (batch: WsEvent[]) => void): () => void;

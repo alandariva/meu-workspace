@@ -49,7 +49,9 @@ class HistoryService {
   }
 
   async transcript(desc) {
-    const opts = { nativeId: desc.nativeId, cwd: desc.cwd, maxItems: 600 };
+    // A search result older than the usual window asks for enough items to include it.
+    const maxItems = Math.min(100000, Math.max(600, Math.floor(Number(desc.maxItems) || 0)));
+    const opts = { nativeId: desc.nativeId, cwd: desc.cwd, maxItems };
     if (desc.provider === 'claude') return claudeHistory.loadTranscript(opts);
     if (desc.provider === 'codex') return this.codexCatalog().loadTranscript(opts);
     throw new Error(`Histórico não suportado para ${desc.provider}`);

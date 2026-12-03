@@ -11,8 +11,11 @@ const { ProjectStore } = require('./projects');
 const { HistoryService } = require('./history');
 const { TerminalManager } = require('./terminal');
 const { ensureShellPath } = require('./shell-env');
+const { writeFileAtomic } = require('./atomic-write');
+const { focusWindow, requestAttention, stopAttentionOnFocus } = require('./window-attention');
 const { ApiAgentStore } = require('./api-agents');
 const { KbHost } = require('./kb/host');
+const { SearchHost } = require('./search/host');
 const { listModels, KINDS: API_KINDS } = require('./providers/api/catalog');
 
 // Linux/macOS: pick up the login shell's PATH (CLIs in ~/.local/bin, nvm, …) before detecting the CLIs.
@@ -25,6 +28,14 @@ const argValue = (name) => { const a = process.argv.find((x) => x.startsWith(`--
 const profileDir = argValue('profile');
 const scriptFile = argValue('script');
 if (profileDir) app.setPath('userData', path.resolve(profileDir));
+// One instance per data folder: two of them would overwrite each other's sessions and settings.
+// (The lock belongs to the data folder, so --profile runs side by side.)
+const primary = app.requestSingleInstanceLock();
+if (!primary) {
+  console.log('Minha Workspace já está aberto com estes dados: a janela existente vai para a frente.');
+  app.exit(0); // at once: a second instance must not even touch the caches the first one holds
+}
+let quitting = false;
 let win = null;
 let sessions = null;
 let uiBridge = null;
@@ -33,6 +44,7 @@ let history = null;
 let terminals = null;
 let apiAgents = null;
 let kbHost = null;
+let search = null;
 
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
@@ -49,8 +61,7 @@ function readSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { return { ...DEFAULT_SETTINGS }; }
 }
 function writeSettings(s) {
-  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+  writeFileAtomic(settingsFile(), JSON.stringify(s, null, 2));
 }
 
 function createWindow() {
@@ -106,6 +117,7 @@ function createWindow() {
       if (process.argv.includes('--quit-after-script')) app.quit();
     });
   }
+  stopAttentionOnFocus(win);
   win.on('closed', () => { win = null; });
 }
 
@@ -118,7 +130,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import']);
+const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -220,7 +232,10 @@ function registerIpc() {
   handle('session:remove', (id) => sessions.remove(id));
   handle('session:openLog', (id) => shell.showItemInFolder(sessions.logFile(id)));
   handle('ui:resolve', (requestId, result) => sessions.uiResolve(requestId, result));
+  handle('window:focus', () => focusWindow(win));
+  handle('window:attention', () => requestAttention(win));
   kbHost.registerIpc(handle, { openPath: (p) => shell.openPath(p) });
+  search.registerIpc(handle);
 
   handle('dialog:pickFolder', async (defaultPath) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: defaultPath || undefined });
@@ -252,7 +267,15 @@ function registerIpc() {
   }
 }
 
+app.on('second-instance', () => {
+  if (isDev || scriptFile) console.log('[second-instance]');
+  // Launched again while this one is still closing: start over once it is gone.
+  if (quitting) { app.relaunch(); return; }
+  if (!focusWindow(win) && sessions) createWindow();
+});
+
 app.whenReady().then(() => {
+  if (!primary) return;
   Menu.setApplicationMenu(null);
   uiBridge = new UiBridge();
   apiAgents = new ApiAgentStore(path.join(app.getPath('userData'), 'api-agents.json'), {
@@ -294,6 +317,8 @@ app.whenReady().then(() => {
     },
   });
   kbHost.ensure().catch((e) => console.error('kb:', e.message));
+  // Search over every conversation (app sessions and the CLIs' history), indexed in a worker.
+  search = new SearchHost({ userData: app.getPath('userData'), getCodexPath: () => commandPathFor('codex'), send: sendToWindow });
   registerIpc();
   shellPathReady.then(() => detectAll(readSettings().paths || {})).then((r) => { providersCache = r; }).catch(() => {});
   createWindow();
@@ -301,17 +326,20 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', async () => {
+  quitting = process.platform !== 'darwin';
   if (sessions) await sessions.disposeAll();
   if (process.platform !== 'darwin') app.quit();
 });
 
 let kbFlushed = false;
 app.on('before-quit', (e) => {
-  // Pending knowledge-base commits are written before the app exits (at most a few seconds).
+  quitting = true;
+  // Pending knowledge-base commits are written before the app exits (at most a few seconds),
+  // and the search worker closes its index.
   if (kbHost && !kbFlushed) {
     e.preventDefault();
     kbFlushed = true;
-    Promise.race([kbHost.dispose(), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
+    Promise.race([Promise.allSettled([kbHost.dispose(), search?.dispose()]), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
     return;
   }
   if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll();

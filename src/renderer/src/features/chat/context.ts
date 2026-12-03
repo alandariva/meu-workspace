@@ -33,5 +33,5 @@ export function itemSig(it: Item): number {
 export const openState = new Map<string, boolean>();
 /** Tool outputs the user expanded past the truncation limit. */
 export const expandedOutputs = new Set<string>();
-/** Unsent composer text per session. */
-export const drafts = new Map<string, string>();
+/** Unsent composer text per session (persisted, see lib/drafts.ts). */
+export { drafts } from '@/lib/drafts';

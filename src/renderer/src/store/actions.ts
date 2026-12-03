@@ -10,6 +10,7 @@ import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, Pro
 import { projectFor } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
+import { drafts } from '@/lib/drafts';
 
 export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
 
@@ -103,7 +104,7 @@ function flushTicks() {
   bumpSessions(ids);
 }
 
-function onEvents(batch: WsEvent[]) {
+export function onEvents(batch: WsEvent[]) {
   let listDirty = false;
   for (const ev of batch) {
     const s = sessions.get(ev.sessionId);
@@ -116,7 +117,8 @@ function onEvents(batch: WsEvent[]) {
       // The next queued message goes out instead of the "turn done" notification.
       if (s.queue.length && !s.queuePaused) drainSoon(s); else notifyDone(s, ev);
     }
-    if (ev.kind === 'permission' && !document.hasFocus()) notify(`${s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]}: aprovação necessária`, ev.title || ev.toolName);
+    if (ev.kind === 'permission') callUser(s, 'aprovação necessária', ev.title || ev.toolName);
+    if (ev.kind === 'ui.request' && ev.wait !== false) callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
   }
@@ -141,12 +143,25 @@ function onToolFinished(s: SessionState, ev: WsEvent) {
   }
 }
 
-function notify(title: string, body?: string) {
-  try { new Notification(title, { body: String(body || '').slice(0, 200) }); } catch { /* ignore */ }
+const agentOf = (s: SessionState) => (s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]);
+
+/** A system notification; clicking it brings the window up on that session. */
+function notify(s: SessionState, what: string, body?: string) {
+  const id = s.meta.id;
+  try {
+    const n = new Notification(`${agentOf(s)}: ${what}`, { body: String(body || '').slice(0, 200) });
+    n.onclick = () => { void api.focusWindow().catch(() => {}); void selectSession(id); };
+  } catch { /* ignore */ }
+}
+/** The agent is waiting for the user, who is elsewhere: notify and flash the taskbar. */
+function callUser(s: SessionState, what: string, body?: string) {
+  if (document.hasFocus()) return;
+  notify(s, what, body);
+  void api.requestAttention().catch(() => {});
 }
 function notifyDone(s: SessionState, ev: WsEvent) {
   if (document.hasFocus() && s.meta.id === getApp().activeId) return;
-  notify(`${s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]}: turno concluído`, ev.isError ? `Erro: ${ev.error || ''}` : s.meta.title);
+  notify(s, 'turno concluído', ev.isError ? `Erro: ${ev.error || ''}` : s.meta.title);
 }
 
 function tick() {
@@ -167,12 +182,15 @@ export function scheduleSave(id: string) {
   clearTimeout(saveTimers.get(id));
   saveTimers.set(id, setTimeout(() => saveNow(id), 1500));
 }
-export function saveNow(id: string) {
+export function saveNow(id: string): Promise<void> {
   const s = sessions.get(id);
-  if (!s || savedVersion.get(id) === s.version) return;
+  if (!s || savedVersion.get(id) === s.version) return Promise.resolve();
   savedVersion.set(id, s.version);
-  api.saveSnapshot(id, JSON.parse(JSON.stringify(snapshotOf(s)))).catch(() => {});
+  // A failed write is tried again at the next autosave.
+  return api.saveSnapshot(id, JSON.parse(JSON.stringify(snapshotOf(s)))).catch(() => { savedVersion.delete(id); });
 }
+/** Writes every open session's transcript now (the search reads them from disk). */
+export const flushSnapshots = () => Promise.all([...sessions.keys()].map(saveNow));
 function autosave() { for (const id of sessions.keys()) saveNow(id); }
 
 function persistSelection() {
@@ -194,7 +212,9 @@ export async function selectSession(id: string) {
   const st = getApp();
   if (st.activeId && st.activeId !== id) saveNow(st.activeId);
   if (!sessions.has(id)) {
-    const { meta, snapshot } = await api.loadSession(id);
+    let loaded: Awaited<ReturnType<typeof api.loadSession>>;
+    try { loaded = await api.loadSession(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
+    const { meta, snapshot } = loaded;
     if (!meta) { toast.error('Sessão não encontrada'); return; }
     sessions.set(id, createSessionState(meta, snapshot));
   }
@@ -485,6 +505,7 @@ export async function removeSession(meta: SessionMeta) {
   if (!(await confirm('Excluir sessão?', `"${meta.title}" será removida desta lista (a conversa continua salva no histórico do próprio CLI).`, 'Excluir'))) return;
   await api.removeSession(meta.id);
   sessions.delete(meta.id);
+  drafts.delete(meta.id);
   const metas = await api.listSessions();
   const wasActive = getApp().activeId === meta.id;
   setApp((st) => ({ metas, activeId: wasActive ? null : st.activeId, listTick: st.listTick + 1 }));
@@ -592,14 +613,15 @@ export async function loadExternal(projectId: string, force = false) {
   }
 }
 
-export async function openExternal(s: ExternalSession) {
-  if (s.importedId) return selectSession(s.importedId);
+/** Opens a CLI session, importing it if needed. Resolves to the app session id (null: not opened). */
+export async function openExternal(s: ExternalSession): Promise<string | null> {
+  if (s.importedId) { await selectSession(s.importedId); return s.importedId; }
   let fork = false;
   if (s.inUse) {
     const ok = await confirm('Sessão em uso em outro lugar',
       `"${s.title || s.nativeId}" parece aberta agora no ${s.provider === 'claude' ? 'Claude Code' : 'Codex'}. Para não conflitar, o app vai continuar numa cópia (fork): o histórico é o mesmo e a sessão original fica intacta.`,
       'Abrir cópia', false);
-    if (!ok) return;
+    if (!ok) return null;
     fork = true;
   }
   const t = toast.loading(`Importando histórico do ${s.provider === 'claude' ? 'Claude Code' : 'Codex'}…`);
@@ -616,9 +638,11 @@ export async function openExternal(s: ExternalSession) {
     });
     toast.dismiss(t);
     await selectSession(meta.id);
+    return meta.id;
   } catch (e: any) {
     toast.dismiss(t);
     toast.error(`Não foi possível importar: ${e.message}`, { duration: 8000 });
+    return null;
   }
 }
 
@@ -655,6 +679,7 @@ export function togglePanel(name: 'sidebar' | 'inspector') {
 }
 
 export function setCommandOpen(open: boolean) { setApp({ commandOpen: open }); }
+export function setSearchOpen(open: boolean) { setApp(open ? { searchOpen: true, commandOpen: false } : { searchOpen: false }); }
 
 /** Folder the file tree / terminal should use: the active session's cwd, else the active project. */
 export function currentFolder(): string | null {

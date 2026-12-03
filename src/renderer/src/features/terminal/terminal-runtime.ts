@@ -97,7 +97,8 @@ if (import.meta.hot) {
 // App shortcuts that keep working while a terminal has focus (everything else goes to the shell,
 // including Escape, Ctrl+B/N/W/I which the app would otherwise take).
 const APP_KEYS = new Set(['j', '`', "'", 'k']);
-const isAppShortcut = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && APP_KEYS.has(e.key.toLowerCase());
+// Ctrl+Shift+F (search every conversation) too: plain Ctrl+F stays with the shell.
+const isAppShortcut = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && (APP_KEYS.has(e.key.toLowerCase()) || (e.shiftKey && e.key.toLowerCase() === 'f'));
 
 async function copySelection(term: Terminal) {
   const text = term.getSelection();
