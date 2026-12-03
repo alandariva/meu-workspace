@@ -1,0 +1,815 @@
+'use strict';
+// Claude adapter: drives the official `claude` CLI (Claude Code) in its SDK
+// stream-json mode, logged in with the user's Claude subscription.
+//
+//   claude -p --input-format stream-json --output-format stream-json --verbose
+//          --include-partial-messages --permission-prompt-tool stdio
+//
+// One long-lived process per session. User messages and control requests go in
+// on stdin; every event (partial deltas, tool calls, usage, rate limits) comes
+// out on stdout. Control requests used here:
+//   initialize, interrupt, set_model, set_permission_mode,
+//   get_context_usage (the /context breakdown), get_usage (plan limits)
+// and the CLI asks us `can_use_tool` for permission prompts.
+
+const { BaseProvider, toolKind, toolTitle } = require('./base');
+
+const MODE_FLAGS = {
+  ask: null,                       // CLI default: asks for anything not pre-approved
+  acceptEdits: 'acceptEdits',
+  plan: 'plan',
+  auto: 'auto',
+  bypass: 'bypassPermissions',
+};
+
+class ClaudeProvider extends BaseProvider {
+  constructor(meta, options) {
+    super(meta, options);
+    this.reqSeq = 0;
+    this.pending = new Map();        // control request id -> { resolve, reject, timer }
+    this.permissions = new Map();    // request id -> original request
+    this.blocks = new Map();         // `${msgId}:${index}` -> { blockId, type, toolId, partial }
+    this.msgState = new Map();       // msgId -> { texts: [], thinking: [] }
+    this.toolNames = new Map();      // toolId -> name
+    this.currentMsgId = null;
+    this.contextWindow = null;
+    this.lastCost = 0;
+    this.needsRestart = false;
+    this.turnSeq = 0;
+    this.turnId = null;
+    this.turnStartedAt = 0;
+  }
+
+  buildArgs() {
+    const args = [
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--include-partial-messages', '--permission-prompt-tool', 'stdio',
+      // In print mode the CLI omits thinking text by default (only token counts arrive).
+      // "summarized" streams the model's reasoning summary as thinking_delta events.
+      '--thinking-display', 'summarized',
+    ];
+    const mode = MODE_FLAGS[this.meta.permissionMode];
+    if (this.meta.permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
+    else if (mode) args.push('--permission-mode', mode);
+    if (this.meta.model && this.meta.model !== 'default') args.push('--model', this.meta.model);
+    if (this.meta.effort && this.meta.effort !== 'default') args.push('--effort', this.meta.effort);
+    if (this.meta.nativeId) {
+      args.push('--resume', this.meta.nativeId);
+      // The original is in use elsewhere (e.g. an open Claude Code window): continue in a copy.
+      if (this.meta.forkOnResume) args.push('--fork-session');
+    }
+    const ui = this.options.uiServer;
+    if (ui) {
+      // workspace_ui: lets the agent show A2UI forms/cards in the app and wait for the answer.
+      args.push('--mcp-config', JSON.stringify({ mcpServers: { workspace_ui: { type: 'stdio', command: ui.command, args: ui.args, env: ui.env } } }));
+      // Asking the user a question should not itself need a permission prompt.
+      args.push('--allowedTools', 'mcp__workspace_ui__render_ui,mcp__workspace_ui__ask_user');
+    }
+    return args;
+  }
+
+  alive() {
+    return this.proc && this.proc.exitCode === null && !this.proc.killed;
+  }
+
+  async start() {
+    if (this.alive()) return;
+    this.lastCost = 0; // cost counters restart with each CLI process
+    this.status('starting', 'Iniciando claude CLI…');
+    this.proc = this.spawnProcess(this.buildArgs(), {
+      env: {
+        // A form the agent shows can wait for the user for a long time.
+        ...(this.options.uiServer ? { MCP_TOOL_TIMEOUT: String(6 * 3600 * 1000) } : {}),
+        // With --mcp-config the CLI's policy is "explicit_mcp_config": the first turn waits for
+        // EVERY pending MCP server (a slow user server held it 17 s in tests). As the host we cap
+        // that wait; servers still connecting keep going in the background and their tools
+        // appear via ToolSearch when ready. workspace_ui connects in ~0.2 s, well inside the cap.
+        CLAUDE_CODE_MCP_STARTUP_WAIT_MS: String(this.options.mcpStartupWaitMs ?? 1500),
+        // Startup phase timings in system/init and time_to_request phases in each result.
+        CLAUDE_CODE_EMIT_STARTUP_TIMING: '1',
+      },
+      onLine: (msg, line) => this.onMessage(msg, line),
+      onExit: (code) => this.onExit(code),
+    });
+    try {
+      const init = await this.control({ subtype: 'initialize' }, 60000);
+      this.event('info', {
+        account: init.account ? {
+          email: init.account.email,
+          plan: init.account.subscriptionType,
+          org: init.account.organization,
+          provider: init.account.apiProvider,
+        } : null,
+        models: (init.models || []).map((m) => ({
+          id: m.value, label: m.displayName || m.value, description: m.description,
+          resolved: m.resolvedModel, efforts: m.supportedEffortLevels || [],
+        })),
+        commands: (init.commands || []).map((c) => ({ name: c.name, description: c.description, argumentHint: c.argumentHint })),
+        version: init.claude_code_version,
+        permissionMode: init.current_permission_mode,
+        pid: init.pid,
+        outputStyle: init.output_style,
+        fastMode: init.fast_mode_state,
+      });
+      this.remote = { available: !!init.remote_control_available, autoEnable: !!init.remote_control_auto_enable, enabled: false, state: 'off', url: null };
+      this.event('remote', { ...this.remote });
+      this.status('ready', 'Pronto');
+      this.refresh().catch(() => {});
+      this.pollMcp().catch(() => {});
+      // Sessions started by an SDK host are not on Remote Control unless the host turns it on.
+      // Mirror the user's own "remoteControlAtStartup" choice, or this session's toggle.
+      if (this.remote.available && (this.meta.remoteControl || this.remote.autoEnable)) {
+        this.setRemoteControl(true).catch((e) => this.log('warn', `remote control: ${e.message}`));
+      }
+    } catch (e) {
+      this.status('error', `Falha ao inicializar: ${e.message}`);
+      this.event('notice', { level: 'error', text: `O claude CLI não respondeu ao initialize: ${e.message}` });
+    }
+  }
+
+  // ---- MCP server status (answers in ~1 ms, even while the turn is being prepared) ----
+  async pollMcp() {
+    if (!this.alive()) return;
+    const r = await this.control({ subtype: 'mcp_status' }, 5000);
+    const list = (r.mcpServers || r.servers || []).map((s) => ({
+      name: s.name, status: s.status, scope: s.scope || s.source, transport: s.transport,
+      tools: Array.isArray(s.tools) ? s.tools.length : undefined, error: s.error || null,
+    }));
+    this.mcpSeen = this.mcpSeen || new Map();
+    const now = Date.now();
+    for (const s of list) {
+      const prev = this.mcpSeen.get(s.name);
+      if (!prev) { this.mcpSeen.set(s.name, { status: s.status, since: now }); continue; }
+      if (prev.status !== s.status) {
+        const took = now - prev.since;
+        this.log(s.status === 'failed' ? 'warn' : 'info', `MCP ${s.name}: ${prev.status} → ${s.status} (${(took / 1000).toFixed(1)} s)`, 'mcp');
+        this.event('timeline', { icon: s.status === 'connected' ? '🔌' : '⚠', label: `MCP ${s.name}: ${s.status}`, durationMs: prev.status === 'pending' ? took : undefined });
+        this.mcpSeen.set(s.name, { status: s.status, since: now });
+      }
+    }
+    this.event('info', { mcpServers: list, mcpUpdatedAt: now });
+    // Servers still connecting in the background: keep their status fresh until they settle
+    // (outside a turn's preparation, which polls on its own), for at most 3 minutes.
+    const pending = list.some((s) => s.status === 'pending');
+    if (pending && !this.prepWatch && !this.mcpRepoll) {
+      this.mcpRepollUntil = this.mcpRepollUntil || now + 180000;
+      if (now < this.mcpRepollUntil) {
+        this.mcpRepoll = setTimeout(() => { this.mcpRepoll = null; this.pollMcp().catch(() => {}); }, 2500);
+      }
+    }
+    if (!pending) this.mcpRepollUntil = null;
+    return list;
+  }
+
+  refreshMcp() { return this.pollMcp(); }
+
+  // Between sending a prompt and the first output the CLI prepares the turn (hooks, MCP
+  // servers, system prompt). Poll MCP status meanwhile so that wait is visible.
+  startPrepWatch() {
+    this.stopPrepWatch();
+    this.prepStartedAt = Date.now();
+    const tick = async () => {
+      if (!this.prepWatch) return;
+      try {
+        const list = await this.pollMcp();
+        const pending = (list || []).filter((s) => s.status === 'pending').map((s) => s.name);
+        const secs = ((Date.now() - this.prepStartedAt) / 1000).toFixed(0);
+        this.status('running', pending.length ? `Preparando o turno (${secs} s) — servidores MCP ainda conectando: ${pending.join(', ')}` : `Preparando o turno (${secs} s)…`);
+      } catch { /* the CLI may be busy; try again */ }
+      if (this.prepWatch && Date.now() - this.prepStartedAt < 120000) this.prepWatch = setTimeout(tick, 700);
+    };
+    this.prepWatch = setTimeout(tick, 400);
+  }
+
+  stopPrepWatch() {
+    if (this.prepWatch) clearTimeout(this.prepWatch);
+    this.prepWatch = null;
+  }
+
+  // Turn Remote Control (claude.ai / mobile app) on or off for this session.
+  async setRemoteControl(enabled) {
+    if (!this.alive()) await this.start();
+    this.meta.remoteControl = !!enabled;
+    if (enabled && this.remote && !this.remote.available) throw new Error('Remote Control não está disponível para esta conta/CLI.');
+    this.event('remote', { ...(this.remote || {}), enabled: !!enabled, state: enabled ? 'connecting' : 'off' });
+    const res = await this.control({
+      subtype: 'remote_control',
+      enabled: !!enabled,
+      ...(enabled ? { name: this.meta.title && this.meta.title !== 'Nova sessão' ? `Minha Workspace · ${this.meta.title}`.slice(0, 80) : 'Minha Workspace' } : {}),
+    }, 30000);
+    this.remote = { ...(this.remote || {}), enabled: !!enabled, url: enabled ? res.session_url || null : null, bridgeSessionId: enabled ? res.bridge_session_id || null : null, state: enabled ? (this.remote?.state === 'connected' ? 'connected' : 'ready') : 'off' };
+    this.event('remote', { ...this.remote });
+    this.event('notice', { level: 'info', text: enabled ? `Remote Control ligado — a sessão aparece no claude.ai/app: ${this.remote.url || ''}` : 'Remote Control desligado.' });
+    return this.remote;
+  }
+
+  onExit(code) {
+    this.stopPrepWatch();
+    if (this.mcpRepoll) { clearTimeout(this.mcpRepoll); this.mcpRepoll = null; }
+    if (this.remote) { this.remote = { ...this.remote, enabled: false, state: 'off', url: null }; this.event('remote', { ...this.remote }); }
+    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
+    this.pending.clear();
+    if (this.busy) {
+      this.busy = false;
+      this.event('turn.end', { turnId: this.turnId, isError: true, error: `CLI encerrou (code=${code})`, durationMs: Date.now() - this.turnStartedAt });
+    }
+    if (!this.disposed && !this.restarting) this.status('stopped', `Processo encerrado (code=${code}). Será reiniciado no próximo envio.`);
+  }
+
+  control(request, timeoutMs = 30000) {
+    const id = `req_${++this.reqSeq}_${Date.now().toString(36)}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`timeout em ${request.subtype}`)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer, subtype: request.subtype });
+      try {
+        this.writeLine(this.proc, { type: 'control_request', request_id: id, request });
+      } catch (e) {
+        clearTimeout(timer); this.pending.delete(id); reject(e);
+      }
+    });
+  }
+
+  async restart() {
+    this.restarting = true;
+    const old = this.proc;
+    this.proc = null;
+    if (old && old.exitCode === null) {
+      await new Promise((resolve) => {
+        old.once('exit', resolve);
+        try { old.stdin.end(); } catch { resolve(); }
+        setTimeout(() => { try { old.kill(); } catch { /* ignore */ } resolve(); }, 3000);
+      });
+    }
+    this.restarting = false;
+    this.needsRestart = false;
+    await this.start();
+  }
+
+  async send(text) {
+    if (this.needsRestart && this.alive()) await this.restart();
+    if (!this.alive()) await this.start();
+    this.busy = true;
+    this.turnId = `t${++this.turnSeq}`;
+    this.turnStartedAt = Date.now();
+    this.event('turn.start', { turnId: this.turnId });
+    this.status('running', 'Enviando mensagem…');
+    this.writeLine(this.proc, {
+      type: 'user',
+      message: { role: 'user', content: text },
+      parent_tool_use_id: null,
+      session_id: this.meta.nativeId || '',
+    });
+    this.startPrepWatch();
+  }
+
+  async interrupt() {
+    if (!this.alive()) return;
+    this.status('running', 'Interrompendo…');
+    try { await this.control({ subtype: 'interrupt' }, 10000); } catch (e) { this.log('warn', `interrupt: ${e.message}`); }
+  }
+
+  async update(patch) {
+    const prev = { ...this.meta };
+    Object.assign(this.meta, patch);
+    if (!this.alive()) return;
+    if (patch.model !== undefined && patch.model !== prev.model) {
+      try {
+        await this.control({ subtype: 'set_model', model: patch.model === 'default' ? undefined : patch.model });
+        this.event('notice', { level: 'info', text: `Modelo alterado para ${patch.model}` });
+      } catch (e) { this.needsRestart = true; this.log('warn', `set_model falhou, reiniciando no próximo envio: ${e.message}`); }
+    }
+    if (patch.permissionMode !== undefined && patch.permissionMode !== prev.permissionMode) {
+      if (patch.permissionMode === 'bypass' || prev.permissionMode === 'bypass') {
+        this.needsRestart = true;
+      } else {
+        try {
+          await this.control({ subtype: 'set_permission_mode', mode: MODE_FLAGS[patch.permissionMode] || 'default' });
+          this.event('notice', { level: 'info', text: `Modo de permissão: ${patch.permissionMode}` });
+        } catch (e) { this.needsRestart = true; this.log('warn', `set_permission_mode falhou: ${e.message}`); }
+      }
+    }
+    if (patch.effort !== undefined && patch.effort !== prev.effort) {
+      // Effort is a launch flag; the session is resumed with the new value on the next message.
+      this.needsRestart = true;
+      this.event('notice', { level: 'info', text: `Esforço "${patch.effort}" será aplicado na próxima mensagem (o CLI é reiniciado com --resume).` });
+    }
+  }
+
+  async refresh() {
+    if (!this.alive()) return;
+    const [ctx, usage] = await Promise.allSettled([
+      this.control({ subtype: 'get_context_usage' }, 20000),
+      // skip_behaviors avoids scanning every transcript from the last 7 days (can take over a
+      // minute); detached keeps prompts sent meanwhile from queueing behind this read.
+      this.control({ subtype: 'get_usage', skip_behaviors: true, detached: true }, 60000),
+    ]);
+    if (ctx.status === 'fulfilled') this.emitContext(ctx.value);
+    else this.log('debug', `get_context_usage: ${ctx.reason && ctx.reason.message}`);
+    if (usage.status === 'fulfilled') this.emitLimits(usage.value);
+    else this.log('debug', `get_usage: ${usage.reason && usage.reason.message}`);
+  }
+
+  emitContext(c) {
+    if (!c) return;
+    this.contextWindow = c.maxTokens || this.contextWindow;
+    this.event('context', {
+      total: c.totalTokens,
+      max: c.maxTokens,
+      percent: c.percentage,
+      model: c.model,
+      autocompactSource: c.autocompactSource,
+      categories: (c.categories || []).map((x) => ({ id: x.id, name: x.name, tokens: x.tokens, kind: x.kind, deferred: !!x.isDeferred })),
+      details: {
+        memoryFiles: (c.memoryFiles || []).map((f) => ({ path: f.path, tokens: f.tokens, type: f.type })),
+        mcpTools: (c.mcpTools || []).map((t) => ({ name: t.name, server: t.serverName, tokens: t.tokens, loaded: t.isLoaded })),
+        agents: (c.agents || []).map((a) => ({ name: a.agentType || a.name, tokens: a.tokens })),
+        skills: c.skills ? { total: c.skills.totalSkills, tokens: c.skills.tokens, items: (c.skills.skillFrontmatter || []).map((s) => ({ name: s.name, tokens: s.tokens })) } : null,
+        slashCommands: c.slashCommands || null,
+      },
+    });
+  }
+
+  emitLimits(u) {
+    if (!u) return;
+    const windows = [];
+    const labelFor = (l) => {
+      if (l.kind === 'session') return 'Sessão (5 h)';
+      if (l.kind === 'weekly_all') return 'Semanal (todos os modelos)';
+      if (l.kind === 'weekly_scoped') return `Semanal (${l.scope?.model?.display_name || l.scope?.surface || 'escopo'})`;
+      return l.kind;
+    };
+    if (Array.isArray(u.limits) && u.limits.length) {
+      for (const l of u.limits) {
+        windows.push({ id: l.kind + (l.scope?.model?.display_name || ''), label: labelFor(l), usedPercent: l.percent_precise ?? l.percent, resetsAt: l.resets_at ? Date.parse(l.resets_at) : null, severity: l.severity, active: l.is_active });
+      }
+    } else if (u.rate_limits) {
+      const r = u.rate_limits;
+      if (r.five_hour) windows.push({ id: 'five_hour', label: 'Sessão (5 h)', usedPercent: r.five_hour.utilization_precise ?? r.five_hour.utilization, resetsAt: Date.parse(r.five_hour.resets_at) });
+      if (r.seven_day) windows.push({ id: 'seven_day', label: 'Semanal', usedPercent: r.seven_day.utilization_precise ?? r.seven_day.utilization, resetsAt: Date.parse(r.seven_day.resets_at) });
+    }
+    this.event('limits', {
+      plan: u.subscription_type,
+      windows,
+      extraUsage: u.extra_usage ? { enabled: u.extra_usage.is_enabled, used: u.extra_usage.used_credits, limit: u.extra_usage.monthly_limit } : null,
+      session: u.session ? { costUsd: u.session.total_cost_usd, apiMs: u.session.total_api_duration_ms, wallMs: u.session.total_duration_ms, linesAdded: u.session.total_lines_added, linesRemoved: u.session.total_lines_removed } : null,
+    });
+  }
+
+  // ---------------------------------------------------------------- events
+  onMessage(m) {
+    if (!m || typeof m !== 'object') return;
+    switch (m.type) {
+      case 'control_response': return this.onControlResponse(m);
+      case 'control_request': return this.onControlRequest(m);
+      case 'control_cancel_request':
+        this.permissions.delete(m.request_id);
+        this.event('permission.resolved', { requestId: m.request_id, cancelled: true });
+        return;
+      case 'system': return this.onSystem(m);
+      case 'stream_event': return this.onStreamEvent(m);
+      case 'assistant': return this.onAssistant(m);
+      case 'user': return this.onUser(m);
+      case 'result': return this.onResult(m);
+      case 'rate_limit_event': return this.onRateLimit(m);
+      case 'prompt_suggestion':
+        this.event('suggestion', { text: m.suggestion || m.text || m.prompt || '' });
+        return;
+      case 'keep_alive': return;
+      default:
+        this.log('debug', `evento não mapeado: ${m.type}${m.subtype ? '/' + m.subtype : ''}`);
+    }
+  }
+
+  onControlResponse(m) {
+    const r = m.response || {};
+    const p = this.pending.get(r.request_id);
+    if (!p) return;
+    clearTimeout(p.timer);
+    this.pending.delete(r.request_id);
+    if (r.subtype === 'success') p.resolve(r.response || {});
+    else p.reject(new Error(r.error || 'erro no control_request'));
+  }
+
+  onControlRequest(m) {
+    const req = m.request || {};
+    if (req.subtype === 'can_use_tool') {
+      this.permissions.set(m.request_id, req);
+      const name = req.tool_name;
+      let kind = 'tool';
+      let questions = null;
+      if (name === 'AskUserQuestion' && Array.isArray(req.input?.questions)) {
+        kind = 'question';
+        questions = req.input.questions.map((q, i) => ({
+          id: q.question || String(i), header: q.header, question: q.question, multiSelect: !!q.multiSelect,
+          options: (q.options || []).map((o) => ({ label: o.label, description: o.description })),
+        }));
+      } else if (name === 'ExitPlanMode') {
+        kind = 'plan';
+      }
+      const options = kind === 'plan'
+        ? [{ id: 'allow', label: 'Aprovar plano e executar', style: 'primary' }, { id: 'deny', label: 'Continuar planejando', style: 'danger' }]
+        : kind === 'question'
+        ? [{ id: 'allow', label: 'Responder', style: 'primary' }, { id: 'deny', label: 'Pular', style: 'danger' }]
+        : [
+          { id: 'allow', label: 'Permitir', style: 'primary' },
+          ...(Array.isArray(req.permission_suggestions) && req.permission_suggestions.length ? [{ id: 'always', label: 'Sempre permitir (regra)', style: 'secondary' }] : []),
+          { id: 'deny', label: 'Negar', style: 'danger' },
+        ];
+      this.event('permission', {
+        requestId: m.request_id, permKind: kind, toolName: name, toolId: req.tool_use_id,
+        title: req.title || toolTitle(name, req.input), input: req.input,
+        reason: req.decision_reason || req.description || req.blocked_path || '',
+        suggestions: req.permission_suggestions || null,
+        options, questions,
+      });
+      this.status('waiting', `Aguardando sua aprovação: ${name}`);
+      return;
+    }
+    // Requests this host does not implement (hooks, MCP bridging, dialogs...).
+    this.log('warn', `control_request não suportado: ${req.subtype}`);
+    try {
+      this.writeLine(this.proc, { type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: `Host não suporta ${req.subtype}` } });
+    } catch { /* ignore */ }
+  }
+
+  async respondPermission(requestId, response) {
+    const req = this.permissions.get(requestId);
+    if (!req) return;
+    this.permissions.delete(requestId);
+    let payload;
+    if (response.decision === 'allow' || response.decision === 'always') {
+      let updatedInput = req.input || {};
+      if (response.answers) {
+        // AskUserQuestion expects { "<question text>": "<answer>" }; multi-select answers are comma-joined.
+        const answers = Object.fromEntries(Object.entries(response.answers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v)]));
+        updatedInput = { ...updatedInput, answers };
+      }
+      payload = { behavior: 'allow', updatedInput };
+      if (response.decision === 'always' && req.permission_suggestions) payload.updatedPermissions = req.permission_suggestions;
+    } else {
+      payload = { behavior: 'deny', message: response.message || 'O usuário negou esta ação.' };
+    }
+    this.writeLine(this.proc, { type: 'control_response', response: { subtype: 'success', request_id: requestId, response: payload } });
+    this.event('permission.resolved', { requestId, decision: response.decision });
+    this.status('running', response.decision === 'deny' ? 'Ação negada, continuando…' : `Executando ${req.tool_name}…`);
+  }
+
+  onSystem(m) {
+    switch (m.subtype) {
+      case 'init':
+        if (m.session_id && m.session_id !== this.meta.nativeId) {
+          if (this.meta.forkOnResume) {
+            this.event('notice', { level: 'info', text: `Continuando numa cópia (fork) da sessão ${this.meta.nativeId} — a original segue intacta.` });
+            this.meta.forkOnResume = false; // restarts now resume the copy
+          }
+          this.meta.nativeId = m.session_id;
+        }
+        this.event('info', {
+          nativeId: m.session_id, model: m.model, cwd: m.cwd, version: m.claude_code_version,
+          tools: m.tools || [], permissionMode: m.permissionMode, apiKeySource: m.apiKeySource,
+          mcpServers: (m.mcp_servers || []).map((s) => ({ name: s.name, status: s.status })),
+          slashCommands: m.slash_commands || [], agents: m.agents || [], skills: m.skills || [],
+          plugins: (m.plugins || []).map((p) => p.name || p), outputStyle: m.output_style,
+          fastMode: m.fast_mode_state,
+        });
+        // The turn is prepared: init is emitted right before the first API request.
+        if (this.prepWatch) {
+          this.stopPrepWatch();
+          this.lastPrepMs = Date.now() - this.prepStartedAt;
+          this.event('timeline', { icon: '⚙', label: 'Turno preparado pelo CLI', durationMs: this.lastPrepMs });
+        }
+        if (m.startup_timing?.phases) {
+          const ph = m.startup_timing.phases;
+          this.event('startup', {
+            phases: ph,
+            readyMs: ph.input_ready_ms,
+            mcpWaitMs: ph.mcp_prewait_ms,
+            prepMs: this.prepStartedAt ? Date.now() - this.prepStartedAt : undefined,
+            pendingAtStart: (m.mcp_servers || []).filter((s) => s.status === 'pending').map((s) => s.name),
+          });
+        }
+        return;
+      case 'status':
+        if (m.status === 'requesting') this.status('running', 'Aguardando resposta do modelo…');
+        else if (m.status === 'compacting') this.status('compacting', 'Compactando contexto…');
+        else if (m.status) this.status('running', m.status);
+        return;
+      case 'compact_boundary': {
+        const meta = m.compact_metadata || {};
+        this.event('notice', { level: 'warn', text: `Contexto compactado (${meta.trigger || 'auto'}) — antes: ${meta.pre_tokens ? meta.pre_tokens.toLocaleString('pt-BR') + ' tokens' : '?'}` });
+        return;
+      }
+      case 'api_retry':
+        this.event('notice', { level: 'warn', text: `Erro da API (${m.error_status || m.error || '?'}) — tentativa ${m.attempt}/${m.max_retries}, nova tentativa em ${Math.round((m.retry_delay_ms || 0) / 1000)}s` });
+        this.status('running', `Repetindo requisição (tentativa ${m.attempt})…`);
+        return;
+      case 'model_fallback':
+      case 'model_refusal_fallback':
+        this.event('notice', { level: 'warn', text: `Modelo trocado: ${m.from_model || m.original_model || '?'} → ${m.to_model || m.fallback_model || '?'}` });
+        return;
+      case 'hook_started':
+        this.log('info', `hook ${m.hook_event} iniciado: ${m.hook_name}`, 'hooks');
+        return;
+      case 'hook_response':
+        this.log(m.outcome === 'success' ? 'info' : 'warn', `hook ${m.hook_name} → ${m.outcome} (exit ${m.exit_code})${m.stderr ? '\n' + m.stderr : ''}`, 'hooks');
+        return;
+      case 'task_summary':
+        if (m.detail && this.busy) this.status('running', m.detail);
+        return;
+      case 'post_turn_summary':
+        this.log('info', `resumo do turno: ${m.status_detail || ''}`, 'claude');
+        return;
+      case 'commands_changed':
+        this.event('info', { commands: (m.commands || []).map((c) => ({ name: c.name, description: c.description })) });
+        return;
+      case 'task_started':
+      case 'task_progress':
+      case 'task_notification':
+      case 'task_updated':
+        this.log('info', `${m.subtype}: ${m.description || m.summary || m.status || ''}`, 'subagentes');
+        return;
+      case 'thinking_tokens':
+        this.log('debug', `thinking_tokens: ${JSON.stringify(m).slice(0, 300)}`);
+        return;
+      case 'bridge_state':
+      case 'bridge_status':
+        // Remote Control link state: ready / connected / disconnected / error ...
+        this.remote = { ...(this.remote || {}), state: m.state || m.status || 'desconhecido', epoch: m.bridge_epoch };
+        if (m.state === 'connected' || m.state === 'ready') this.remote.enabled = true;
+        this.event('remote', { ...this.remote });
+        this.log('info', `remote control: ${m.state || m.status}${m.error ? ' — ' + m.error : ''}`, 'remote');
+        return;
+      default:
+        this.log('debug', `system/${m.subtype}`);
+    }
+  }
+
+  msg(msgId) {
+    if (!this.msgState.has(msgId)) this.msgState.set(msgId, { texts: [], thinking: [] });
+    return this.msgState.get(msgId);
+  }
+
+  // The complete `assistant` message can arrive before content_block_stop, so a
+  // block counts as streamed if it is finished *or* still open with the same text.
+  streamedHas(msgId, type, text) {
+    const st = this.msg(msgId);
+    const done = type === 'text' ? st.texts : st.thinking;
+    if (done.some((t) => t === text)) return true;
+    for (const [key, b] of this.blocks) {
+      if (key.startsWith(`${msgId}:`) && b.type === type && (b.text === text || (b.text && text.startsWith(b.text)))) return true;
+    }
+    return false;
+  }
+
+  onStreamEvent(m) {
+    const e = m.event || {};
+    const parentToolId = m.parent_tool_use_id || null;
+    switch (e.type) {
+      case 'message_start': {
+        const msg = e.message || {};
+        this.stopPrepWatch();
+        if (!this.busy && !parentToolId) {
+          // A turn we did not start (e.g. a prompt sent through Remote Control).
+          this.busy = true;
+          this.turnId = `t${++this.turnSeq}`;
+          this.turnStartedAt = Date.now();
+          this.event('turn.start', { turnId: this.turnId, external: true });
+        }
+        this.currentMsgId = msg.id || m.api_message_id || `m${Date.now()}`;
+        this.msg(this.currentMsgId);
+        const u = msg.usage || {};
+        const ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+        this.event('usage', {
+          scope: 'request', model: msg.model, parentToolId,
+          input: u.input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
+          output: u.output_tokens || 0, contextUsed: parentToolId ? undefined : ctx, contextWindow: this.contextWindow, ttftMs: m.ttft_ms,
+        });
+        return;
+      }
+      case 'content_block_start': {
+        const msgId = m.api_message_id || this.currentMsgId;
+        const key = `${msgId}:${e.index}`;
+        const cb = e.content_block || {};
+        if (cb.type === 'text') {
+          this.blocks.set(key, { blockId: key, type: 'text', text: '' });
+          this.event('block.start', { blockId: key, blockType: 'text', parentToolId });
+          if (!parentToolId) this.status('writing', 'Escrevendo resposta…');
+        } else if (cb.type === 'thinking' || cb.type === 'redacted_thinking') {
+          this.blocks.set(key, { blockId: key, type: 'thinking', text: '' });
+          this.event('block.start', { blockId: key, blockType: 'thinking', redacted: cb.type === 'redacted_thinking', parentToolId });
+          if (!parentToolId) this.status('thinking', 'Pensando…');
+        } else if (cb.type === 'tool_use' || cb.type === 'server_tool_use' || cb.type === 'mcp_tool_use') {
+          this.blocks.set(key, { blockId: key, type: 'tool', toolId: cb.id, partial: '' });
+          this.toolNames.set(cb.id, cb.name);
+          this.event('tool.start', { toolId: cb.id, name: cb.name, input: cb.input && Object.keys(cb.input).length ? cb.input : null, category: toolKind(cb.name), parentToolId, server: cb.type === 'server_tool_use' });
+          if (!parentToolId) this.status('tool', `Preparando ${cb.name}…`);
+        } else {
+          this.log('debug', `content_block não mapeado: ${cb.type}`);
+        }
+        return;
+      }
+      case 'content_block_delta': {
+        const msgId = m.api_message_id || this.currentMsgId;
+        const key = `${msgId}:${e.index}`;
+        const b = this.blocks.get(key);
+        const d = e.delta || {};
+        if (!b) return;
+        if (d.type === 'text_delta') {
+          b.text += d.text || '';
+          this.event('block.delta', { blockId: key, text: d.text || '' });
+        } else if (d.type === 'thinking_delta') {
+          b.text += d.thinking || '';
+          this.event('block.delta', { blockId: key, text: d.thinking || '', estTokens: d.estimated_tokens ?? undefined });
+        } else if (d.type === 'input_json_delta') {
+          b.partial += d.partial_json || '';
+          this.event('tool.input', { toolId: b.toolId, partial: b.partial });
+        } else if (d.type === 'citations_delta' || d.type === 'signature_delta') {
+          // not shown
+        }
+        return;
+      }
+      case 'content_block_stop': {
+        const msgId = m.api_message_id || this.currentMsgId;
+        const key = `${msgId}:${e.index}`;
+        const b = this.blocks.get(key);
+        if (!b) return;
+        if (b.type === 'text' || b.type === 'thinking') {
+          const st = this.msg(msgId);
+          (b.type === 'text' ? st.texts : st.thinking).push(b.text);
+          this.event('block.end', { blockId: key });
+        } else if (b.type === 'tool') {
+          let input = null;
+          try { input = b.partial ? JSON.parse(b.partial) : null; } catch { /* partial */ }
+          if (input) this.event('tool.start', { toolId: b.toolId, name: this.toolNames.get(b.toolId), input, title: toolTitle(this.toolNames.get(b.toolId), input), category: toolKind(this.toolNames.get(b.toolId)) });
+        }
+        return;
+      }
+      case 'message_delta': {
+        const u = e.usage || {};
+        this.event('usage', {
+          scope: 'request-final', parentToolId,
+          input: u.input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
+          output: u.output_tokens || 0, reasoning: u.output_tokens_details?.thinking_tokens || 0,
+          stopReason: e.delta?.stop_reason,
+        });
+        if (e.context_management?.applied_edits?.length) {
+          this.event('notice', { level: 'info', text: `Gerenciamento de contexto aplicou ${e.context_management.applied_edits.length} edição(ões)` });
+        }
+        return;
+      }
+      case 'message_stop':
+        return;
+      default:
+        this.log('debug', `stream_event não mapeado: ${e.type}`);
+    }
+  }
+
+  onAssistant(m) {
+    const msg = m.message || {};
+    const msgId = msg.id;
+    const st = this.msg(msgId);
+    const parentToolId = m.parent_tool_use_id || null;
+    for (const c of msg.content || []) {
+      if (c.type === 'tool_use' || c.type === 'server_tool_use' || c.type === 'mcp_tool_use') {
+        this.toolNames.set(c.id, c.name);
+        this.event('tool.start', { toolId: c.id, name: c.name, input: c.input, title: toolTitle(c.name, c.input), category: toolKind(c.name), parentToolId });
+        if (!parentToolId) this.status('tool', `Executando ${toolTitle(c.name, c.input)}`);
+        if (c.name === 'TodoWrite' && Array.isArray(c.input?.todos)) {
+          this.event('plan', { steps: c.input.todos.map((t) => ({ text: t.content || t.activeForm, status: t.status })) });
+        }
+      } else if (c.type === 'text' && c.text) {
+        if (!this.streamedHas(msgId, 'text', c.text)) {
+          const id = `${msgId}:full:${st.texts.length}`;
+          st.texts.push(c.text);
+          this.event('block.start', { blockId: id, blockType: 'text', parentToolId });
+          this.event('block.delta', { blockId: id, text: c.text });
+          this.event('block.end', { blockId: id });
+        }
+      } else if (c.type === 'thinking' && c.thinking) {
+        // Thinking that only shows up in the final message fills the empty streamed block.
+        const emptyKey = [...this.blocks.entries()].find(([k, b]) => k.startsWith(`${msgId}:`) && b.type === 'thinking' && !b.text)?.[0];
+        if (emptyKey && !this.streamedHas(msgId, 'thinking', c.thinking)) {
+          this.blocks.get(emptyKey).text = c.thinking;
+          this.event('block.delta', { blockId: emptyKey, text: c.thinking });
+          continue;
+        }
+        if (!this.streamedHas(msgId, 'thinking', c.thinking)) {
+          const id = `${msgId}:fullthink:${st.thinking.length}`;
+          st.thinking.push(c.thinking);
+          this.event('block.start', { blockId: id, blockType: 'thinking', parentToolId });
+          this.event('block.delta', { blockId: id, text: c.thinking });
+          this.event('block.end', { blockId: id });
+        }
+      } else if (c.type?.endsWith('_tool_result')) {
+        this.event('tool.end', { toolId: c.tool_use_id, output: stringify(c.content), isError: false });
+      }
+    }
+    if (msg.usage && !m.parent_tool_use_id) {
+      // complete per-request usage once the message is finished
+    }
+  }
+
+  onUser(m) {
+    const content = m.message?.content;
+    // A user prompt we did not write on stdin: typed in claude.ai / the mobile app
+    // through Remote Control, or injected by the CLI itself.
+    const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((c) => c.type === 'text').map((c) => c.text) : [];
+    if (!m.parent_tool_use_id && texts.length && !(Array.isArray(content) && content.some((c) => c.type === 'tool_result'))) {
+      const text = texts.join('\n');
+      if (!m.isSynthetic && !m.isMeta && !/^<(local-command|command-|system-reminder)/.test(text.trim())) {
+        this.event('user.external', { text, origin: this.remote?.enabled ? 'remote' : 'cli' });
+      } else {
+        this.log('debug', `mensagem de usuário sintética: ${text.slice(0, 200)}`);
+      }
+      return;
+    }
+    if (!Array.isArray(content)) return;
+    for (const c of content) {
+      if (c.type === 'tool_result') {
+        this.event('tool.end', {
+          toolId: c.tool_use_id,
+          output: stringify(c.content),
+          isError: !!c.is_error,
+          structured: m.tool_use_result && typeof m.tool_use_result === 'object' ? trimStructured(m.tool_use_result) : undefined,
+          parentToolId: m.parent_tool_use_id || null,
+        });
+        if (!m.parent_tool_use_id) this.status('running', 'Processando resultado da ferramenta…');
+      }
+    }
+  }
+
+  onResult(m) {
+    this.busy = false;
+    const model = Object.keys(m.modelUsage || {})[0];
+    const mu = model ? m.modelUsage[model] : null;
+    if (mu?.contextWindow) this.contextWindow = mu.contextWindow;
+    // total_cost_usd and modelUsage are cumulative for this CLI process (they restart
+    // at zero after --resume); `usage` is per turn. Report the turn's own cost.
+    const processCost = typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null;
+    let cost = null;
+    if (processCost != null) {
+      cost = processCost >= this.lastCost ? processCost - this.lastCost : processCost;
+      this.lastCost = processCost;
+    }
+    const u = m.usage || {};
+    this.event('usage', {
+      scope: 'turn', model,
+      input: u.input_tokens || 0, output: u.output_tokens || 0,
+      cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
+      reasoning: u.output_tokens_details?.thinking_tokens || 0,
+      contextWindow: this.contextWindow, costUsd: cost, processCostUsd: processCost,
+      webSearches: u.server_tool_use?.web_search_requests || 0,
+      modelUsage: m.modelUsage,
+    });
+    this.event('turn.end', {
+      turnId: this.turnId,
+      durationMs: m.duration_ms, apiMs: m.duration_api_ms, ttftMs: m.ttft_ms,
+      costUsd: cost, numTurns: m.num_turns, stopReason: m.stop_reason || m.terminal_reason,
+      isError: !!m.is_error, error: m.is_error ? (m.result || m.subtype || m.api_error_status) : null,
+      subtype: m.subtype, permissionDenials: m.permission_denials || [],
+      // duration_ms is counted by the CLI; wallMs is what the user waited, prep included.
+      wallMs: this.turnStartedAt ? Date.now() - this.turnStartedAt : undefined,
+      prepMs: this.lastPrepMs, timeToRequestMs: m.time_to_request_ms,
+      requestPhases: m.time_to_request_phases_ms || null,
+    });
+    this.lastPrepMs = undefined;
+    this.stopPrepWatch();
+    this.pollMcp().catch(() => {});
+    if (m.is_error) this.event('notice', { level: 'error', text: `Turno terminou com erro: ${m.subtype}${m.result ? ' — ' + m.result : ''}` });
+    this.status('ready', 'Pronto');
+    this.msgState.clear();
+    this.blocks.clear();
+    this.refresh().catch(() => {});
+  }
+
+  onRateLimit(m) {
+    const info = m.rate_limit_info || {};
+    const windows = [];
+    const uw = info.unifiedWindows || {};
+    const names = { five_hour: 'Sessão (5 h)', seven_day: 'Semanal', seven_day_opus: 'Semanal (Opus)', seven_day_sonnet: 'Semanal (Sonnet)' };
+    for (const [k, w] of Object.entries(uw)) {
+      windows.push({ id: k, label: names[k] || k, usedPercent: (w.utilization || 0) * 100, resetsAt: w.resetsAt ? w.resetsAt * 1000 : null, severity: w.status === 'allowed' ? 'normal' : w.status });
+    }
+    this.event('limits', { windows, partial: true, status: info.status, overage: info.isUsingOverage });
+    if (info.status && info.status !== 'allowed') {
+      this.event('notice', { level: 'warn', text: `Limite da assinatura: ${info.status} (${info.rateLimitType}, ${Math.round((info.utilization || 0) * 100)}% usado)` });
+    }
+  }
+}
+
+function stringify(content) {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((c) => (c.type === 'text' ? c.text : c.type === 'image' ? '[imagem]' : JSON.stringify(c))).join('\n');
+  }
+  return JSON.stringify(content, null, 2);
+}
+
+function trimStructured(obj) {
+  const s = JSON.stringify(obj);
+  if (s.length < 60000) return obj;
+  return { truncated: true, preview: s.slice(0, 60000) };
+}
+
+module.exports = { ClaudeProvider };

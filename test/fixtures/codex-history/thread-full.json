@@ -1,0 +1,88 @@
+{
+  "_comment": "Synthetic Codex thread (no real data) shaped like thread/turns/list itemsView=full (codex-cli 0.167.0). Turn timestamps are Unix seconds, item timestamps are ms. Turns are listed oldest first here; the fake server serves them newest first.",
+  "thread": {
+    "id": "019a0000-0000-7000-8000-00000000f001",
+    "sessionId": "019a0000-0000-7000-8000-00000000f001",
+    "forkedFromId": null,
+    "parentThreadId": null,
+    "preview": "Liste os arquivos do projeto",
+    "ephemeral": false,
+    "historyMode": "paginated",
+    "modelProvider": "openai",
+    "model": "gpt-test",
+    "reasoningEffort": "medium",
+    "createdAt": 1790000000,
+    "updatedAt": 1790000400,
+    "recencyAt": 1790000400,
+    "status": { "type": "notLoaded" },
+    "path": null,
+    "cwd": "C:\\Fake\\Proj",
+    "cliVersion": "0.167.0",
+    "originator": "codex-tui",
+    "source": "cli",
+    "gitInfo": { "sha": null, "branch": "main", "originUrl": null },
+    "name": null,
+    "turns": []
+  },
+  "turns": [
+    {
+      "id": "turn-1", "rootTurnId": "turn-1", "itemsView": "full", "status": "completed", "error": null,
+      "startedAt": 1790000000, "completedAt": 1790000060, "durationMs": 60000,
+      "items": [
+        { "type": "userMessage", "id": "u1", "clientId": null, "startedAtMs": 1790000000100, "completedAtMs": 1790000000100,
+          "content": [ { "type": "text", "text": "Liste os arquivos do projeto", "text_elements": [] }, { "type": "localImage", "path": "C:\\Fake\\shot.png" } ] },
+        { "type": "reasoning", "id": "r1", "summary": ["Vou listar os arquivos."], "content": [], "startedAtMs": 1790000001000, "completedAtMs": 1790000003500 },
+        { "type": "agentMessage", "id": "a1", "text": "Vou rodar ls.", "phase": "commentary", "memoryCitation": null, "delivery": null, "questions": null, "startedAtMs": 1790000004000, "completedAtMs": 1790000004100 },
+        { "type": "commandExecution", "id": "c1", "pluginId": null, "scriptPath": null, "command": "ls -la", "cwd": "C:\\Fake\\Proj", "processId": null, "source": "agent",
+          "status": "completed", "commandActions": [], "aggregatedOutput": "a.txt\nb.txt\n", "exitCode": 0, "durationMs": 120, "startedAtMs": 1790000005000, "completedAtMs": 1790000005120 },
+        { "type": "commandExecution", "id": "c2", "pluginId": null, "scriptPath": null, "command": "npm test", "cwd": "C:\\Fake\\Proj", "processId": null, "source": "agent",
+          "status": "failed", "commandActions": [], "aggregatedOutput": "1 failing\n", "exitCode": 1, "durationMs": 2000, "startedAtMs": 1790000006000, "completedAtMs": 1790000008000 },
+        { "type": "agentMessage", "id": "a2", "text": "Pronto: dois arquivos, e um teste falhando.", "phase": "final_answer", "memoryCitation": null, "delivery": null, "questions": null, "startedAtMs": 1790000009000, "completedAtMs": 1790000009500 }
+      ]
+    },
+    {
+      "id": "turn-2", "rootTurnId": "turn-2", "itemsView": "full", "status": "completed", "error": null,
+      "startedAt": 1790000100, "completedAt": 1790000200, "durationMs": 100000,
+      "items": [
+        { "type": "userMessage", "id": "u2", "clientId": null, "startedAtMs": 1790000100100, "content": [ { "type": "text", "text": "Corrija o bug", "text_elements": [] } ] },
+        { "type": "hookPrompt", "id": "hp1", "fragments": [ { "text": "SYNTHETIC HOOK PROMPT", "hookRunId": "h1" } ], "startedAtMs": 1790000100200 },
+        { "type": "reasoning", "id": "r2", "summary": [], "content": [], "startedAtMs": 1790000101000, "completedAtMs": 1790000102000 },
+        { "type": "fileChange", "id": "f1", "status": "completed", "startedAtMs": 1790000103000, "completedAtMs": 1790000103200,
+          "changes": [ { "path": "src\\a.js", "kind": { "type": "update", "move_path": null }, "diff": "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;" } ] },
+        { "type": "mcpToolCall", "id": "m1", "server": "docs", "tool": "search", "status": "completed", "arguments": { "q": "streams" }, "appContext": null, "mcpAppUi": null, "pluginId": null, "readOnlyHint": true,
+          "result": { "content": [ { "type": "text", "text": "resultado da busca" }, { "type": "image", "data": "SYNTHETIC_BASE64_IMAGE", "mimeType": "image/png" } ], "structuredContent": null, "_meta": null },
+          "error": null, "durationMs": 300, "startedAtMs": 1790000104000, "completedAtMs": 1790000104300 },
+        { "type": "mcpToolCall", "id": "m2", "server": "docs", "tool": "fetch", "status": "failed", "arguments": { "url": "https://example.invalid" }, "appContext": null, "mcpAppUi": null, "pluginId": null, "readOnlyHint": null,
+          "result": null, "error": { "message": "boom" }, "durationMs": 50, "startedAtMs": 1790000105000, "completedAtMs": 1790000105050 },
+        { "type": "dynamicToolCall", "id": "d1", "namespace": null, "tool": "read_file", "arguments": { "path": "a.txt" }, "status": "completed",
+          "contentItems": [ { "type": "inputText", "text": "conteúdo de a.txt" }, { "type": "inputImage", "imageUrl": "data:image/png;base64,SYNTHETIC_BASE64_IMAGE" } ], "success": true, "durationMs": 10, "startedAtMs": 1790000106000 },
+        { "type": "webSearch", "id": "w1", "query": "node streams backpressure", "action": { "type": "search", "query": "node streams backpressure", "queries": null }, "results": null, "startedAtMs": 1790000107000 },
+        { "type": "plan", "id": "p1", "text": "1. Ler o código\n2. Corrigir\n3. Testar", "startedAtMs": 1790000108000 },
+        { "type": "imageGeneration", "id": "ig1", "status": "completed", "revisedPrompt": "um diagrama simples", "failure": null, "generationId": null, "savedPath": "C:\\Fake\\out.png", "result": "SYNTHETIC_BASE64_IMAGE", "startedAtMs": 1790000109000 },
+        { "type": "imageView", "id": "iv1", "path": "C:\\Fake\\out.png", "startedAtMs": 1790000109500 },
+        { "type": "someFutureItemType", "id": "x1", "startedAtMs": 1790000109600 },
+        { "type": "contextCompaction", "id": "cc1", "startedAtMs": 1790000110000 },
+        { "type": "agentMessage", "id": "a3", "text": "Corrigido.", "phase": "final_answer", "memoryCitation": null, "delivery": null, "questions": null, "startedAtMs": 1790000111000 }
+      ]
+    },
+    {
+      "id": "turn-3", "rootTurnId": "turn-3", "itemsView": "full", "status": "interrupted",
+      "error": { "message": "Conexão perdida", "codexErrorInfo": null, "additionalDetails": "stream reset", "misalignment": null },
+      "startedAt": 1790000300, "completedAt": 1790000320, "durationMs": 20000,
+      "items": [
+        { "type": "userMessage", "id": "u3a", "clientId": null, "startedAtMs": 1790000300050, "content": [ { "type": "text", "text": "<environment_context>\n  <cwd>C:\\Fake\\Proj</cwd>\n</environment_context>", "text_elements": [] } ] },
+        { "type": "userMessage", "id": "u3", "clientId": null, "startedAtMs": 1790000300100, "content": [ { "type": "text", "text": "Rode o build", "text_elements": [] } ] },
+        { "type": "commandExecution", "id": "c3", "pluginId": null, "scriptPath": null, "command": "npm run build", "cwd": "C:\\Fake\\Proj", "processId": null, "source": "agent",
+          "status": "inProgress", "commandActions": [], "aggregatedOutput": "building...", "exitCode": null, "durationMs": null, "startedAtMs": 1790000301000 }
+      ]
+    },
+    {
+      "id": "turn-4", "rootTurnId": "turn-4", "itemsView": "full", "status": "completed", "error": null,
+      "startedAt": 1790000400, "completedAt": 1790000410, "durationMs": 10000,
+      "items": [
+        { "type": "userMessage", "id": "u4", "clientId": null, "startedAtMs": 1790000400100, "content": [ { "type": "text", "text": "Resuma o que foi feito", "text_elements": [] } ] },
+        { "type": "agentMessage", "id": "a4", "text": "Resumo: listei, corrigi e tentei o build.", "phase": "final_answer", "memoryCitation": null, "delivery": null, "questions": null, "startedAtMs": 1790000401000 }
+      ]
+    }
+  ]
+}

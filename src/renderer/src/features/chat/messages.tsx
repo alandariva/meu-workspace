@@ -1,0 +1,163 @@
+// Message components rendered by assistant-ui (ThreadPrimitive.Unstable_MessageById picks one by
+// role). Each reads our own transcript item from ItemCtx for what assistant-ui does not model:
+// origin labels, per-turn statistics, notices and agent-requested A2UI surfaces.
+import type { ReactNode } from 'react';
+import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
+import {
+  Ban, Brain, Check, Copy, Hourglass, Info, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X,
+} from 'lucide-react';
+import * as A from '@/store/actions';
+import type { NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
+import { fmtClock, fmtMs, fmtTokens, fmtUsd, PROVIDER_META, truncate } from '@/lib/format';
+import { cn } from '@/lib/utils';
+import { splitUsage } from '@/lib/usage';
+import { useChatSession, useItemCtx } from './context';
+import { ASSISTANT_PARTS, USER_PARTS } from './parts';
+import { UiSurface } from './a2ui';
+
+function CopyMessage() {
+  const copied = useAuiState((s) => s.message.isCopied);
+  return (
+    <ActionBarPrimitive.Copy
+      copiedDuration={1500}
+      title="Copiar mensagem"
+      className="inline-flex items-center rounded p-0.5 text-muted-foreground opacity-0 transition-opacity group-hover/msg:opacity-100 hover:bg-surface-hover hover:text-foreground focus-visible:opacity-100"
+    >
+      {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
+    </ActionBarPrimitive.Copy>
+  );
+}
+
+export function UserMessage() {
+  const ctx = useItemCtx();
+  if (!ctx || ctx.item.type !== 'user') return null;
+  const item = ctx.item as UserItem;
+  const who = item.origin === 'remote'
+    ? <span className="inline-flex items-center gap-1">Você, via Remote Control <RadioTower className="size-3 text-ok" /></span>
+    : item.origin ? 'Mensagem externa' : 'Você';
+  return (
+    <MessagePrimitive.Root className="group/msg mt-[18px] mb-1.5">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        {who}<span>· {fmtClock(item.ts)}</span>
+        <CopyMessage />
+      </div>
+      <div className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-2.5 break-words whitespace-pre-wrap">
+        <MessagePrimitive.Parts components={USER_PARTS} />
+      </div>
+    </MessagePrimitive.Root>
+  );
+}
+
+export function AssistantMessage() {
+  const ctx = useItemCtx();
+  const s = useChatSession();
+  if (!ctx || ctx.item.type !== 'assistant') return null;
+  const item = ctx.item;
+  const pm = PROVIDER_META[s?.meta.provider || ''];
+  const model = item.stats?.usage?.model || s?.info.model || s?.meta.model;
+  return (
+    <MessagePrimitive.Root className="group/msg mt-2">
+      <div className="mt-2.5 mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="size-2 rounded-full" style={{ background: pm?.color }} />
+        <span>{pm?.short || s?.meta.provider}{model ? ` · ${model}` : ''} · {fmtClock(item.ts)}</span>
+        <CopyMessage />
+      </div>
+      <MessagePrimitive.Parts components={ASSISTANT_PARTS} unstable_showEmptyOnNonTextEnd={false} />
+      {item.stats ? <TurnStatsLine st={item.stats} provider={s?.meta.provider} /> : null}
+    </MessagePrimitive.Root>
+  );
+}
+
+/** Notices and agent UI surfaces travel as system messages. */
+export function SystemMessage() {
+  const ctx = useItemCtx();
+  if (!ctx) return null;
+  if (ctx.item.type === 'notice') return <Notice item={ctx.item} />;
+  if (ctx.item.type === 'ui') return <UiMessage item={ctx.item} sig={ctx.sig} />;
+  return null;
+}
+
+export const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage, SystemMessage };
+
+function Notice({ item }: { item: NoticeItem }) {
+  const Icon = item.level === 'error' || item.level === 'warn' ? TriangleAlert : Info;
+  return (
+    <div className={cn('my-2 flex items-baseline gap-2 text-xs', item.level === 'error' ? 'text-err' : item.level === 'warn' ? 'text-warn' : 'text-muted-foreground')}>
+      <Icon className="size-3.5 shrink-0 translate-y-0.5" />
+      <span className="min-w-0 break-words whitespace-pre-wrap">{item.text}</span>
+      <span className="shrink-0 text-muted-foreground">{fmtClock(item.ts)}</span>
+    </div>
+  );
+}
+
+const UI_STATUS: Record<string, { icon: typeof Info; text: (it: UiItem) => string; cls?: string }> = {
+  pending: { icon: Hourglass, text: () => 'O agente está aguardando sua resposta.', cls: 'text-warn' },
+  shown: { icon: Info, text: () => 'Exibido pelo agente (não aguarda resposta).' },
+  submitted: { icon: Check, text: (it) => `Respondido${it.answer ? ': ' + truncate(it.answer, 300) : ''}`, cls: 'text-ok' },
+  dismissed: { icon: X, text: () => 'Dispensado — o agente foi avisado.' },
+  timeout: { icon: TimerOff, text: () => 'Tempo esgotado — o agente seguiu sem resposta.' },
+  cancelled: { icon: Ban, text: () => 'O pedido foi cancelado pelo agente.' },
+  expired: { icon: Ban, text: () => 'Pedido de uma execução anterior (não pode mais ser respondido).' },
+  error: { icon: TriangleAlert, text: (it) => `${it.answer || 'Interface inválida'} — o agente pode corrigir e tentar de novo.`, cls: 'text-err' },
+};
+
+function UiMessage({ item }: { item: UiItem; sig: number }) {
+  const st = UI_STATUS[item.status] || { icon: Info, text: () => item.status };
+  const Icon = st.icon;
+  return (
+    <div className="my-3">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <Puzzle className="size-3" />
+        <span>Interface do agente{item.title ? ` · ${item.title}` : ''} · {fmtClock(item.ts)}</span>
+      </div>
+      <div className="rounded-[10px] border border-[#2d4a8a] bg-[#121a2b] px-3.5 py-3">
+        <UiSurface item={item} status={item.status} />
+        <div className={cn('mt-2.5 flex items-center gap-2 text-xs text-muted-foreground', st.cls)}>
+          <Icon className="size-3.5 shrink-0" />
+          <span>{st.text(item)}</span>
+          {item.status === 'pending' && (
+            <button
+              type="button"
+              className="rounded-md px-2 py-0.5 text-xs text-text-2 hover:bg-surface-hover hover:text-foreground"
+              onClick={() => { void A.onUiAction(item, null); }}
+            >
+              Dispensar
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TurnStatsLine({ st, provider }: { st: TurnStats; provider?: string }) {
+  const u = st.usage || {};
+  const k = splitUsage(provider, u);
+  const out: ReactNode[] = [];
+  const add = (key: string, label: ReactNode, value: string | null | undefined, title?: string) => {
+    if (value != null && value !== '—') out.push(<span key={key} title={title} className="inline-flex items-center gap-1">{label} <b className="font-semibold text-text-2">{value}</b></span>);
+  };
+  add('dur', <Timer className="size-3" />, fmtMs(st.durationMs), 'Duração do turno');
+  if (st.wallMs && st.durationMs && st.wallMs - st.durationMs > 1000) add('wall', 'total c/ preparo', fmtMs(st.wallMs));
+  if (st.prepMs != null && st.prepMs > 300) add('prep', 'preparo do turno', fmtMs(st.prepMs));
+  if (st.apiMs) add('api', 'API', fmtMs(st.apiMs));
+  if (st.ttftMs) add('ttft', '1º token', fmtMs(st.ttftMs));
+  if (st.thinkingMs) add('think', <Brain className="size-3" />, fmtMs(st.thinkingMs), 'Tempo pensando');
+  if (u.input != null) add('in', '↑ entrada', fmtTokens(k.inputTotal), `Tudo o que o modelo leu: ${fmtTokens(k.input)} novos + cache`);
+  if (k.cacheRead) add('cr', 'cache lido', fmtTokens(k.cacheRead));
+  if (k.cacheWrite) add('cw', 'cache gravado', fmtTokens(k.cacheWrite));
+  if (u.output != null) add('out', '↓ saída', fmtTokens(k.outputTotal), k.reasoning ? 'Inclui o raciocínio' : undefined);
+  if (k.reasoning) add('rs', 'raciocínio', fmtTokens(k.reasoning));
+  if (st.tools) add('tools', <Wrench className="size-3" />, String(st.tools), 'Ferramentas usadas');
+  if (st.numTurns) add('calls', 'chamadas', String(st.numTurns));
+  if (st.costUsd != null) add('cost', 'custo API equiv.', fmtUsd(st.costUsd));
+  if (st.stopReason) add('stop', 'fim', String(st.stopReason));
+  if (st.denials) out.push(<span key="den" className="text-err">{st.denials} negação(ões)</span>);
+  if (st.isError) out.push(<span key="err" className="text-err">erro: {truncate(st.error || '', 200)}</span>);
+  if (!out.length) return null;
+  return (
+    <div className="mt-2 mb-1 flex flex-wrap gap-x-3 gap-y-1 border-t border-dashed border-border pt-1.5 text-[11.5px] text-muted-foreground">
+      {out}
+    </div>
+  );
+}

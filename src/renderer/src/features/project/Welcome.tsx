@@ -1,0 +1,57 @@
+// Start screen (no session and no project open): what the app is, the CLIs found, and the
+// two ways to begin.
+import { FolderOpen, Plus } from 'lucide-react';
+import { PROVIDER_META } from '@/lib/format';
+import { setApp, useApp } from '@/store/app-store';
+import * as A from '@/store/actions';
+import { Button } from '@/components/ui/button';
+import { Kbd } from '@/components/ui/kbd';
+import { PROVIDERS, ProviderDot } from './shared';
+import type { ProviderId, ProviderInfo } from '@/store/types';
+
+function ProviderCard({ id, p }: { id: ProviderId; p: ProviderInfo | undefined }) {
+  const pm = PROVIDER_META[id];
+  const login = p?.auth?.loggedIn
+    ? `logado${p.auth.plan ? ' · plano ' + p.auth.plan : p.auth.method ? ' · ' + p.auth.method : ''}`
+    : p?.auth?.loggedIn === false ? `não logado — rode: ${p.loginHint}` : '';
+  return (
+    <button
+      type="button"
+      onClick={() => { if (p) setApp({ providerDialog: id }); }}
+      title="Detalhes do CLI"
+      className="flex min-w-0 flex-col gap-0.5 rounded-[10px] border border-border bg-surface-1 p-3.5 text-left transition-colors hover:border-border-strong"
+    >
+      <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold text-foreground"><ProviderDot provider={id} />{pm.name}</h3>
+      <div className="truncate text-xs text-muted-foreground">{!p ? 'verificando…' : !p.installed ? 'CLI não instalado' : p.version || ''}</div>
+      {p?.installed
+        ? login && <div className={p.auth?.loggedIn === false ? 'text-xs text-warn' : 'text-xs text-muted-foreground'}>{login}</div>
+        : p && <div className="text-xs text-muted-foreground">instale: <code className="font-mono text-[11px] text-text-2">{p.installHint}</code></div>}
+    </button>
+  );
+}
+
+export function Welcome() {
+  const providers = useApp((s) => s.providers);
+  return (
+    <div className="h-full min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto mt-[8vh] max-w-[720px] px-6 pb-10 text-text-2">
+        <h1 className="mb-1.5 text-[22px] font-semibold text-foreground">Minha Workspace</h1>
+        <p>
+          Uma IDE para trabalhar com as suas assinaturas do Claude, ChatGPT e Google através dos CLIs oficiais — mostrando tudo:
+          raciocínio, ferramentas, contexto, tokens e limites do plano.
+        </p>
+        <div className="mt-[18px] grid grid-cols-3 gap-3 max-md:grid-cols-1">
+          {PROVIDERS.map((id) => <ProviderCard key={id} id={id} p={providers?.[id]} />)}
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <Button onClick={() => A.addProjectFromFolder()}><FolderOpen /> Abrir pasta como projeto</Button>
+          <Button variant="outline" onClick={() => A.openNewSession()}><Plus /> Nova sessão</Button>
+          <span className="text-muted-foreground">ou <Kbd>Ctrl+N</Kbd></span>
+        </div>
+        <p className="mt-4 text-xs text-muted-foreground">
+          <Kbd>Ctrl+K</Kbd> abre a paleta de comandos: sessões, projetos, arquivos abertos e ações.
+        </p>
+      </div>
+    </div>
+  );
+}

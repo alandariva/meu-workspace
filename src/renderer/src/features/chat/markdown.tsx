@@ -1,0 +1,141 @@
+// Markdown for assistant text (react-markdown + remark-gfm). Inside a message part it renders
+// through assistant-ui's MarkdownTextPrimitive (reads the part text from the runtime and
+// memoizes the parse); elsewhere (plan approvals) through react-markdown directly. Code blocks
+// are highlighted by shiki once complete, with a copy button; links open in the browser.
+import { createContext, memo, useContext, useMemo, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { MarkdownTextPrimitive, type SyntaxHighlighterProps } from '@assistant-ui/react-markdown';
+import { Check, Copy } from 'lucide-react';
+import { api } from '@/store/api';
+import { cn } from '@/lib/utils';
+import { useHighlight } from './highlight';
+
+const REMARK = [remarkGfm];
+
+/** The full text being rendered and whether it is final (to know if the last fence is open). */
+const MdStreamCtx = createContext<{ text: string; done: boolean }>({ text: '', done: true });
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})/gm;
+function blockIsOpen(text: string, done: boolean, node: any): boolean {
+  if (done) return false;
+  const fences = text.match(FENCE)?.length || 0;
+  if (fences % 2 === 0) return false;
+  const end = node?.position?.end?.offset;
+  return end == null || end >= text.trimEnd().length;
+}
+
+export function CopyButton({ text, className, label }: { text: string; className?: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className={cn('inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-hover hover:text-foreground', className)}
+      title="Copiar"
+      onClick={(e) => {
+        e.stopPropagation();
+        void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); });
+      }}
+    >
+      {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
+      {label !== undefined ? label : copied ? 'copiado' : 'copiar'}
+    </button>
+  );
+}
+
+/** A fenced code block: language label + copy, shiki colors once the fence is closed. */
+export const CodeBlock = memo(function CodeBlock({ language, code, node }: { language: string; code: string; node?: any }) {
+  const stream = useContext(MdStreamCtx);
+  const src = code.endsWith('\n') ? code.slice(0, -1) : code;
+  const open = blockIsOpen(stream.text, stream.done, node);
+  const hl = useHighlight(src, language, !open);
+  return (
+    <div className="mw-code group/code relative my-2 overflow-hidden rounded-lg border border-border bg-[#0b0d11]">
+      <div className="flex h-6 items-center justify-between border-b border-border/70 pr-1 pl-2.5 text-[11px] text-muted-foreground">
+        <span className="font-mono">{language || 'texto'}</span>
+        <CopyButton text={src} className="opacity-60 group-hover/code:opacity-100" />
+      </div>
+      <pre className="m-0 overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[1.55]" style={hl?.fg ? { color: hl.fg } : undefined}>
+        <code>
+          {hl
+            ? hl.tokens.map((line, i) => (
+              <span key={i}>
+                {line.map((t, j) => (
+                  <span key={j} style={{ color: t.color, fontStyle: t.fontStyle && t.fontStyle & 1 ? 'italic' : undefined, fontWeight: t.fontStyle && t.fontStyle & 2 ? 600 : undefined }}>{t.content}</span>
+                ))}
+                {i < hl.tokens.length - 1 ? '\n' : null}
+              </span>
+            ))
+            : src}
+        </code>
+      </pre>
+    </div>
+  );
+});
+
+function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutRef<'a'> & { node?: unknown }) {
+  return (
+    <a
+      {...rest}
+      href={href}
+      title={href}
+      className="text-info underline-offset-2 hover:underline"
+      onClick={(e) => {
+        e.preventDefault();
+        if (href && /^https?:\/\//i.test(href)) void api.openExternal(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function InlineCode({ node: _node, className, ...rest }: ComponentPropsWithoutRef<'code'> & { node?: unknown }) {
+  return <code {...rest} className={cn('mw-inline-code', className)} />;
+}
+
+function PartSyntaxHighlighter({ language, code, node }: SyntaxHighlighterProps) {
+  return <CodeBlock language={language} code={code} node={node} />;
+}
+const NoHeader = () => null;
+
+const PART_COMPONENTS = { a: MdLink, code: InlineCode, SyntaxHighlighter: PartSyntaxHighlighter, CodeHeader: NoHeader };
+
+/**
+ * Markdown of the current assistant-ui text part (must render inside MessagePrimitive.Parts).
+ * `text` / `done` come from our own part so open code fences stay plain until they close.
+ */
+export function PartMarkdown({ text, done, className }: { text: string; done: boolean; className?: string }) {
+  const ctx = useMemo(() => ({ text, done }), [text, done]);
+  return (
+    <MdStreamCtx.Provider value={ctx}>
+      <MarkdownTextPrimitive
+        className={cn('mw-md', !done && 'mw-cursor', className)}
+        smooth={false}
+        remarkPlugins={REMARK}
+        components={PART_COMPONENTS}
+      />
+    </MdStreamCtx.Provider>
+  );
+}
+
+// ---- standalone (outside a message part) ----------------------------------------------
+const InPre = createContext(false);
+function StandalonePre({ children }: { children?: ReactNode }) {
+  return <InPre.Provider value={true}>{children}</InPre.Provider>;
+}
+function StandaloneCode({ className, children, node, ...rest }: ComponentPropsWithoutRef<'code'> & { node?: any }) {
+  const inPre = useContext(InPre);
+  if (!inPre) return <code {...rest} className={cn('mw-inline-code', className)}>{children}</code>;
+  const lang = /(?:^|\s)language-(\S+)/.exec(className || '')?.[1] || '';
+  return <CodeBlock language={lang} code={String(children ?? '')} node={node} />;
+}
+const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre as any, code: StandaloneCode as any };
+
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+  return (
+    <div className={cn('mw-md', className)}>
+      <ReactMarkdown remarkPlugins={REMARK} components={STANDALONE_COMPONENTS}>{text}</ReactMarkdown>
+    </div>
+  );
+});

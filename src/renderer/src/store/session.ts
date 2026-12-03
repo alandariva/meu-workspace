@@ -1,0 +1,429 @@
+// Session state built from the normalized event stream (port of the original store.js).
+// Every event mutates the session state and bumps version numbers; components select those
+// numbers to know when to re-render.
+import type { AssistantItem, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, WsEvent } from './types';
+
+const USAGE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
+
+const RAW_CAP = 5000;
+const LOG_CAP = 3000;
+const TL_CAP = 400;
+const SERIES_CAP = 600;
+
+let seq = 0;
+const nid = (p: string) => `${p}${++seq}_${Date.now().toString(36)}`;
+
+export function createSessionState(meta: SessionMeta, snapshot?: any): SessionState {
+  const s: SessionState = {
+    meta,
+    status: { state: 'idle', detail: 'Sessão ainda não iniciada', since: Date.now() },
+    info: { tools: [], mcpServers: [], models: [], commands: [] },
+    items: [],
+    blocks: new Map(),
+    tools: new Map(),
+    current: null,
+    turn: null,
+    usage: { request: null, lastTurn: null, session: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: null, turns: 0 }, providerSession: null },
+    context: null,
+    contextLive: null,
+    limits: null,
+    plan: null,
+    diff: null,
+    permissions: [],
+    timeline: [],
+    raw: [],
+    logs: [],
+    suggestion: null,
+    contextHistory: [],
+    turnHistory: [],
+    version: 0,
+    rawVersion: 0,
+    logVersion: 0,
+  };
+  if (snapshot) restore(s, snapshot);
+  return s;
+}
+
+function restore(s: SessionState, snap: any) {
+  s.items = snap.items || [];
+  s.usage = { ...s.usage, ...(snap.usage || {}) };
+  s.context = snap.context || null;
+  s.contextLive = snap.contextLive || null;
+  s.limits = snap.limits || null;
+  s.plan = snap.plan || null;
+  s.diff = snap.diff || null;
+  s.timeline = snap.timeline || [];
+  s.contextHistory = snap.contextHistory || [];
+  s.turnHistory = snap.turnHistory || [];
+  s.info = { ...s.info, ...(snap.info || {}) };
+  // Anything that was running when the app closed is finished now.
+  for (const it of s.items as any[]) {
+    if (it.type === 'ui' && it.status === 'pending') it.status = 'expired';
+    if (it.type !== 'assistant') continue;
+    for (const p of it.parts || []) {
+      if (!p.done) { p.done = true; p.interrupted = true; }
+      for (const c of p.children || []) if (!c.done) { c.done = true; c.interrupted = true; }
+    }
+  }
+}
+
+export function snapshotOf(s: SessionState) {
+  return {
+    items: s.items,
+    usage: s.usage,
+    context: s.context,
+    contextLive: s.contextLive,
+    limits: s.limits,
+    plan: s.plan,
+    diff: s.diff,
+    timeline: s.timeline.slice(-TL_CAP),
+    contextHistory: s.contextHistory.slice(-SERIES_CAP),
+    turnHistory: s.turnHistory.slice(-SERIES_CAP),
+    info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
+  };
+}
+
+function tl(s: SessionState, ev: { ts?: number }, icon: string, label: string, durationMs?: number) {
+  s.timeline.push({ ts: ev.ts || Date.now(), icon, label, durationMs });
+  if (s.timeline.length > TL_CAP * 2) s.timeline.splice(0, s.timeline.length - TL_CAP);
+}
+
+function pushSeries<T>(arr: T[], v: T) {
+  arr.push(v);
+  if (arr.length > SERIES_CAP * 2) arr.splice(0, arr.length - SERIES_CAP);
+}
+
+function ensureAssistant(s: SessionState, ev: WsEvent): AssistantItem {
+  if (s.current) return s.current;
+  const item: AssistantItem = { type: 'assistant', id: nid('a'), ts: ev.ts, parts: [], v: 0, turnId: s.turn?.id };
+  s.items.push(item);
+  s.current = item;
+  return item;
+}
+
+function addPart(s: SessionState, ev: WsEvent, part: Part) {
+  if (ev.parentToolId && s.tools.has(ev.parentToolId)) {
+    const parent = s.tools.get(ev.parentToolId)!;
+    parent.children = parent.children || [];
+    parent.children.push(part);
+    part.parent = ev.parentToolId;
+    parent.v++;
+  } else {
+    const a = ensureAssistant(s, ev);
+    a.parts.push(part);
+    a.v++;
+  }
+}
+
+function bump(s: SessionState, part: Part) {
+  part.v = (part.v || 0) + 1;
+  if (part.parent && s.tools.has(part.parent)) s.tools.get(part.parent)!.v++;
+}
+
+// Events that count as session activity (projects can be sorted by the latest one).
+const ACTIVITY = new Set(['turn.start', 'turn.end', 'block.start', 'block.end', 'tool.start', 'tool.end', 'permission', 'notice', 'ui.request', 'user.external']);
+
+export function applyEvent(s: SessionState, ev: WsEvent) {
+  s.version++;
+  if (ACTIVITY.has(ev.kind)) s.lastEventAt = ev.ts || Date.now();
+  switch (ev.kind) {
+    case 'raw':
+      s.raw.push(ev as any);
+      if (s.raw.length > RAW_CAP) s.raw.splice(0, s.raw.length - RAW_CAP);
+      s.rawVersion++;
+      return;
+    case 'log':
+      s.logs.push(ev as any);
+      if (s.logs.length > LOG_CAP) s.logs.splice(0, s.logs.length - LOG_CAP);
+      s.logVersion++;
+      if (ev.level === 'error') tl(s, ev, '⚠', String(ev.text).split('\n')[0]);
+      return;
+    case 'status':
+      if (s.status.state !== ev.state) s.status = { state: ev.state, detail: ev.detail, since: ev.ts };
+      else s.status.detail = ev.detail;
+      return;
+    case 'info': {
+      const { kind, ts, sessionId, mcpServer, ...rest } = ev;
+      const prevMcp = new Map((s.info.mcpServers || []).map((m) => [m.name, m]));
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined && v !== null) s.info[k] = v;
+      // MCP lists come from several sources: merge by name so a sparse update never drops details.
+      const merge = (prev: any, next: any) => ({ ...(prev || {}), ...Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined)) });
+      if (rest.mcpServers) s.info.mcpServers = rest.mcpServers.map((m: any) => merge(prevMcp.get(m.name), m));
+      if (mcpServer) {
+        const list = (s.info.mcpServers || []).filter((m) => m.name !== mcpServer.name);
+        list.push(merge(prevMcp.get(mcpServer.name), mcpServer));
+        s.info.mcpServers = list;
+      }
+      return;
+    }
+    case 'turn.start':
+      s.turn = { id: ev.turnId, startedAt: ev.ts, firstTokenAt: null, outChars: 0, thinkingMs: 0, tools: 0 };
+      s.turnAcc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+      s.suggestion = null;
+      tl(s, ev, '▶', 'Turno iniciado');
+      return;
+    case 'turn.end': {
+      const a = s.current || ([...s.items].reverse().find((i) => i.type === 'assistant') as AssistantItem | undefined);
+      const turn = s.turn;
+      const lastTurnUsage = s.usage.lastTurn;
+      const usage = lastTurnUsage && (lastTurnUsage.turnId === ev.turnId || ev.ts - (lastTurnUsage.ts || 0) < 5000) ? lastTurnUsage : null;
+      if (a) {
+        a.stats = {
+          durationMs: ev.durationMs ?? (turn ? ev.ts - turn.startedAt : null),
+          apiMs: ev.apiMs, ttftMs: ev.ttftMs ?? (turn?.firstTokenAt ? turn.firstTokenAt - turn.startedAt : null),
+          costUsd: ev.costUsd, numTurns: ev.numTurns, stopReason: ev.stopReason, isError: ev.isError, error: ev.error,
+          tools: turn?.tools, thinkingMs: turn?.thinkingMs,
+          wallMs: ev.wallMs, prepMs: ev.prepMs, timeToRequestMs: ev.timeToRequestMs,
+          usage, denials: ev.permissionDenials?.length || 0,
+        };
+        for (const p of a.parts) if (!p.done) { p.done = true; bump(s, p); }
+        a.v++;
+      }
+      pushSeries(s.turnHistory, {
+        ts: ev.ts, durationMs: a?.stats?.durationMs ?? null,
+        input: usage?.input || 0, output: usage?.output || 0, cacheRead: usage?.cacheRead || 0, cacheWrite: usage?.cacheWrite || 0, reasoning: usage?.reasoning || 0,
+        costUsd: ev.costUsd ?? usage?.costUsd ?? null, perTurn: true,
+      });
+      s.turnAcc = null;
+      s.usage.session.turns++;
+      tl(s, ev, ev.isError ? '✖' : '■', ev.isError ? `Turno com erro: ${ev.error || ''}` : 'Turno concluído', ev.durationMs ?? (turn ? ev.ts - turn.startedAt : undefined));
+      s.current = null;
+      s.turn = null;
+      s.permissions = [];
+      return;
+    }
+    case 'block.start': {
+      if (s.blocks.has(ev.blockId)) return;
+      const part = { type: ev.blockType, blockId: ev.blockId, text: '', label: ev.label || null, startedAt: ev.ts, done: false, v: 0, redacted: ev.redacted } as TextPart | ThinkingPart;
+      s.blocks.set(ev.blockId, part);
+      addPart(s, ev, part);
+      return;
+    }
+    case 'block.delta': {
+      const part = s.blocks.get(ev.blockId);
+      if (!part) return;
+      part.text += ev.text || '';
+      if (ev.estTokens != null) (part as ThinkingPart).estTokens = ev.estTokens;
+      if (s.turn && !s.turn.firstTokenAt && ev.text) s.turn.firstTokenAt = ev.ts;
+      if (s.turn && part.type === 'text') s.turn.outChars += (ev.text || '').length;
+      bump(s, part);
+      if (s.current) s.current.v++;
+      return;
+    }
+    case 'block.end': {
+      const part = s.blocks.get(ev.blockId);
+      if (!part) return;
+      if (ev.text && ev.text.length >= part.text.length) part.text = ev.text;
+      part.done = true;
+      part.endedAt = ev.ts;
+      if (part.type === 'thinking') {
+        const ms = ev.durationMs ?? (part.endedAt - part.startedAt);
+        part.durationMs = ms;
+        if (s.turn) s.turn.thinkingMs += ms;
+        tl(s, ev, '💭', `Pensou${part.text ? '' : ' (sem resumo)'}`, ms);
+      }
+      bump(s, part);
+      if (s.current) s.current.v++;
+      return;
+    }
+    case 'tool.start': {
+      let t = s.tools.get(ev.toolId);
+      if (t) {
+        if (ev.input) t.input = ev.input;
+        if (ev.title) t.title = ev.title;
+        if (ev.name) t.name = ev.name;
+        if (ev.category) t.category = ev.category;
+        bump(s, t);
+        if (s.current) s.current.v++;
+        return;
+      }
+      t = { type: 'tool', toolId: ev.toolId, name: ev.name, input: ev.input, title: ev.title, category: ev.category, startedAt: ev.ts, done: false, v: 0, liveOutput: '' };
+      s.tools.set(ev.toolId, t);
+      addPart(s, ev, t);
+      if (s.turn) s.turn.tools++;
+      return;
+    }
+    case 'tool.input': {
+      const t = s.tools.get(ev.toolId);
+      if (!t) return;
+      t.partial = ev.partial;
+      bump(s, t);
+      return;
+    }
+    case 'tool.output': {
+      const t = s.tools.get(ev.toolId);
+      if (!t) return;
+      t.liveOutput = (t.liveOutput || '') + (ev.delta || '');
+      if (t.liveOutput.length > 200000) t.liveOutput = t.liveOutput.slice(-200000);
+      bump(s, t);
+      return;
+    }
+    case 'tool.end': {
+      let t = s.tools.get(ev.toolId);
+      if (!t) {
+        t = { type: 'tool', toolId: ev.toolId, name: 'ferramenta', startedAt: ev.ts, done: false, v: 0 };
+        s.tools.set(ev.toolId, t);
+        addPart(s, ev, t);
+      }
+      t.output = ev.output || t.liveOutput || '';
+      t.isError = !!ev.isError;
+      t.exitCode = ev.exitCode;
+      t.structured = ev.structured;
+      t.endedAt = ev.ts;
+      t.durationMs = ev.durationMs ?? ev.ts - t.startedAt;
+      t.done = true;
+      bump(s, t);
+      if (s.current) s.current.v++;
+      tl(s, ev, t.isError ? '✖' : '🔧', `${t.name}${t.title && t.title !== t.name ? ' — ' + t.title.replace(/^[^:]+:\s*/, '') : ''}`, t.durationMs);
+      return;
+    }
+    case 'usage': {
+      if (ev.scope === 'request') {
+        s.usage.request = { ...ev };
+        if (ev.contextUsed != null && !ev.parentToolId) {
+          s.contextLive = { used: ev.contextUsed, window: ev.contextWindow || s.contextLive?.window || s.context?.max, ts: ev.ts };
+          pushSeries(s.contextHistory, { ts: ev.ts, used: ev.contextUsed, window: s.contextLive.window });
+        }
+      } else if (ev.scope === 'request-final') {
+        if (s.usage.request) Object.assign(s.usage.request, { output: ev.output, reasoning: ev.reasoning, stopReason: ev.stopReason });
+        if (s.contextLive && !ev.parentToolId && s.usage.request) s.contextLive.used = (s.usage.request.input || 0) + (s.usage.request.cacheRead || 0) + (s.usage.request.cacheWrite || 0) + (ev.output || 0);
+      } else if (ev.scope === 'turn') {
+        s.usage.lastTurn = { ...ev, turnId: s.turn?.id };
+        const ss = s.usage.session;
+        ss.input += ev.input || 0; ss.output += ev.output || 0; ss.cacheRead += ev.cacheRead || 0; ss.cacheWrite += ev.cacheWrite || 0; ss.reasoning += ev.reasoning || 0;
+        if (ev.costUsd != null) ss.costUsd = (ss.costUsd || 0) + ev.costUsd;
+        if (ev.contextUsed != null) {
+          s.contextLive = { used: ev.contextUsed, window: ev.contextWindow, ts: ev.ts, approximate: ev.approximate };
+          pushSeries(s.contextHistory, { ts: ev.ts, used: ev.contextUsed, window: ev.contextWindow });
+        } else if (ev.contextWindow && s.contextLive) s.contextLive.window = ev.contextWindow;
+      } else if (ev.scope === 'session') {
+        // Codex reports running thread totals: the turn's usage is what they grew by since the
+        // turn started. A repeated update (same totals) adds nothing; a drop (the CLI restarted and
+        // reset its totals) falls back to the request it just reported.
+        const prev = s.usage.providerSession;
+        s.usage.providerSession = { ...ev };
+        if (s.turn) {
+          const acc = (s.turnAcc ||= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
+          const grew = !!prev && USAGE_KEYS.every((k) => (ev[k] || 0) >= (prev[k] || 0));
+          for (const k of USAGE_KEYS) acc[k] = (acc[k] || 0) + (grew ? (ev[k] || 0) - (prev![k] || 0) : s.usage.request?.[k] || 0);
+          s.usage.lastTurn = { ...acc, scope: 'turn-live', perTurn: true, turnId: s.turn.id, ts: ev.ts, contextWindow: ev.contextWindow };
+        }
+      }
+      return;
+    }
+    case 'context':
+      s.context = { ...(ev as any) };
+      s.contextLive = { used: ev.total, window: ev.max, ts: ev.ts };
+      pushSeries(s.contextHistory, { ts: ev.ts, used: ev.total, window: ev.max });
+      return;
+    case 'limits': {
+      if (ev.partial && s.limits) {
+        const map = new Map((s.limits.windows || []).map((w) => [w.id, w]));
+        for (const w of ev.windows || []) {
+          // rate_limit_event ids (five_hour/seven_day) map onto get_usage ids (session/weekly_all)
+          const alias = ({ five_hour: 'session', seven_day: 'weekly_all' } as Record<string, string>)[w.id];
+          const key = map.has(w.id) ? w.id : alias && map.has(alias) ? alias : w.id;
+          map.set(key, { ...(map.get(key) || {}), ...w, id: key, label: map.get(key)?.label || w.label });
+        }
+        s.limits = { ...s.limits, windows: [...map.values()], status: ev.status, updatedAt: ev.ts };
+      } else {
+        s.limits = { ...(s.limits || { windows: [] }), ...(ev as any), updatedAt: ev.ts };
+      }
+      return;
+    }
+    case 'permission':
+      s.permissions = s.permissions.filter((p) => p.requestId !== ev.requestId);
+      s.permissions.push(ev as any);
+      tl(s, ev, '✋', `Permissão pedida: ${ev.toolName}`);
+      return;
+    case 'permission.resolved':
+      s.permissions = s.permissions.filter((p) => p.requestId !== ev.requestId);
+      return;
+    case 'plan':
+      s.plan = { steps: ev.steps, explanation: ev.explanation, ts: ev.ts };
+      return;
+    case 'diff':
+      s.diff = ev.diff;
+      return;
+    case 'notice':
+      s.items.push({ type: 'notice', id: nid('n'), level: ev.level, text: ev.text, ts: ev.ts, v: 0 });
+      if (s.current) s.current = null; // later parts go into a fresh assistant block below the notice
+      tl(s, ev, ev.level === 'error' ? '⚠' : 'ℹ', ev.text);
+      return;
+    case 'suggestion':
+      s.suggestion = ev.text || null;
+      return;
+    case 'remote': {
+      const prev = s.remote || {};
+      const { kind, ts, sessionId, ...rest } = ev;
+      s.remote = { ...prev, ...rest, ts };
+      if (prev.state !== s.remote.state && !(prev.state === undefined && s.remote.state === 'off')) tl(s, ev, '📡', `Remote Control: ${s.remote.state}`);
+      return;
+    }
+    case 'timeline':
+      tl(s, ev, ev.icon || '•', ev.label || '', ev.durationMs);
+      return;
+    case 'startup': {
+      s.startup = { ...(ev as any) };
+      const pend = ev.pendingAtStart?.length ? ` · ainda conectando: ${ev.pendingAtStart.join(', ')}` : '';
+      tl(s, ev, '🚀', `CLI pronto (espera por MCP ${ev.mcpWaitMs != null ? Math.round(ev.mcpWaitMs) + ' ms' : '—'})${pend}`, ev.readyMs);
+      return;
+    }
+    case 'ui.request': {
+      // The agent called the workspace_ui MCP tool: an A2UI surface shown inline in the chat.
+      const item: UiItem = {
+        type: 'ui', id: `ui_${ev.requestId}`, requestId: ev.requestId, tool: ev.tool, title: ev.title || null,
+        messages: ev.messages || null, questions: ev.questions || null, wait: ev.wait !== false,
+        status: ev.wait === false ? 'shown' : 'pending', ts: ev.ts, v: 0,
+      };
+      s.items.push(item);
+      s.current = null;
+      tl(s, ev, '🧩', `Interface pedida pelo agente (${ev.tool})${ev.title ? ': ' + ev.title : ''}`);
+      return;
+    }
+    case 'ui.cancel': {
+      const item = s.items.find((i) => i.type === 'ui' && i.requestId === ev.requestId) as UiItem | undefined;
+      if (item && item.status === 'pending') { item.status = ev.reason === 'timeout' ? 'timeout' : 'cancelled'; item.v++; }
+      return;
+    }
+    case 'user.external':
+      s.items.push({ type: 'user', id: nid('u'), text: ev.text, ts: ev.ts, v: 0, origin: ev.origin });
+      s.current = null;
+      tl(s, ev, '📡', `Mensagem ${ev.origin === 'remote' ? 'via Remote Control' : 'externa'}`);
+      return;
+    case 'exit':
+      if (s.turn) { s.turn = null; s.current = null; }
+      return;
+    default:
+  }
+}
+
+export function markUiAnswered(s: SessionState, requestId: string, status: UiItem['status'], summary?: string) {
+  const item = s.items.find((i) => i.type === 'ui' && i.requestId === requestId) as UiItem | undefined;
+  if (!item) return;
+  item.status = status;
+  item.answer = summary;
+  item.v++;
+  s.version++;
+}
+
+export function addUserMessage(s: SessionState, text: string) {
+  s.lastEventAt = Date.now();
+  s.items.push({ type: 'user', id: nid('u'), text, ts: Date.now(), v: 0 } as Item);
+  s.current = null;
+  s.version++;
+}
+
+// Keep timers of running parts moving even when no events arrive (thinking / tools).
+export function tickRunningParts(s: SessionState): boolean {
+  let changed = false;
+  for (const it of s.items.slice(-3)) {
+    if (it.type !== 'assistant') continue;
+    for (const p of it.parts) if (!p.done && p.type !== 'text') { p.v++; changed = true; }
+    if (changed) it.v++;
+  }
+  if (changed) s.version++;
+  return changed;
+}
+
+export type { ToolPart };

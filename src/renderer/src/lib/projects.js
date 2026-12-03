@@ -1,0 +1,45 @@
+// Project membership in the renderer (same rule as src/main/projects.js): a session
+// belongs to the deepest project folder that contains its working directory.
+
+const WIN = navigator.userAgent.includes('Windows');
+
+export function folderKey(p) {
+  if (!p) return '';
+  let k = String(p).replace(/[\\/]+$/, '');
+  if (WIN) k = k.replace(/\//g, '\\').toLowerCase();
+  return k;
+}
+
+export function inFolder(folder, cwd) {
+  const a = folderKey(folder);
+  const b = folderKey(cwd);
+  const sep = WIN ? '\\' : '/';
+  return !!a && !!b && (b === a || b.startsWith(a + sep));
+}
+
+export function projectFor(cwd, projects) {
+  let best = null;
+  for (const p of projects || []) if (inFolder(p.path, cwd) && (!best || folderKey(p.path).length > folderKey(best.path).length)) best = p;
+  return best;
+}
+
+// { byProject: Map<projectId, meta[]>, orphans: meta[] } — sessions sorted by recent activity.
+export function groupSessions(projects, metas) {
+  const byProject = new Map((projects || []).map((p) => [p.id, []]));
+  const orphans = [];
+  for (const m of metas || []) {
+    const p = projectFor(m.cwd, projects);
+    if (p) byProject.get(p.id).push(m); else orphans.push(m);
+  }
+  const recent = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);
+  for (const list of byProject.values()) list.sort(recent);
+  orphans.sort(recent);
+  return { byProject, orphans };
+}
+
+// Path of a session folder relative to its project ("" when it is the project folder).
+export function relativeTo(folder, cwd) {
+  if (!inFolder(folder, cwd)) return cwd || '';
+  const rest = String(cwd).slice(String(folder).replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '');
+  return rest.replace(/\\/g, '/');
+}

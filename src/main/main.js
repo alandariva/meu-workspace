@@ -1,0 +1,237 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { SessionManager } = require('./session-manager');
+const { detectAll } = require('./cli-detect');
+const fsService = require('./fs-service');
+const { UiBridge } = require('./ui-bridge');
+const { ProjectStore } = require('./projects');
+const { HistoryService } = require('./history');
+const { TerminalManager } = require('./terminal');
+
+const isDev = process.argv.includes('--dev');
+const argValue = (name) => { const a = process.argv.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : null; };
+// Debug switches: --profile=<dir> isolates app data; --script=<file.js> runs JS in the
+// renderer after load (with window.__ws and window.__capture available) and prints the result.
+const profileDir = argValue('profile');
+const scriptFile = argValue('script');
+if (profileDir) app.setPath('userData', path.resolve(profileDir));
+let win = null;
+let sessions = null;
+let uiBridge = null;
+let projects = null;
+let history = null;
+let terminals = null;
+
+function commandPathFor(provider) {
+  const override = readSettings().paths?.[provider];
+  if (override) return override;
+  return providersCache?.[provider]?.path || provider;
+}
+let providersCache = null;
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+// claudeMcpStartupWaitMs: cap (ms) on how long the Claude CLI's first turn waits for MCP servers.
+const DEFAULT_SETTINGS = { paths: {}, defaultCwd: null, recentFolders: [], theme: 'dark', claudeMcpStartupWaitMs: 1500 };
+
+function readSettings() {
+  try { return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { return { ...DEFAULT_SETTINGS }; }
+}
+function writeSettings(s) {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1560,
+    height: 980,
+    minWidth: 1100,
+    minHeight: 680,
+    backgroundColor: '#0f1115',
+    title: 'Minha Workspace',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      // Live telemetry must keep updating while the window is in the background.
+      backgroundThrottling: false,
+    },
+  });
+  // The renderer is a React app built by Vite: the dev server during development
+  // (npm run dev sets MW_DEV_URL), else the build in dist/renderer.
+  const devUrl = process.env.MW_DEV_URL || null;
+  const built = path.join(__dirname, '..', '..', 'dist', 'renderer', 'index.html');
+  if (devUrl) win.loadURL(devUrl);
+  else if (fs.existsSync(built)) win.loadFile(built);
+  else win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="background:#0f1115;color:#e6e8ee;font:14px Segoe UI;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>')}`);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  // A reload or a crashed renderer leaves its shells without a screen: end them.
+  win.webContents.on('did-start-navigation', (e) => { if (e.isMainFrame && !e.isSameDocument && terminals) terminals.killAll(); });
+  win.webContents.on('render-process-gone', () => { if (terminals) terminals.killAll(); });
+  win.webContents.on('will-navigate', (e, url) => {
+    const ownPage = url.startsWith('file://') || (devUrl && url.startsWith(devUrl));
+    if (!ownPage) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); }
+  });
+  if (isDev) win.webContents.openDevTools({ mode: 'detach' });
+  if (isDev || scriptFile) {
+    win.webContents.on('console-message', (e) => console.log(`[renderer:${e.level}] ${e.message}`));
+  }
+  if (scriptFile) {
+    win.webContents.once('did-finish-load', async () => {
+      try {
+        const code = fs.readFileSync(path.resolve(scriptFile), 'utf8');
+        const result = await win.webContents.executeJavaScript(`(async () => { ${code} })()`, true);
+        console.log('[script:result]', JSON.stringify(result));
+      } catch (err) {
+        console.log('[script:error]', err && err.stack ? err.stack : String(err));
+      }
+      if (process.argv.includes('--quit-after-script')) app.quit();
+    });
+  }
+  win.on('closed', () => { win = null; });
+}
+
+function emit(batch) {
+  if (win && !win.isDestroyed()) win.webContents.send('session:events', batch);
+}
+
+function sendToWindow(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function registerIpc() {
+  const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
+    try { return { ok: true, data: await fn(...args) }; } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
+  });
+
+  handle('app:info', () => ({
+    version: app.getVersion(), userData: app.getPath('userData'), platform: process.platform,
+    electron: process.versions.electron, node: process.versions.node, home: app.getPath('home'), cwd: process.cwd(),
+    osRelease: require('os').release(), // xterm uses the Windows build number to tune ConPTY handling
+  }));
+  handle('settings:get', () => readSettings());
+  handle('settings:set', (patch) => { const s = { ...readSettings(), ...patch }; writeSettings(s); providersCache = null; return s; });
+
+  handle('providers:detect', async (force) => {
+    if (!providersCache || force) providersCache = await detectAll(readSettings().paths || {});
+    return providersCache;
+  });
+
+  handle('session:list', () => sessions.list());
+  handle('session:create', (opts) => {
+    const s = readSettings();
+    s.recentFolders = [opts.cwd, ...(s.recentFolders || []).filter((f) => f !== opts.cwd)].slice(0, 12);
+    s.defaultCwd = opts.cwd;
+    writeSettings(s);
+    // A session in a folder outside every project starts a project for that folder (unless declined).
+    if (opts.addProject !== false && opts.cwd && !projects.projectFor(opts.cwd)) {
+      try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
+    }
+    const { addProject, ...rest } = opts;
+    return sessions.create(rest);
+  });
+
+  // Sessions that already exist in the CLIs for a project folder (created outside the app).
+  handle('history:list', async (projectId, force) => {
+    const p = projects.get(projectId);
+    if (!p) throw new Error('Projeto não encontrado');
+    const knownNative = new Map();
+    for (const m of sessions.list()) {
+      if (m.nativeId) knownNative.set(`${m.provider}:${m.nativeId}`, m.id);
+      if (m.imported?.nativeId) knownNative.set(`${m.provider}:${m.imported.nativeId}`, m.id);
+    }
+    return history.list(p.path, { knownNative, force: !!force });
+  });
+  // Import one of them: its history becomes the transcript and the CLI resumes it (or a fork of it).
+  handle('history:import', async (desc) => {
+    if (!desc || !['claude', 'codex'].includes(desc.provider) || !desc.nativeId || !desc.cwd) throw new Error('Sessão inválida');
+    const transcript = await history.transcript(desc);
+    const meta = sessions.createImported(desc, transcript);
+    history.invalidate();
+    return meta;
+  });
+  // Integrated terminal (node-pty). Output and exit are pushed to the window.
+  handle('term:create', (opts) => terminals.create(opts || {}));
+  handle('term:write', (id, data) => terminals.write(id, data));
+  handle('term:resize', (id, cols, rows) => terminals.resize(id, cols, rows));
+  handle('term:kill', (id) => terminals.kill(id));
+  handle('projects:list', () => projects.list());
+  handle('projects:add', (folder, name) => projects.add(folder, name));
+  handle('projects:update', (id, patch) => projects.update(id, patch));
+  handle('projects:remove', (id) => projects.remove(id));
+  handle('session:load', (id) => sessions.load(id));
+  handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
+  handle('session:send', (id, text) => sessions.send(id, text));
+  handle('session:interrupt', (id) => sessions.interrupt(id));
+  handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
+  handle('session:update', (id, patch) => sessions.update(id, patch));
+  handle('session:saveSnapshot', (id, snapshot) => sessions.saveSnapshot(id, snapshot));
+  handle('session:refresh', (id) => sessions.refresh(id));
+  handle('session:action', (id, name, arg) => sessions.action(id, name, arg));
+  handle('session:stop', (id) => sessions.stop(id));
+  handle('session:remove', (id) => sessions.remove(id));
+  handle('session:openLog', (id) => shell.showItemInFolder(sessions.logFile(id)));
+  handle('ui:resolve', (requestId, result) => sessions.uiResolve(requestId, result));
+
+  handle('dialog:pickFolder', async (defaultPath) => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: defaultPath || undefined });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  handle('fs:list', (dir) => fsService.list(dir));
+  handle('fs:read', (file) => fsService.read(file));
+  handle('fs:write', (file, content) => fsService.write(file, content));
+  handle('fs:stat', (file) => fsService.stat(file));
+  handle('shell:reveal', (p) => shell.showItemInFolder(p));
+  handle('shell:openPath', (p) => shell.openPath(p));
+  handle('shell:openExternal', (url) => { if (/^https?:\/\//.test(url)) return shell.openExternal(url); throw new Error('URL não permitida'); });
+  if (isDev || scriptFile) {
+    handle('debug:capture', async (file) => {
+      win.webContents.invalidate();
+      await new Promise((r) => setTimeout(r, 150));
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(path.resolve(file), img.toPNG());
+      return path.resolve(file);
+    });
+  }
+}
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  uiBridge = new UiBridge();
+  sessions = new SessionManager({
+    userData: app.getPath('userData'),
+    emit,
+    uiBridge,
+    getSettings: readSettings,
+    getCommandPath: commandPathFor,
+  });
+  history = new HistoryService({ getCommandPath: commandPathFor });
+  terminals = new TerminalManager({
+    onData: (id, data) => sendToWindow('term:data', { id, data }),
+    onExit: (id, exitCode, signal) => sendToWindow('term:exit', { id, exitCode, signal }),
+  });
+  uiBridge.on('request', (req) => sessions.uiRequest(req));
+  uiBridge.on('cancel', (c) => sessions.uiCancel(c));
+  uiBridge.start().catch((e) => console.error('ui bridge:', e.message));
+  projects = new ProjectStore(path.join(app.getPath('userData'), 'projects.json'));
+  projects.migrateFromSessions(sessions.list());
+  registerIpc();
+  detectAll(readSettings().paths || {}).then((r) => { providersCache = r; }).catch(() => {});
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', async () => {
+  if (sessions) await sessions.disposeAll();
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => { if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll(); });

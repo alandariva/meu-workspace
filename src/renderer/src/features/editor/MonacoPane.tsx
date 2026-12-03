@@ -1,0 +1,308 @@
+// The heavy half of the editor (lazy-loaded): one Monaco editor instance, one text model per open
+// file tab. Models live in a module-level registry so they survive the editor being hidden or
+// remounted; they are disposed when their tab closes.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import Editor from '@monaco-editor/react';
+import { toast } from 'sonner';
+import { ExternalLink, FileWarning, FolderOpen, Loader2, RotateCw, Save } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { basename } from '@/lib/format';
+import { getApp, useApp } from '@/store/app-store';
+import * as A from '@/store/actions';
+import { monaco, THEME } from './monaco-setup';
+import { LANGUAGE_LABEL, languageFor } from './languages';
+
+type TextEntry = {
+  kind: 'text'; path: string; uri: string; model: monaco.editor.ITextModel; saved: number; dirty: boolean;
+  mtime?: number; size: number; applying: boolean; sub: monaco.IDisposable;
+};
+type OtherEntry = { kind: 'binary' | 'tooLarge'; path: string; size: number } | { kind: 'error'; path: string; message: string };
+type Entry = TextEntry | OtherEntry;
+
+// ------------------------------------------------------------------ model registry
+const entries = new Map<string, Entry>();
+const loading = new Map<string, Promise<void>>();
+let version = 0;
+const listeners = new Set<() => void>();
+const bump = () => { version++; for (const l of listeners) l(); };
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const useRegistry = () => useSyncExternalStore(subscribe, () => version);
+
+let currentEditor: monaco.editor.IStandaloneCodeEditor | null = null;
+
+const isWin = /windows/i.test(navigator.userAgent);
+const norm = (p: string) => (isWin ? p.replace(/\//g, '\\').toLowerCase() : p);
+const isAbsolute = (p: string) => /^([a-zA-Z]:[\\/]|[\\/])/.test(p);
+const stillOpen = (path: string) => getApp().tabs.includes(path);
+
+function setEntryDirty(e: TextEntry, dirty: boolean) {
+  if (e.dirty === dirty) return;
+  e.dirty = dirty;
+  A.setDirty(e.path, dirty);
+  bump();
+}
+
+function disposeEntry(path: string) {
+  const e = entries.get(path);
+  if (!e) return;
+  entries.delete(path);
+  if (e.kind === 'text') { e.sub.dispose(); e.model.dispose(); }
+}
+
+async function load(path: string) {
+  if (entries.has(path)) return;
+  if (loading.has(path)) return loading.get(path);
+  const p = (async () => {
+    let entry: Entry;
+    try {
+      const file = await window.api.readFile(path);
+      if (file.binary) entry = { kind: 'binary', path, size: file.size };
+      else if (file.tooLarge || file.content == null) entry = { kind: 'tooLarge', path, size: file.size };
+      else {
+        const uri = monaco.Uri.file(path);
+        monaco.editor.getModel(uri)?.dispose(); // stale model from a previous tab of the same file
+        const model = monaco.editor.createModel(file.content, languageFor(path), uri);
+        const e: TextEntry = { kind: 'text', path, uri: uri.toString(), model, saved: model.getAlternativeVersionId(), dirty: false, mtime: file.mtime, size: file.size, applying: false, sub: null as any };
+        e.sub = model.onDidChangeContent(() => { if (!e.applying) setEntryDirty(e, model.getAlternativeVersionId() !== e.saved); });
+        entry = e;
+      }
+    } catch (err: any) {
+      entry = { kind: 'error', path, message: err?.message || String(err) };
+    }
+    loading.delete(path);
+    if (!stillOpen(path)) { if (entry.kind === 'text') { entry.sub.dispose(); entry.model.dispose(); } return; }
+    entries.set(path, entry);
+    bump();
+  })();
+  loading.set(path, p);
+  return p;
+}
+
+/** Replace the model text with what is on disk, keeping undo history and the view position. */
+function applyDisk(e: TextEntry, content: string, mtime?: number, size?: number) {
+  e.mtime = mtime;
+  if (size != null) e.size = size;
+  if (e.model.getValue() !== content) {
+    const shown = currentEditor && currentEditor.getModel() === e.model ? currentEditor : null;
+    const view = shown ? shown.saveViewState() : null;
+    e.applying = true;
+    try {
+      e.model.pushStackElement();
+      e.model.pushEditOperations([], [{ range: e.model.getFullModelRange(), text: content }], () => null);
+      e.model.pushStackElement();
+    } finally { e.applying = false; }
+    if (shown && view) shown.restoreViewState(view);
+  }
+  e.saved = e.model.getAlternativeVersionId();
+  setEntryDirty(e, false);
+  bump();
+}
+
+async function reloadFromDisk(path: string, opts: { quiet?: boolean } = {}) {
+  const e = entries.get(path);
+  if (!e) return;
+  if (e.kind !== 'text') { entries.delete(path); bump(); await load(path); return; }
+  try {
+    const file = await window.api.readFile(path);
+    if (file.content == null) { disposeEntry(path); bump(); await load(path); return; }
+    if (entries.get(path) !== e) return;
+    applyDisk(e, file.content, file.mtime, file.size);
+    if (!opts.quiet) toast.success(`Recarregado: ${basename(path)}`);
+  } catch (err: any) {
+    if (!opts.quiet) toast.error(`Não foi possível recarregar: ${err.message}`);
+  }
+}
+
+async function save(path: string) {
+  const e = entries.get(path);
+  if (!e || e.kind !== 'text') return;
+  const value = e.model.getValue();
+  const ver = e.model.getAlternativeVersionId();
+  try {
+    const r = await window.api.writeFile(path, value);
+    e.saved = ver;
+    e.mtime = r.mtime;
+    e.size = r.size;
+    setEntryDirty(e, e.model.getAlternativeVersionId() !== e.saved);
+    bump();
+    toast.success(`Salvo: ${basename(path)}`);
+  } catch (err: any) {
+    toast.error(`Não foi possível salvar ${basename(path)}: ${err.message}`);
+  }
+}
+
+// The agent changed files (or the window regained focus): reload open files without unsaved
+// edits. Paths named by the tool are reloaded; the others are reloaded when their mtime changed
+// (covers shell commands and relative paths in patches).
+let lastExternalAt = 0;
+let checking = false;
+async function checkExternal(named: string[]) {
+  if (checking) return;
+  checking = true;
+  try {
+    const wanted = new Set(named.map((p) => norm(isAbsolute(p) ? p : `${A.currentFolder() || ''}${isWin ? '\\' : '/'}${p}`)));
+    for (const e of [...entries.values()]) {
+      if (e.kind !== 'text' || e.dirty) continue;
+      if (wanted.has(norm(e.path))) { await reloadFromDisk(e.path, { quiet: true }); continue; }
+      try {
+        const st = await window.api.stat(e.path);
+        if (st.mtime !== e.mtime || st.size !== e.size) await reloadFromDisk(e.path, { quiet: true });
+      } catch { /* deleted or unreadable: keep the buffer */ }
+    }
+  } finally { checking = false; }
+}
+
+const unsubscribeApp = useApp.subscribe((st, prev) => {
+  if (st.tabs !== prev.tabs) {
+    // after React has switched the editor to another model
+    setTimeout(() => { const open = new Set(getApp().tabs); for (const p of [...entries.keys()]) if (!open.has(p)) disposeEntry(p); bump(); }, 0);
+  }
+  if (st.externalChanges !== prev.externalChanges) {
+    const fresh = st.externalChanges.filter((c) => c.at > lastExternalAt);
+    if (fresh.length) lastExternalAt = Math.max(...fresh.map((c) => c.at));
+    if (entries.size) checkExternal(fresh.map((c) => c.path));
+  }
+});
+const onWindowFocus = () => { if (entries.size) checkExternal([]); };
+window.addEventListener('focus', onWindowFocus);
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => { unsubscribeApp(); window.removeEventListener('focus', onWindowFocus); });
+}
+
+// ------------------------------------------------------------------ component
+const fmtSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${n.toLocaleString('pt-BR')} bytes`);
+
+export default function MonacoPane({ path }: { path: string }) {
+  useRegistry();
+  const tabs = useApp((s) => s.tabs);
+  const entry = entries.get(path);
+  const lastUri = useRef<string | null>(null);
+  // Model shown by the (single) editor. While a binary / loading tab is in front, the editor stays
+  // mounted (hidden) on the last text model that is still open, so view states survive.
+  let shownUri: string | null = null;
+  if (entry?.kind === 'text') shownUri = lastUri.current = entry.uri;
+  else {
+    const open = [...entries.values()].filter((e): e is TextEntry => e.kind === 'text' && tabs.includes(e.path));
+    shownUri = (open.find((e) => e.uri === lastUri.current) || open[0])?.uri ?? null;
+  }
+  const [cursor, setCursor] = useState<{ line: number; col: number; sel: number } | null>(null);
+  const saveRef = useRef(() => {});
+  saveRef.current = () => { save(path); };
+
+  useEffect(() => { if (!entries.has(path)) load(path); }, [path]);
+  useEffect(() => { if (entry?.kind === 'text') currentEditor?.focus(); }, [path, entry?.kind]);
+  useEffect(() => () => { currentEditor = null; }, []);
+
+  const onMount = useCallback((ed: monaco.editor.IStandaloneCodeEditor) => {
+    currentEditor = ed;
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current());
+    const upd = () => {
+      const pos = ed.getPosition();
+      const sel = ed.getSelection();
+      const m = ed.getModel();
+      setCursor(pos ? { line: pos.lineNumber, col: pos.column, sel: sel && m ? m.getValueInRange(sel).length : 0 } : null);
+    };
+    ed.onDidChangeCursorSelection(upd);
+    ed.onDidChangeModel(upd);
+    upd();
+    ed.focus();
+  }, []);
+
+  const reload = async () => {
+    if (entry?.kind === 'text' && entry.dirty && !(await A.confirm('Descartar alterações?', `${basename(path)} tem alterações não salvas. Recarregar do disco descarta essas alterações.`, 'Recarregar'))) return;
+    reloadFromDisk(path);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.defaultPrevented) { e.preventDefault(); saveRef.current(); }
+  };
+
+  const lang = entry?.kind === 'text' ? entry.model.getLanguageId() : null;
+  const dirty = entry?.kind === 'text' && entry.dirty;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background" onKeyDown={onKeyDown}>
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border bg-surface-1 px-3 text-xs text-muted-foreground">
+        <span className="flex min-w-0 font-mono" title={path}>
+          <span className="truncate text-faint">{path.slice(0, path.length - basename(path).length)}</span>
+          <span className="shrink-0 text-text-2">{basename(path)}</span>
+        </span>
+        {dirty && <span className="shrink-0 text-warn" title="Alterações não salvas">● não salvo</span>}
+        <span className="flex-1" />
+        {entry?.kind === 'text' && cursor && (
+          <span className="shrink-0 tabular-nums text-faint">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selecionados)` : ''}</span>
+        )}
+        {lang && <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-text-2" title={`Linguagem: ${lang}`}>{LANGUAGE_LABEL[lang] || lang}</span>}
+        {entry?.kind === 'text' && (
+          <Button variant="ghost" size="xs" onClick={reload} title="Descarta o buffer e lê o arquivo de novo">
+            <RotateCw /> Recarregar do disco
+          </Button>
+        )}
+        <Button variant="ghost" size="xs" onClick={() => window.api.reveal(path).catch((e) => toast.error(e.message))} title="Mostrar no Explorador de Arquivos">
+          <FolderOpen /> Mostrar na pasta
+        </Button>
+        {entry?.kind === 'text' && (
+          <Button size="xs" className={cn(!dirty && 'opacity-80')} onClick={() => saveRef.current()} title="Salvar (Ctrl+S)">
+            <Save /> Salvar
+          </Button>
+        )}
+      </div>
+      <div className="relative min-h-0 flex-1">
+        {!entry && (
+          <div className="flex h-full items-center justify-center gap-2 text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Abrindo {basename(path)}…</div>
+        )}
+        {entry && entry.kind !== 'text' && (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-10 text-center text-muted-foreground">
+            <FileWarning className="size-8 text-faint" />
+            <div className="max-w-xl text-sm">
+              {entry.kind === 'binary' && <>{basename(path)} é um arquivo binário ({fmtSize(entry.size)}).</>}
+              {entry.kind === 'tooLarge' && <>{basename(path)} é grande demais para o editor ({fmtSize(entry.size)}).</>}
+              {entry.kind === 'error' && <>Não foi possível abrir {basename(path)}: {entry.message}</>}
+            </div>
+            <div className="flex gap-2">
+              {entry.kind !== 'error' && (
+                <Button variant="secondary" size="sm" onClick={() => window.api.openPath(path).then((err) => { if (err) toast.error(err); }).catch((e) => toast.error(e.message))}>
+                  <ExternalLink /> Abrir com app padrão
+                </Button>
+              )}
+              {entry.kind === 'error' && (
+                <Button variant="secondary" size="sm" onClick={() => { entries.delete(path); bump(); load(path); }}><RotateCw /> Tentar de novo</Button>
+              )}
+            </div>
+          </div>
+        )}
+        {/* The editor stays mounted while a binary/too-large tab is shown, so models keep their view state. */}
+        <div className={cn('absolute inset-0', entry?.kind !== 'text' && 'invisible')}>
+          {shownUri && (
+            <Editor
+              path={shownUri}
+              theme={THEME}
+              keepCurrentModel
+              saveViewState
+              loading={<div className="flex h-full items-center justify-center text-muted-foreground"><Loader2 className="size-4 animate-spin" /></div>}
+              onMount={onMount}
+              options={{
+                fontSize: 13,
+                fontFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace",
+                fontLigatures: false,
+                minimap: { enabled: true, renderCharacters: false },
+                scrollBeyondLastLine: false,
+                renderWhitespace: 'selection',
+                smoothScrolling: true,
+                bracketPairColorization: { enabled: true },
+                guides: { bracketPairs: 'active', indentation: true },
+                fixedOverflowWidgets: true,
+                padding: { top: 6 },
+                stickyScroll: { enabled: true },
+                tabSize: 2,
+                detectIndentation: true,
+                automaticLayout: true,
+              }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

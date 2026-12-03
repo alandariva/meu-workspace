@@ -1,0 +1,716 @@
+'use strict';
+// Codex adapter: drives the official `codex` CLI through `codex app-server`,
+// the JSON-RPC protocol the Codex IDE extensions use, logged in with ChatGPT.
+//
+// Client -> server requests used: initialize, account/read, account/rateLimits/read,
+//   model/list, thread/start, thread/resume, turn/start, turn/interrupt,
+//   windowsSandbox/readiness, windowsSandbox/setupStart
+// Server -> client requests answered: command/file-change/permission approvals,
+//   tool user input, MCP elicitation.
+
+const { BaseProvider, toolKind } = require('./base');
+
+// UI permission mode -> Codex approval policy + sandbox.
+const MODES = {
+  ask: { approvalPolicy: 'untrusted', sandbox: 'workspace-write' },
+  acceptEdits: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
+  auto: { approvalPolicy: 'on-request', sandbox: 'workspace-write' },
+  plan: { approvalPolicy: 'on-request', sandbox: 'read-only' },
+  bypass: { approvalPolicy: 'never', sandbox: 'danger-full-access' },
+};
+
+// Codex MCP states -> the app's common vocabulary:
+// connected | pending | needs-auth | failed | disabled | cancelled | idle | unknown
+function codexMcpStatus(runtime, s = {}, fromEvents) {
+  const map = { connected: 'connected', ready: 'connected', starting: 'pending', notStarted: 'idle', authenticationRequired: 'needs-auth', failed: 'failed', cancelled: 'cancelled', disabled: 'disabled' };
+  if (runtime && map[runtime]) return map[runtime];
+  if (fromEvents && map[fromEvents]) return map[fromEvents];
+  if (s.authStatus === 'notLoggedIn') return 'needs-auth';
+  if (s.toolsError) return 'failed';
+  if (s.tools && Object.keys(s.tools).length) return 'connected';
+  return 'idle';
+}
+
+function sandboxPolicy(mode, cwd) {
+  if (mode === 'danger-full-access') return { type: 'dangerFullAccess' };
+  if (mode === 'read-only') return { type: 'readOnly', networkAccess: false };
+  // The thread's cwd is always writable; writableRoots only lists *extra* roots.
+  void cwd;
+  return { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+}
+
+class CodexProvider extends BaseProvider {
+  constructor(meta, options) {
+    super(meta, options);
+    this.seq = 0;
+    this.pending = new Map();      // rpc id -> { resolve, reject, timer, method }
+    this.serverRequests = new Map(); // rpc id (as string) -> { method, params }
+    this.items = new Map();        // itemId -> item
+    this.threadId = meta.nativeId || null;
+    this.turnId = null;
+    this.contextWindow = null;
+    this.rateLimits = null;
+  }
+
+  alive() {
+    return this.proc && this.proc.exitCode === null && !this.proc.killed;
+  }
+
+  rpc(method, params = {}, timeoutMs = 60000) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`timeout em ${method}`)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer, method });
+      try {
+        this.writeLine(this.proc, { jsonrpc: '2.0', id, method, params });
+      } catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
+    });
+  }
+
+  notify(method, params) {
+    const msg = { jsonrpc: '2.0', method };
+    if (params !== undefined) msg.params = params;
+    this.writeLine(this.proc, msg);
+  }
+
+  reply(id, result) { this.writeLine(this.proc, { jsonrpc: '2.0', id, result }); }
+  replyError(id, message) { this.writeLine(this.proc, { jsonrpc: '2.0', id, error: { code: -32601, message } }); }
+
+  async start() {
+    if (this.alive() && this.threadId) return;
+    this.status('starting', 'Iniciando codex app-server…');
+    if (!this.alive()) {
+      this.proc = this.spawnProcess(['app-server', ...this.uiServerArgs()], {
+        onLine: (msg) => this.onMessage(msg),
+        onExit: (code) => this.onExit(code),
+      });
+      const init = await this.rpc('initialize', {
+        clientInfo: { name: 'minha_workspace', title: 'Minha Workspace', version: '0.1.0' },
+        capabilities: { experimentalApi: true, requestAttestation: false },
+      });
+      this.notify('initialized');
+      this.event('info', { userAgent: init.userAgent, codexHome: init.codexHome, platform: init.platformOs });
+      const [acct, limits, models, sandbox] = await Promise.allSettled([
+        this.rpc('account/read', {}),
+        this.rpc('account/rateLimits/read', {}),
+        this.rpc('model/list', {}),
+        process.platform === 'win32' ? this.rpc('windowsSandbox/readiness', {}, 15000) : Promise.resolve(null),
+      ]);
+      if (acct.status === 'fulfilled' && acct.value) {
+        const a = acct.value.account;
+        this.event('info', { account: a ? { email: a.email, plan: a.planType, type: a.type, workspace: a.workspaceName } : null, requiresAuth: acct.value.requiresOpenaiAuth });
+        if (!a) this.event('notice', { level: 'error', text: 'Codex não está logado. Rode `codex login` no terminal e entre com sua conta ChatGPT.' });
+      }
+      if (limits.status === 'fulfilled') this.emitLimits(limits.value.rateLimits, limits.value);
+      if (models.status === 'fulfilled') {
+        const list = (models.value.data || []).filter((m) => !m.hidden);
+        this.event('info', {
+          models: list.map((m) => ({
+            id: m.model, label: m.displayName, description: m.description, isDefault: m.isDefault,
+            efforts: (m.supportedReasoningEfforts || []).map((e) => e.reasoningEffort), defaultEffort: m.defaultReasoningEffort,
+          })),
+        });
+      }
+      if (sandbox.status === 'fulfilled' && sandbox.value) {
+        this.event('info', { windowsSandbox: sandbox.value.status });
+        this.log('info', `windows sandbox: ${JSON.stringify(sandbox.value.status)}`);
+      }
+    }
+    const mode = MODES[this.meta.permissionMode] || MODES.ask;
+    const common = {
+      cwd: this.meta.cwd,
+      approvalPolicy: mode.approvalPolicy,
+      sandbox: mode.sandbox,
+      ...(this.meta.model && this.meta.model !== 'default' ? { model: this.meta.model } : {}),
+    };
+    let res;
+    if (this.threadId && this.meta.forkOnResume) {
+      // The original thread is active elsewhere: continue in a fork, leaving it untouched.
+      try {
+        const from = this.threadId;
+        res = await this.rpc('thread/fork', { threadId: from, ...common, excludeTurns: true });
+        this.meta.forkOnResume = false;
+        this.event('notice', { level: 'info', text: `Continuando numa cópia (fork) da thread ${from} — a original segue intacta.` });
+      } catch (e) {
+        this.event('notice', { level: 'warn', text: `Não foi possível criar a cópia da thread ${this.threadId}: ${e.message}. Tentando retomar a original.` });
+      }
+    }
+    if (this.threadId && !res) {
+      try {
+        res = await this.rpc('thread/resume', { threadId: this.threadId, ...common, excludeTurns: true });
+      } catch (e) {
+        this.event('notice', { level: 'warn', text: `Não foi possível retomar a thread ${this.threadId}: ${e.message}. Iniciando nova thread.` });
+        this.threadId = null;
+      }
+    }
+    if (!res) res = await this.rpc('thread/start', common);
+    this.threadId = res.thread.id;
+    this.meta.nativeId = this.threadId;
+    this.event('info', {
+      nativeId: this.threadId, model: res.model, cwd: res.cwd, provider: res.modelProvider,
+      reasoningEffort: res.reasoningEffort, approvalPolicy: res.approvalPolicy, sandbox: res.sandbox,
+      instructionSources: res.instructionSources, serviceTier: res.serviceTier,
+    });
+    this.status('ready', 'Pronto');
+    this.refreshMcp().catch((e) => this.log('debug', `mcpServerStatus/list: ${e.message}`));
+  }
+
+  // `-c` overrides that register the workspace_ui MCP server (A2UI forms) for this process.
+  uiServerArgs() {
+    const ui = this.options.uiServer;
+    if (!ui) return [];
+    const str = (s) => (String(s).includes("'") ? JSON.stringify(String(s)) : `'${s}'`);
+    const env = Object.entries(ui.env || {}).map(([k, v]) => `${k}=${str(v)}`).join(', ');
+    const base = 'mcp_servers.workspace_ui';
+    return [
+      '-c', `${base}.command=${str(ui.command)}`,
+      '-c', `${base}.args=[${(ui.args || []).map(str).join(', ')}]`,
+      '-c', `${base}.env={ ${env} }`,
+      '-c', `${base}.startup_timeout_sec=30`,
+      '-c', `${base}.tool_timeout_sec=${6 * 3600}`,
+    ];
+  }
+
+  onExit(code) {
+    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
+    this.pending.clear();
+    if (this.busy) {
+      this.busy = false;
+      this.event('turn.end', { turnId: this.turnId, isError: true, error: `app-server encerrou (code=${code})` });
+    }
+    if (!this.disposed) this.status('stopped', `app-server encerrado (code=${code}). Será reiniciado no próximo envio.`);
+  }
+
+  async send(text) {
+    if (!this.alive() || !this.threadId) await this.start();
+    this.busy = true;
+    const mode = MODES[this.meta.permissionMode] || MODES.ask;
+    this.status('running', 'Enviando mensagem…');
+    const params = {
+      threadId: this.threadId,
+      input: [{ type: 'text', text, text_elements: [] }],
+      approvalPolicy: mode.approvalPolicy,
+      sandboxPolicy: sandboxPolicy(mode.sandbox, this.meta.cwd),
+      summary: 'detailed',
+    };
+    if (this.meta.model && this.meta.model !== 'default') params.model = this.meta.model;
+    if (this.meta.effort && this.meta.effort !== 'default') params.effort = this.meta.effort;
+    try {
+      const res = await this.rpc('turn/start', params);
+      this.turnId = res.turn?.id || this.turnId;
+    } catch (e) {
+      this.busy = false;
+      this.event('notice', { level: 'error', text: `turn/start falhou: ${e.message}` });
+      this.event('turn.end', { isError: true, error: e.message });
+      this.status('ready', 'Pronto');
+    }
+  }
+
+  async interrupt() {
+    if (!this.alive() || !this.turnId) return;
+    this.status('running', 'Interrompendo…');
+    try { await this.rpc('turn/interrupt', { threadId: this.threadId, turnId: this.turnId }, 15000); } catch (e) { this.log('warn', `interrupt: ${e.message}`); }
+  }
+
+  async update(patch) {
+    Object.assign(this.meta, patch);
+    if (patch.model || patch.effort || patch.permissionMode) {
+      this.event('notice', { level: 'info', text: 'Configuração aplicada a partir do próximo turno.' });
+    }
+  }
+
+  // Full MCP server list for this thread: runtime state, auth, tool count and errors.
+  async refreshMcp() {
+    if (!this.alive()) return;
+    const data = [];
+    let cursor = null;
+    for (let page = 0; page < 10; page++) {
+      const r = await this.rpc('mcpServerStatus/list', { detail: 'toolsAndAuthOnly', ...(this.threadId ? { threadId: this.threadId } : {}), ...(cursor ? { cursor } : {}) }, 20000);
+      data.push(...(r.data || []));
+      cursor = r.nextCursor;
+      if (!cursor) break;
+    }
+    this.mcpRuntime = this.mcpRuntime || new Map();
+    const list = data.map((s) => {
+      const fromEvents = this.mcpRuntime.get(s.name);
+      return {
+        name: s.name,
+        status: codexMcpStatus(s.runtimeStatus, s, fromEvents),
+        rawStatus: s.runtimeStatus || fromEvents || null,
+        auth: s.authStatus,
+        tools: s.tools ? Object.keys(s.tools).length : 0,
+        error: s.toolsError || null,
+        scope: s.pluginId ? `plugin ${s.pluginId}` : s.httpOrigin ? 'http' : 'config',
+        transport: s.httpOrigin ? 'http' : 'stdio',
+      };
+    });
+    this.event('info', { mcpServers: list, mcpUpdatedAt: Date.now() });
+    return list;
+  }
+
+  async refresh() {
+    this.refreshMcp().catch((e) => this.log('debug', `mcpServerStatus/list: ${e.message}`));
+    if (!this.alive()) return;
+    try {
+      const r = await this.rpc('account/rateLimits/read', {}, 20000);
+      this.emitLimits(r.rateLimits, r);
+    } catch (e) { this.log('debug', `rateLimits: ${e.message}`); }
+  }
+
+  async setupSandbox() {
+    if (!this.alive()) await this.start();
+    this.event('notice', { level: 'info', text: 'Iniciando configuração do sandbox do Windows (pode abrir um prompt do UAC)…' });
+    const r = await this.rpc('windowsSandbox/setupStart', { mode: 'elevated', cwd: this.meta.cwd }, 120000);
+    this.log('info', `setupStart: ${JSON.stringify(r)}`);
+  }
+
+  emitLimits(rl, full) {
+    if (!rl) return;
+    const merged = { ...(this.rateLimits || {}), ...Object.fromEntries(Object.entries(rl).filter(([, v]) => v != null)) };
+    this.rateLimits = merged;
+    const label = (w) => {
+      if (!w?.windowDurationMins) return 'Janela';
+      const m = w.windowDurationMins;
+      if (m === 300) return 'Sessão (5 h)';
+      if (m === 10080) return 'Semanal';
+      if (m % 1440 === 0) return `${m / 1440} dia(s)`;
+      if (m % 60 === 0) return `${m / 60} h`;
+      return `${m} min`;
+    };
+    const windows = [];
+    if (merged.primary) windows.push({ id: 'primary', label: label(merged.primary), usedPercent: merged.primary.usedPercent, resetsAt: merged.primary.resetsAt ? merged.primary.resetsAt * 1000 : null });
+    if (merged.secondary) windows.push({ id: 'secondary', label: label(merged.secondary), usedPercent: merged.secondary.usedPercent, resetsAt: merged.secondary.resetsAt ? merged.secondary.resetsAt * 1000 : null });
+    this.event('limits', {
+      plan: merged.planType, windows,
+      credits: merged.credits ? { has: merged.credits.hasCredits, unlimited: merged.credits.unlimited, balance: merged.credits.balance } : null,
+      reached: merged.rateLimitReachedType || null,
+      allowed: full?.ordinaryUsageAllowed,
+    });
+  }
+
+  // -------------------------------------------------------------- protocol
+  onMessage(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.id != null && !m.method) {
+      const p = this.pending.get(m.id);
+      if (!p) return;
+      clearTimeout(p.timer);
+      this.pending.delete(m.id);
+      if (m.error) p.reject(new Error(m.error.message || JSON.stringify(m.error)));
+      else p.resolve(m.result);
+      return;
+    }
+    if (m.id != null && m.method) return this.onServerRequest(m);
+    if (m.method) return this.onNotification(m.method, m.params || {});
+  }
+
+  onServerRequest(m) {
+    const { id, method, params = {} } = m;
+    const requestId = String(id);
+    this.serverRequests.set(requestId, { id, method, params });
+    switch (method) {
+      case 'item/commandExecution/requestApproval':
+      case 'execCommandApproval': {
+        const cmd = params.command || (Array.isArray(params.command) ? params.command.join(' ') : '');
+        this.event('permission', {
+          requestId, permKind: 'command', toolName: 'Shell', toolId: params.itemId || params.callId,
+          title: cmd || 'Executar comando', input: { command: cmd, cwd: params.cwd, actions: params.commandActions },
+          reason: params.reason || '',
+          options: [
+            { id: 'allow', label: 'Permitir', style: 'primary' },
+            { id: 'always', label: 'Permitir nesta sessão', style: 'secondary' },
+            { id: 'deny', label: 'Negar', style: 'danger' },
+            { id: 'abort', label: 'Negar e parar', style: 'danger' },
+          ],
+        });
+        this.status('waiting', 'Aguardando sua aprovação para executar comando');
+        return;
+      }
+      case 'item/fileChange/requestApproval':
+      case 'applyPatchApproval': {
+        const item = this.items.get(params.itemId);
+        this.event('permission', {
+          requestId, permKind: 'patch', toolName: 'Edit', toolId: params.itemId,
+          title: item?.changes?.map((c) => c.path).join(', ') || 'Aplicar alterações em arquivos',
+          input: { changes: item?.changes || params.fileChanges || null, grantRoot: params.grantRoot },
+          reason: params.reason || '',
+          options: [
+            { id: 'allow', label: 'Aplicar', style: 'primary' },
+            { id: 'always', label: 'Aplicar nesta sessão', style: 'secondary' },
+            { id: 'deny', label: 'Recusar', style: 'danger' },
+          ],
+        });
+        this.status('waiting', 'Aguardando sua aprovação para editar arquivos');
+        return;
+      }
+      case 'item/permissions/requestApproval':
+        this.event('permission', {
+          requestId, permKind: 'permissions', toolName: 'Permissões', title: 'O agente pede permissões adicionais',
+          input: params.permissions, reason: params.reason || '',
+          options: [
+            { id: 'allow', label: 'Conceder neste turno', style: 'primary' },
+            { id: 'always', label: 'Conceder nesta sessão', style: 'secondary' },
+            { id: 'deny', label: 'Negar', style: 'danger' },
+          ],
+        });
+        this.status('waiting', 'Aguardando sua aprovação de permissões');
+        return;
+      case 'item/tool/requestUserInput':
+        this.event('permission', {
+          requestId, permKind: 'question', toolName: 'Pergunta', title: 'O agente fez uma pergunta',
+          questions: (params.questions || []).map((q) => ({ id: q.id, header: q.header, question: q.question, options: q.options || [], secret: q.isSecret, allowOther: q.isOther })),
+          options: [{ id: 'allow', label: 'Responder', style: 'primary' }, { id: 'deny', label: 'Pular', style: 'danger' }],
+        });
+        this.status('waiting', 'Aguardando sua resposta');
+        return;
+      case 'mcpServer/elicitation/request':
+        // An MCP server (or Codex on its behalf) asks the user for structured input:
+        // a form described by a JSON schema, or a URL to open. Rendered as an A2UI form.
+        if (params._meta?.codex_approval_kind === 'mcp_tool_call') {
+          const m = params._meta;
+          if (params.serverName === 'workspace_ui') {
+            // Asking the user a question must not itself need approval (same as --allowedTools on Claude).
+            this.reply(id, { action: 'accept', content: {}, _meta: { persist: 'session' } });
+            this.serverRequests.delete(requestId);
+            this.log('info', `aprovação automática: workspace_ui.${m.tool_name}`, 'a2ui');
+            return;
+          }
+          this.event('permission', {
+            requestId, permKind: 'tool', toolName: `MCP ${params.serverName}.${m.tool_name}`,
+            title: `${params.serverName}.${m.tool_name}${m.tool_title ? ' — ' + m.tool_title : ''}`,
+            input: m.tool_params ?? null, reason: (m.tool_description || '').split('\n')[0].slice(0, 300),
+            options: [
+              { id: 'allow', label: 'Permitir', style: 'primary' },
+              ...((m.persist || []).includes('session') ? [{ id: 'always', label: 'Permitir nesta sessão', style: 'secondary' }] : []),
+              { id: 'deny', label: 'Negar', style: 'danger' },
+            ],
+          });
+          this.status('waiting', `Aguardando sua aprovação: MCP ${params.serverName}.${m.tool_name}`);
+          return;
+        }
+        if (params.mode === 'url') {
+          this.event('permission', {
+            requestId, permKind: 'url', toolName: `MCP ${params.serverName}`, title: params.message || 'Abrir link',
+            input: { url: params.url }, reason: '',
+            options: [{ id: 'allow', label: 'Abrir e continuar', style: 'primary' }, { id: 'deny', label: 'Recusar', style: 'danger' }],
+          });
+        } else {
+          this.event('permission', {
+            requestId, permKind: 'elicitation', toolName: `MCP ${params.serverName}`, title: params.message || 'O servidor MCP pede informações',
+            schema: params.requestedSchema || null, input: params._meta || null, reason: '',
+            options: [{ id: 'allow', label: 'Enviar', style: 'primary' }, { id: 'deny', label: 'Recusar', style: 'danger' }, { id: 'abort', label: 'Cancelar', style: 'secondary' }],
+          });
+        }
+        this.status('waiting', `Aguardando sua resposta (MCP ${params.serverName})`);
+        return;
+      default:
+        this.log('warn', `requisição do servidor não suportada: ${method}`);
+        this.replyError(id, `Minha Workspace não suporta ${method}`);
+        this.serverRequests.delete(requestId);
+    }
+  }
+
+  async respondPermission(requestId, response) {
+    const req = this.serverRequests.get(requestId);
+    if (!req) return;
+    this.serverRequests.delete(requestId);
+    const d = response.decision;
+    const { id, method, params } = req;
+    let result;
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      result = { decision: d === 'allow' ? 'accept' : d === 'always' ? 'acceptForSession' : d === 'abort' ? 'cancel' : 'decline' };
+    } else if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+      result = { decision: d === 'allow' ? 'approved' : d === 'always' ? 'approved_for_session' : d === 'abort' ? 'abort' : { denied: { rejection: response.message || 'Negado pelo usuário' } } };
+    } else if (method === 'item/permissions/requestApproval') {
+      result = d === 'deny' ? { permissions: {}, scope: 'turn' } : { permissions: params.permissions || {}, scope: d === 'always' ? 'session' : 'turn' };
+    } else if (method === 'mcpServer/elicitation/request' && params._meta?.codex_approval_kind === 'mcp_tool_call') {
+      result = d === 'allow' || d === 'always'
+        ? { action: 'accept', content: {}, _meta: d === 'always' ? { persist: 'session' } : null }
+        : { action: 'decline', content: null, _meta: null };
+    } else if (method === 'mcpServer/elicitation/request') {
+      result = d === 'allow'
+        ? { action: 'accept', content: params.mode === 'url' ? null : (response.values || {}), _meta: null }
+        : { action: d === 'abort' ? 'cancel' : 'decline', content: null, _meta: null };
+    } else if (method === 'item/tool/requestUserInput') {
+      const answers = {};
+      if (d !== 'deny' && response.answers) {
+        for (const [k, v] of Object.entries(response.answers)) answers[k] = { answers: Array.isArray(v) ? v : [String(v)] };
+      }
+      result = { answers };
+    } else {
+      result = {};
+    }
+    this.reply(id, result);
+    this.event('permission.resolved', { requestId, decision: d });
+    this.status('running', d === 'deny' ? 'Recusado, continuando…' : 'Continuando…');
+  }
+
+  onNotification(method, p) {
+    switch (method) {
+      case 'thread/started':
+        return;
+      case 'turn/started':
+        this.turnId = p.turn?.id;
+        this.busy = true;
+        this.gotOutput = false;
+        this.event('turn.start', { turnId: this.turnId });
+        this.status('running', 'Aguardando resposta do modelo…');
+        return;
+      case 'turn/completed': {
+        const t = p.turn || {};
+        this.busy = false;
+        this.event('turn.end', {
+          turnId: t.id, durationMs: t.durationMs, stopReason: t.status,
+          isError: t.status === 'failed', error: t.error?.message || null,
+        });
+        if (t.status === 'interrupted') this.event('notice', { level: 'warn', text: 'Turno interrompido.' });
+        if (t.error) this.event('notice', { level: 'error', text: `Erro: ${t.error.message}${t.error.additionalDetails ? ' — ' + t.error.additionalDetails : ''}` });
+        this.status('ready', 'Pronto');
+        this.refreshMcp().catch(() => {});
+        return;
+      }
+      case 'thread/status/changed':
+        if (p.status?.type === 'systemError') this.status('error', 'Erro de sistema na thread');
+        return;
+      case 'item/started': return this.onItemStarted(p.item || {});
+      case 'item/completed': return this.onItemCompleted(p.item || {});
+      case 'item/agentMessage/delta':
+        this.event('block.delta', { blockId: p.itemId, text: p.delta || '' });
+        return;
+      case 'item/reasoning/summaryTextDelta':
+        this.event('block.delta', { blockId: p.itemId, text: p.delta || '' });
+        return;
+      case 'item/reasoning/summaryPartAdded':
+        this.event('block.delta', { blockId: p.itemId, text: '\n\n' });
+        return;
+      case 'item/reasoning/textDelta':
+        this.event('block.delta', { blockId: p.itemId, text: p.delta || '', raw: true });
+        return;
+      case 'item/plan/delta':
+        this.event('block.delta', { blockId: p.itemId, text: p.delta || '' });
+        return;
+      case 'item/commandExecution/outputDelta':
+      case 'item/fileChange/outputDelta':
+        this.event('tool.output', { toolId: p.itemId, delta: p.delta || '' });
+        return;
+      case 'item/mcpToolCall/progress':
+        this.event('tool.output', { toolId: p.itemId, delta: (p.message || JSON.stringify(p)) + '\n' });
+        return;
+      case 'turn/plan/updated':
+        this.event('plan', { explanation: p.explanation, steps: (p.plan || []).map((s) => ({ text: s.step, status: s.status })) });
+        return;
+      case 'turn/diff/updated':
+        this.event('diff', { diff: p.diff });
+        return;
+      case 'thread/tokenUsage/updated': {
+        const tu = p.tokenUsage || {};
+        const last = tu.last || {};
+        const total = tu.total || {};
+        if (tu.modelContextWindow) this.contextWindow = tu.modelContextWindow;
+        this.event('usage', {
+          scope: 'request',
+          input: last.inputTokens || 0, cacheRead: last.cachedInputTokens || 0, cacheWrite: last.cacheWriteInputTokens || 0,
+          output: last.outputTokens || 0, reasoning: last.reasoningOutputTokens || 0,
+          contextUsed: last.totalTokens || (last.inputTokens || 0) + (last.outputTokens || 0),
+          contextWindow: this.contextWindow,
+        });
+        this.event('usage', {
+          scope: 'session',
+          input: total.inputTokens || 0, cacheRead: total.cachedInputTokens || 0, cacheWrite: total.cacheWriteInputTokens || 0,
+          output: total.outputTokens || 0, reasoning: total.reasoningOutputTokens || 0, total: total.totalTokens || 0,
+          contextWindow: this.contextWindow,
+        });
+        if (this.contextWindow) {
+          const used = last.totalTokens || 0;
+          this.event('context', {
+            total: used, max: this.contextWindow, percent: Math.round((used / this.contextWindow) * 100),
+            categories: [
+              { name: 'Entrada (cache)', tokens: last.cachedInputTokens || 0, kind: 'used' },
+              { name: 'Entrada (nova)', tokens: Math.max(0, (last.inputTokens || 0) - (last.cachedInputTokens || 0)), kind: 'used' },
+              { name: 'Saída', tokens: Math.max(0, (last.outputTokens || 0) - (last.reasoningOutputTokens || 0)), kind: 'used' },
+              { name: 'Raciocínio', tokens: last.reasoningOutputTokens || 0, kind: 'used' },
+            ],
+          });
+        }
+        return;
+      }
+      case 'account/rateLimits/updated':
+        this.emitLimits(p.rateLimits);
+        return;
+      case 'account/updated':
+        this.event('info', { account: { plan: p.planType, type: p.authMode } });
+        return;
+      case 'thread/settings/updated': {
+        const s = p.threadSettings || {};
+        this.event('info', { model: s.model, reasoningEffort: s.effort, approvalPolicy: s.approvalPolicy, sandbox: s.sandboxPolicy, serviceTier: s.serviceTier, reasoningSummary: s.summary });
+        return;
+      }
+      case 'mcpServer/startupStatus/updated': {
+        this.mcpRuntime = this.mcpRuntime || new Map();
+        this.mcpRuntime.set(p.name, p.status);
+        const status = p.failureReason === 'reauthenticationRequired' ? 'needs-auth' : codexMcpStatus(p.status);
+        this.event('info', { mcpServer: { name: p.name, status, rawStatus: p.status, error: p.error || null }, mcpUpdatedAt: Date.now() });
+        this.log(p.status === 'failed' ? 'warn' : 'info', `MCP ${p.name}: ${p.status}${p.error ? ' — ' + p.error : ''}`, 'mcp');
+        // Make the start-up wait visible: which MCP servers are still coming up.
+        this.mcpStarting = this.mcpStarting || new Map();
+        if (p.status === 'starting') this.mcpStarting.set(p.name, Date.now());
+        else if (this.mcpStarting.has(p.name)) {
+          const took = Date.now() - this.mcpStarting.get(p.name);
+          this.mcpStarting.delete(p.name);
+          this.event('timeline', { icon: p.status === 'failed' ? '⚠' : '🔌', label: `MCP ${p.name}: ${p.status}`, durationMs: took });
+        }
+        if (this.busy && !this.gotOutput) {
+          const pending = [...this.mcpStarting.keys()];
+          this.status('running', pending.length ? `Preparando o turno — servidores MCP iniciando: ${pending.join(', ')}` : 'Aguardando resposta do modelo…');
+        }
+        return;
+      }
+      case 'hook/started':
+        this.log('info', `hook ${p.run?.eventName} iniciado (${p.run?.sourcePath || ''})`, 'hooks');
+        if (this.busy) this.status('running', `Executando hook ${p.run?.eventName}…`);
+        return;
+      case 'hook/completed':
+        this.log(p.run?.status === 'completed' ? 'info' : 'warn', `hook ${p.run?.eventName} → ${p.run?.status} (${p.run?.durationMs ?? '?'} ms)`, 'hooks');
+        return;
+      case 'thread/compacted':
+        this.event('notice', { level: 'warn', text: 'Contexto compactado pelo Codex.' });
+        return;
+      case 'model/rerouted':
+        this.event('notice', { level: 'warn', text: `Modelo redirecionado: ${p.fromModel} → ${p.toModel} (${JSON.stringify(p.reason)})` });
+        return;
+      case 'error':
+        this.event('notice', { level: p.willRetry ? 'warn' : 'error', text: `${p.willRetry ? 'Erro (vai tentar de novo)' : 'Erro'}: ${p.error?.message || JSON.stringify(p)}` });
+        return;
+      case 'warning':
+      case 'configWarning':
+      case 'deprecationNotice':
+      case 'guardianWarning':
+        this.log('warn', `${method}: ${p.message || p.summary || JSON.stringify(p)}`);
+        return;
+      case 'serverRequest/resolved':
+        this.event('permission.resolved', { requestId: String(p.requestId ?? p.id ?? '') });
+        return;
+      case 'windowsSandbox/setupCompleted':
+        this.event('notice', { level: p.success ? 'info' : 'error', text: p.success ? 'Sandbox do Windows configurado.' : `Falha ao configurar sandbox: ${p.error}` });
+        return;
+      case 'windows/worldWritableWarning':
+        this.log('warn', `windows: ${JSON.stringify(p)}`);
+        return;
+      case 'turn/moderationMetadata':
+      case 'thread/readState/changed':
+      case 'remoteControl/status/changed':
+        return; // noise; still visible in the raw event log
+      default:
+        this.log('debug', `notificação: ${method}`);
+    }
+  }
+
+  onItemStarted(item) {
+    this.items.set(item.id, item);
+    if (item.type !== 'userMessage' && item.type !== 'hookPrompt') this.gotOutput = true;
+    switch (item.type) {
+      case 'userMessage':
+      case 'hookPrompt':
+        return;
+      case 'agentMessage':
+        this.event('block.start', { blockId: item.id, blockType: 'text', label: item.phase === 'commentary' ? 'comentário' : null });
+        this.status('writing', 'Escrevendo resposta…');
+        return;
+      case 'reasoning':
+        this.event('block.start', { blockId: item.id, blockType: 'thinking' });
+        this.status('thinking', 'Raciocinando…');
+        return;
+      case 'plan':
+        this.event('block.start', { blockId: item.id, blockType: 'text', label: 'plano' });
+        return;
+      case 'commandExecution':
+        this.event('tool.start', { toolId: item.id, name: 'Shell', category: 'bash', input: { command: item.command, cwd: item.cwd }, title: `Shell: ${item.command}` });
+        this.status('tool', `Executando: ${item.command}`);
+        return;
+      case 'fileChange':
+        this.event('tool.start', { toolId: item.id, name: 'Edit', category: 'edit', input: { changes: item.changes }, title: `Editar: ${(item.changes || []).map((c) => c.path).join(', ')}` });
+        this.status('tool', 'Aplicando alterações em arquivos…');
+        return;
+      case 'mcpToolCall':
+        this.event('tool.start', { toolId: item.id, name: `${item.server}.${item.tool}`, category: 'mcp', input: item.arguments, title: `MCP ${item.server}.${item.tool}` });
+        this.status('tool', `MCP ${item.server}.${item.tool}`);
+        return;
+      case 'dynamicToolCall':
+        this.event('tool.start', { toolId: item.id, name: item.tool, category: toolKind(item.tool), input: item.arguments });
+        return;
+      case 'webSearch':
+        this.event('tool.start', { toolId: item.id, name: 'WebSearch', category: 'web', input: { query: item.query }, title: `Busca web: ${item.query || ''}` });
+        this.status('tool', `Buscando na web: ${item.query || ''}`);
+        return;
+      case 'imageView':
+        this.event('tool.start', { toolId: item.id, name: 'ViewImage', category: 'read', input: { path: item.path } });
+        return;
+      case 'collabAgentToolCall':
+      case 'subAgentActivity':
+        this.event('tool.start', { toolId: item.id, name: 'Subagente', category: 'task', input: { prompt: item.prompt, model: item.model, kind: item.kind } });
+        return;
+      case 'contextCompaction':
+        this.event('notice', { level: 'warn', text: 'Compactando contexto…' });
+        this.status('compacting', 'Compactando contexto…');
+        return;
+      default:
+        this.log('debug', `item não mapeado: ${item.type}`);
+    }
+  }
+
+  onItemCompleted(item) {
+    const prev = this.items.get(item.id) || {};
+    this.items.set(item.id, { ...prev, ...item });
+    const dur = item.durationMs ?? (item.completedAtMs && item.startedAtMs ? item.completedAtMs - item.startedAtMs : undefined);
+    switch (item.type) {
+      case 'agentMessage':
+        this.event('block.end', { blockId: item.id, text: item.text });
+        return;
+      case 'reasoning': {
+        const text = (item.summary || []).join('\n\n') || (item.content || []).join('\n\n');
+        this.event('block.end', { blockId: item.id, text: text || undefined, durationMs: dur });
+        return;
+      }
+      case 'plan':
+        this.event('block.end', { blockId: item.id, text: item.text });
+        return;
+      case 'commandExecution':
+        this.event('tool.end', {
+          toolId: item.id, output: item.aggregatedOutput || '', exitCode: item.exitCode, durationMs: dur,
+          isError: item.status !== 'completed' || (item.exitCode != null && item.exitCode !== 0),
+        });
+        this.status('running', 'Processando resultado…');
+        return;
+      case 'fileChange':
+        this.event('tool.end', {
+          toolId: item.id, durationMs: dur, isError: item.status === 'failed' || item.status === 'declined',
+          output: (item.changes || []).map((c) => `--- ${c.path} (${c.kind?.type || ''})\n${c.diff || ''}`).join('\n'),
+          structured: { changes: item.changes, status: item.status },
+        });
+        return;
+      case 'mcpToolCall':
+        this.event('tool.end', {
+          toolId: item.id, durationMs: dur, isError: !!item.error || item.status === 'failed',
+          output: item.error ? item.error.message : (item.result?.content || []).map((c) => (c.type === 'text' ? c.text : JSON.stringify(c))).join('\n'),
+        });
+        return;
+      case 'dynamicToolCall':
+        this.event('tool.end', { toolId: item.id, durationMs: dur, isError: item.success === false, output: JSON.stringify(item.contentItems || [], null, 2) });
+        return;
+      case 'webSearch':
+        this.event('tool.end', { toolId: item.id, output: item.results ? JSON.stringify(item.results, null, 2) : (item.query || ''), isError: false });
+        return;
+      case 'imageView':
+      case 'collabAgentToolCall':
+      case 'subAgentActivity':
+        this.event('tool.end', { toolId: item.id, output: JSON.stringify(item, null, 2), isError: false });
+        return;
+      case 'contextCompaction':
+        this.event('notice', { level: 'info', text: 'Compactação de contexto concluída.' });
+        return;
+      default:
+    }
+  }
+}
+
+module.exports = { CodexProvider };

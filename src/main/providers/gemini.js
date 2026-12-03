@@ -1,0 +1,148 @@
+'use strict';
+// Gemini adapter (experimental): drives the official `gemini` CLI (Gemini CLI),
+// logged in with the user's Google account, in headless stream-json mode.
+//
+//   gemini -p "<prompt>" --output-format stream-json [--resume <session>] [-m model] [--approval-mode X]
+//
+// Headless mode runs one process per turn. Event types handled: init, message,
+// tool_use, tool_result, error, result (+ thought/thinking if the CLI emits them).
+// The Gemini CLI does not report plan limits or a context breakdown, so those
+// panels say so instead of guessing.
+
+const { BaseProvider, toolKind, toolTitle } = require('./base');
+
+const APPROVAL = { ask: 'default', acceptEdits: 'auto_edit', auto: 'auto_edit', plan: 'plan', bypass: 'yolo' };
+const DEFAULT_WINDOW = 1048576;
+
+class GeminiProvider extends BaseProvider {
+  constructor(meta, options) {
+    super(meta, options);
+    this.turnSeq = 0;
+    this.blockSeq = 0;
+    this.textBlock = null;
+    this.thoughtBlock = null;
+    this.turnStartedAt = 0;
+  }
+
+  async start() {
+    this.status('ready', 'Pronto (um processo por mensagem)');
+    this.event('info', {
+      models: [
+        { id: 'default', label: 'Padrão do CLI' },
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      ],
+    });
+    this.event('limits', { windows: [], note: 'O Gemini CLI não informa os limites da assinatura no modo headless.' });
+  }
+
+  async send(text) {
+    if (this.busy) throw new Error('Já existe um turno em andamento.');
+    this.busy = true;
+    this.turnId = `g${++this.turnSeq}`;
+    this.turnStartedAt = Date.now();
+    this.textBlock = null;
+    this.thoughtBlock = null;
+    this.event('turn.start', { turnId: this.turnId });
+    this.status('running', 'Iniciando gemini CLI…');
+    const args = ['-p', text, '--output-format', 'stream-json'];
+    if (this.meta.model && this.meta.model !== 'default') args.push('-m', this.meta.model);
+    args.push('--approval-mode', APPROVAL[this.meta.permissionMode] || 'default');
+    if (this.meta.nativeId) args.push('--resume', this.meta.nativeId);
+    this.gotResult = false;
+    this.proc = this.spawnProcess(args, {
+      stdin: 'ignore',
+      onLine: (msg, line) => this.onMessage(msg, line),
+      onExit: (code) => {
+        if (!this.gotResult) {
+          this.closeBlocks();
+          this.event('turn.end', { turnId: this.turnId, isError: code !== 0, error: code !== 0 ? `gemini saiu com código ${code}` : null, durationMs: Date.now() - this.turnStartedAt });
+          if (code !== 0) this.event('notice', { level: 'error', text: `O gemini CLI terminou com código ${code}. Veja os logs (stderr).` });
+        }
+        this.busy = false;
+        this.status('ready', 'Pronto');
+      },
+    });
+  }
+
+  async interrupt() {
+    if (this.proc && this.proc.exitCode === null) {
+      this.proc.kill();
+      this.event('notice', { level: 'warn', text: 'Turno interrompido (processo encerrado).' });
+    }
+  }
+
+  async update(patch) { Object.assign(this.meta, patch); }
+
+  closeBlocks() {
+    if (this.thoughtBlock) { this.event('block.end', { blockId: this.thoughtBlock }); this.thoughtBlock = null; }
+    if (this.textBlock) { this.event('block.end', { blockId: this.textBlock }); this.textBlock = null; }
+  }
+
+  onMessage(m, line) {
+    if (!m) { this.log('debug', line, 'stdout'); return; }
+    switch (m.type) {
+      case 'init':
+        if (m.session_id) this.meta.nativeId = m.session_id;
+        this.event('info', { nativeId: m.session_id, model: m.model, cwd: this.meta.cwd });
+        this.status('running', `Modelo ${m.model || ''} — aguardando resposta…`);
+        return;
+      case 'message': {
+        if (m.role !== 'assistant') return;
+        if (m.thought || m.subtype === 'thought') return this.thought(m.content || '');
+        if (this.thoughtBlock) { this.event('block.end', { blockId: this.thoughtBlock }); this.thoughtBlock = null; }
+        if (!this.textBlock) {
+          this.textBlock = `${this.turnId}:t${++this.blockSeq}`;
+          this.event('block.start', { blockId: this.textBlock, blockType: 'text' });
+          this.status('writing', 'Escrevendo resposta…');
+        }
+        this.event('block.delta', { blockId: this.textBlock, text: m.content || '' });
+        return;
+      }
+      case 'thought':
+      case 'thinking':
+        return this.thought(m.content || m.text || m.subject || '');
+      case 'tool_use':
+        this.closeBlocks();
+        this.event('tool.start', { toolId: m.tool_id, name: m.tool_name, input: m.parameters, title: toolTitle(m.tool_name, m.parameters), category: toolKind(m.tool_name) });
+        this.status('tool', `Executando ${toolTitle(m.tool_name, m.parameters)}`);
+        return;
+      case 'tool_result':
+        this.event('tool.end', { toolId: m.tool_id, output: m.output ?? (m.error ? m.error.message : ''), isError: m.status !== 'success' });
+        this.status('running', 'Processando resultado…');
+        return;
+      case 'error':
+        this.event('notice', { level: m.severity === 'warning' ? 'warn' : 'error', text: m.message || JSON.stringify(m) });
+        return;
+      case 'result': {
+        this.gotResult = true;
+        this.closeBlocks();
+        const s = m.stats || {};
+        this.event('usage', {
+          scope: 'turn', input: s.input_tokens || 0, output: s.output_tokens || 0,
+          cacheRead: s.cached || s.cached_tokens || 0, reasoning: s.thoughts_tokens || s.thought_tokens || 0,
+          contextUsed: s.input_tokens || 0, contextWindow: DEFAULT_WINDOW, approximate: true,
+        });
+        this.event('turn.end', {
+          turnId: this.turnId, durationMs: s.duration_ms || Date.now() - this.turnStartedAt,
+          isError: m.status !== 'success', error: m.status !== 'success' ? (m.error?.message || m.status) : null,
+          toolCalls: s.tool_calls,
+        });
+        return;
+      }
+      default:
+        this.log('debug', `evento não mapeado: ${m.type}`);
+    }
+  }
+
+  thought(text) {
+    if (!this.thoughtBlock) {
+      this.thoughtBlock = `${this.turnId}:th${++this.blockSeq}`;
+      this.event('block.start', { blockId: this.thoughtBlock, blockType: 'thinking' });
+      this.status('thinking', 'Pensando…');
+    }
+    this.event('block.delta', { blockId: this.thoughtBlock, text });
+  }
+}
+
+module.exports = { GeminiProvider };

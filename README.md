@@ -1,0 +1,250 @@
+# Minha Workspace
+
+IDE desktop (Electron) para trabalhar com as suas **assinaturas** do Claude, do ChatGPT e do Google — no estilo do Claude Code desktop — com foco em **mostrar tudo o que está acontecendo**: raciocínio ao vivo, cada ferramenta com entrada e saída, janela de contexto por categoria, tokens, limites do plano e o tráfego bruto do protocolo.
+
+Não usa API keys nem raspa sites. O app conversa com os **CLIs oficiais**, que já estão logados com a sua conta:
+
+| Assinatura | CLI | Protocolo usado | Status |
+|---|---|---|---|
+| Claude (Pro/Max) | `claude` (Claude Code) | `claude -p --input-format stream-json --output-format stream-json` + control requests do SDK | testado (v2.1.330) |
+| ChatGPT (Plus/Pro) | `codex` (Codex CLI) | `codex app-server` (JSON-RPC, o mesmo das extensões de IDE) | testado (v0.167.0) |
+| Google | `gemini` (Gemini CLI) | `gemini -p … --output-format stream-json` | experimental — não testado aqui (CLI não instalado) |
+
+## Instalar e rodar
+
+```powershell
+npm install
+```
+
+```powershell
+npm start
+```
+
+`npm start` compila a interface (Vite) e abre o app. Para desenvolver com recarga automática da interface, use `npm run dev`.
+
+Pré-requisitos: Node.js 22.18+ (os testes rodam o TypeScript da interface direto) e pelo menos um CLI instalado e logado:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex      # Claude Code; depois rode `claude` e faça /login
+npm install -g @openai/codex                  # Codex; depois `codex login` (entre com o ChatGPT)
+npm install -g @google/gemini-cli             # Gemini; depois rode `gemini` e escolha "Login with Google"
+```
+
+### Tecnologias da interface
+
+| Para quê | Biblioteca |
+|---|---|
+| base | React 19.3.1 + TypeScript, empacotado com Vite |
+| estilo e componentes | Tailwind CSS v4 + shadcn/ui (Radix), ícones lucide-react, toasts sonner |
+| layout | react-resizable-panels (tamanhos salvos), react-virtuoso (listas longas) |
+| chat | assistant-ui, react-markdown + remark-gfm, realce com Shiki |
+| editor e terminal | Monaco (@monaco-editor/react), xterm.js + node-pty |
+| paleta de comandos | cmdk |
+| estado | Zustand |
+| gráficos | Recharts |
+| formulários do agente | A2UI v1.0, renderizador próprio |
+
+O processo principal do Electron (`src/main`) continua em JavaScript (CommonJS), sem etapa de build.
+
+As pílulas no topo da barra lateral mostram o que foi detectado (verde = instalado e logado). Clique numa delas para ver versão, caminho, conta e para definir um caminho manual do executável.
+
+## O que aparece na tela
+
+**Chat (centro)**
+- Raciocínio do modelo ao vivo, com duração e tokens estimados. No Claude o app pede `--thinking-display summarized`, senão o CLI manda só a contagem de tokens; no Codex usa os resumos de raciocínio (`summary: detailed`).
+- Cada ferramenta como um card: comando, arquivo, diff da edição, saída (ao vivo no Codex), código de saída, duração e atividade de subagentes.
+- Avisos inline: compactação de contexto, novas tentativas da API, troca de modelo, erros.
+- Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
+- Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
+- Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
+
+**Inspetor (direita)**
+- **Agora**: estado atual (pensando, escrevendo, usando ferramenta, aguardando você…) com cronômetro.
+- **Gráficos**: ocupação da janela de contexto ao longo da sessão e tokens por turno (entrada, cache lido/gravado, saída, raciocínio) na mesma escala para os três CLIs. No Codex, o uso de cada turno é o quanto os totais da thread cresceram durante ele.
+- **Janela de contexto**: usado / máximo e percentual, ao vivo a cada requisição. No Claude, detalha por categoria (system prompt, ferramentas, MCP, skills, memória, mensagens, reserva de autocompactação, espaço livre), via a mesma fonte do `/context`.
+- **Tokens**: última requisição, último turno e sessão (entrada, cache lido, cache gravado, saída, raciocínio) e custo equivalente de API. Na assinatura você não paga por token; o valor serve como medida de consumo.
+- **Limites da assinatura**: janela de 5 h e semanal (e por modelo, quando o plano tem), com % usado e quando reinicia. Claude via `get_usage` e `rate_limit_event`; Codex via `account/rateLimits`.
+- **Plano / tarefas** (TodoWrite do Claude, plano do Codex), **diff do turno** (Codex), **dados da sessão** (modelo, IDs, versão do CLI, conta, servidores MCP e estado, ferramentas disponíveis) e **linha do tempo** de tudo que aconteceu.
+
+**Gaveta inferior (`Ctrl+J`)**
+- **Eventos brutos**: cada linha JSON trocada com o CLI (← entrada, → saída, ! stderr), com filtro, pausa e expansão formatada. A lista acompanha o final, a menos que você role para cima.
+- **Logs**: stderr, hooks, servidores MCP e o comando exato usado para iniciar o CLI.
+- **Terminal** (``Ctrl+` ``): shells reais (PowerShell 7 quando instalado) via node-pty, em abas, abertos na pasta da sessão ou do projeto. Continuam rodando com a gaveta fechada.
+  - Copiar: `Ctrl+Shift+C` (ou `Ctrl+C` com texto selecionado). Colar: `Ctrl+V`. O botão direito copia a seleção ou, sem seleção, cola.
+  - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` `` e `Ctrl+K` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
+- Tudo também vai para um arquivo `.jsonl` por sessão (botão "arquivo de log").
+
+**IDE**
+- Explorador de arquivos da pasta da sessão, editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
+- Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
+- **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
+
+## Atalhos
+
+| Atalho | Ação |
+|---|---|
+| `Ctrl+K` | paleta de comandos |
+| `Ctrl+N` | nova sessão |
+| `Enter` / `Shift+Enter` | enviar / nova linha |
+| `/` | comandos do Claude (skills, `/compact`, …) |
+| `Esc` | interromper o turno |
+| `Ctrl+J` | eventos brutos e logs |
+| ``Ctrl+` `` | terminal |
+| `Ctrl+B` / `Ctrl+I` | esconder barra lateral / inspetor |
+| `Ctrl+S` / `Ctrl+W` | salvar / fechar arquivo |
+
+## Modos de permissão
+
+| Modo no app | Claude | Codex | Gemini |
+|---|---|---|---|
+| Perguntar sempre | padrão do CLI | `untrusted` + `workspace-write` | `default` |
+| Aceitar edições | `acceptEdits` | `on-request` + `workspace-write` | `auto_edit` |
+| Modo plano | `plan` | `on-request` + `read-only` | `plan` |
+| Automático | `auto` | `on-request` + `workspace-write` | `auto_edit` |
+| Sem restrições ⚠ | `--dangerously-skip-permissions` | `never` + `danger-full-access` | `yolo` |
+
+## Projetos
+
+Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta, ou uma subpasta dela, aparece agrupada no projeto. Se houver projetos aninhados, vale a pasta mais interna. No Windows, a comparação ignora maiúsculas e minúsculas.
+
+- **Abrir um projeto:** clique no ＋ ao lado de "Projetos" na barra lateral, ou em "Abrir pasta como projeto" na tela inicial, e escolha a pasta.
+- **Ordenação:** o botão 🕒 / A↓ ao lado de "Projetos" alterna entre:
+  - **atividade recente** (padrão): o projeto com o evento mais recente de qualquer sessão vem primeiro. Contam mensagem enviada, início ou fim de turno, resposta, ferramenta, pedido de aprovação, aviso e formulário do agente; cada projeto mostra há quanto tempo foi;
+  - **nome**.
+
+  Projetos fixados ficam sempre no topo, e a escolha fica salva. Dentro de cada projeto, as sessões também aparecem da mais recente para a mais antiga.
+- **Barra lateral:** os projetos aparecem com as sessões aninhadas. Sessões em subpastas mostram o caminho relativo (por exemplo, `↳ src/api`). O ponto indica sessão trabalhando (azul) ou esperando você (amarelo). O ＋ de cada projeto cria uma sessão nele. Pelo botão direito dá para abrir a página, criar sessão, abrir no Explorer, fixar no topo ou remover.
+- **Página do projeto:** abre ao clicar no nome do projeto. Mostra nome (duplo clique renomeia) e caminho, botões de nova sessão por CLI (desativados se o CLI não estiver instalado ou logado), números (sessões, por CLI, turnos, custo equivalente de API, última atividade) e a lista de sessões com busca.
+- **Nova sessão:** já vem com a pasta do projeto atual. O diálogo tem um seletor de projeto. Se a pasta escolhida não pertencer a nenhum projeto, uma opção (marcada por padrão) cria o projeto para ela.
+- **Sessões que você já tem nos CLIs:** a página do projeto lista, na seção "Sessões nos CLIs", as sessões criadas direto no Claude Code e no Codex, fora do app, para a pasta e as subpastas. Cada uma mostra título, modelo, branch, origem, número de mensagens e última atividade, com busca. Clicar em **continuar →** importa o histórico (texto, raciocínio, ferramentas com entrada e saída, compactações) para o chat. Depois o app retoma a conversa no próprio CLI (`claude --resume <id>` / `thread/resume`): novas mensagens continuam a mesma sessão.
+  - **De onde vêm:** do Claude Code, os arquivos `~/.claude/projects/<pasta>/<id>.jsonl`, lidos só pelo começo e pelo fim de cada arquivo (~20–70 ms por projeto). Inclui pastas que foram renomeadas, sessões em subpastas e títulos dados pelo próprio CLI. Do Codex, `thread/list` e `thread/turns/list` de um `codex app-server` só de leitura, que nunca retoma nem altera conversas (~0,4 s na primeira vez, ~50 ms depois).
+  - **Sessão em uso:** se o arquivo foi gravado nos últimos 2 min, ou se uma janela do Claude Desktop está com ela aberta, ela aparece como "em uso". Abrir cria uma **cópia (fork)**, com `--fork-session` no Claude e `thread/fork` no Codex, e a original fica intacta.
+  - **Já importada:** uma sessão já trazida para o app aparece como "abrir" e não é duplicada.
+  - **Nada é alterado** em `~/.claude` nem em `~/.codex`; há testes que verificam isso.
+- **Remover um projeto** só desfaz o agrupamento: as sessões e os arquivos continuam, e as sessões passam para "Sem projeto". Pelo botão direito numa sessão sem projeto, "Criar projeto com esta pasta" agrupa de novo.
+- **Migração:** na primeira execução com essa função, as pastas das sessões existentes viram projetos automaticamente.
+- **Onde ficam os dados:** os projetos ficam em `projects.json`, na pasta de dados do app. O app reabre o último projeto ou sessão aberto.
+
+## Servidores MCP da sessão
+
+O cabeçalho de cada sessão tem uma pílula **MCP** com a contagem por estado (ok, conectando, login, falha). Ela é verde quando tudo conectou, amarela quando falta login, azul pulsando enquanto algum servidor conecta e vermelha quando algum falha. Clicar abre o painel com cada servidor:
+- estado: conectado, conectando, precisa login, falhou, desativado ou não iniciado;
+- origem (usuário, projeto, conector do claude.ai, plugin, dinâmico), transporte e número de ferramentas;
+- erro, com o texto completo no tooltip;
+- como resolver: `codex mcp login <nome>`, autorizar o conector no claude.ai, ou `/mcp` no Claude Code.
+
+As fontes dos dados:
+- **Claude:** `mcp_status` (responde em ~1 ms). Consultado ao iniciar a sessão, durante o preparo de cada turno, depois de cada turno e a cada 2,5 s enquanto algum servidor ainda conecta.
+- **Codex:** `mcpServerStatus/list` (estado de execução, autenticação, ferramentas e erro) ao iniciar a thread e depois de cada turno, somado aos avisos `mcpServer/startupStatus/updated` em tempo real.
+- **Gemini:** o CLI não informa os servidores MCP no modo headless.
+## Interfaces do agente (A2UI)
+
+Toda pergunta e aprovação é renderizada com [A2UI v1.0](https://a2ui.org) (Agent-to-User Interface, catálogo básico), por um renderizador próprio sem dependências em `src/renderer/src/a2ui/` (dentro de um componente React). Ele também aceita mensagens no formato antigo v0.8/v0.9.
+
+- **Aprovações e perguntas dos CLIs**: viram superfícies A2UI acima da caixa de texto.
+  - Permissões de ferramenta do Claude (`can_use_tool`), `AskUserQuestion` e aprovação de plano (`ExitPlanMode`).
+  - Do Codex: aprovações de comando, de patch e de permissões, `requestUserInput`, formulários de elicitação MCP (um JSON Schema vira formulário com campos tipados) e aprovação de ferramentas MCP.
+  - A conversão fica em `src/renderer/src/a2ui/convert.js`.
+- **Interface criada pelo próprio agente**: o app injeta nos CLIs um servidor MCP `workspace_ui` (`src/main/mcp/workspace-ui-mcp.js`) com duas ferramentas:
+  - `ask_user`: perguntas estruturadas (opções, múltipla escolha, texto livre).
+  - `render_ui`: qualquer superfície A2UI v1.0 (formulários, cartões, abas, listas…). O agente recebe de volta a ação do botão com o `context` e o data model.
+- **Como a resposta chega ao agente**: o formulário aparece no chat e a ferramenta espera até 6 h pela sua resposta (o limite padrão dos CLIs é ajustado para isso). O resultado volta como JSON: `submitted`, `dismissed`, `timeout` ou `error` com os erros de validação, para o agente corrigir e tentar de novo.
+- **Aprovação dessas ferramentas**: as duas são liberadas de antemão, porque perguntar algo ao usuário não deve exigir aprovação. No Claude isso é feito com `--allowedTools`; no Codex, aprovando automaticamente só o `workspace_ui`.
+- **Segurança da ponte**: o servidor MCP fala com o app por HTTP em `127.0.0.1`, com um token aleatório por execução. O token é mascarado nos logs.
+
+## Remote Control (Claude)
+
+Sessões do Claude abertas por este app **não** aparecem no Remote Control (claude.ai/code e app do Claude no celular) por padrão: no modo SDK quem liga é o app. O CLI informa `remote_control_available` e `remote_control_auto_enable` no `initialize`.
+
+- Ligue por sessão no botão **📡 Remote** do cabeçalho, na seção "Sessão" do inspetor ou marcando a opção ao criar a sessão. O app manda o control request `remote_control` e mostra o link `claude.ai/code/session_…`.
+- Se você tiver `remoteControlAtStartup: true` nas configurações de usuário do Claude Code, o app liga automaticamente em toda sessão do Claude.
+- A escolha fica salva na sessão e é reaplicada quando o CLI reinicia (`--resume`).
+- Mensagens digitadas no celular/claude.ai aparecem no chat como "via Remote Control 📡", e o turno que elas disparam é acompanhado normalmente. Aprovações respondidas remotamente somem da tela do app.
+
+## Inicialização e preparo do turno (Claude)
+
+Ao receber `--mcp-config` (que o app usa para injetar o `workspace_ui`), o Claude CLI entra na política `explicit_mcp_config`. Nessa política, o 1º turno espera **todos** os servidores MCP pendentes conectarem, por até o timeout de conexão. Nos testes, um servidor de usuário lento (`colab`, via `uvx`) segurou o 1º turno por 17 s com o cache frio e ~5 s com ele quente.
+
+O que o app faz:
+- **Limita a espera:** define `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` (padrão 1500 ms; ajuste com `claudeMcpStartupWaitMs` no `settings.json`). Os servidores lentos continuam conectando em segundo plano, e as ferramentas deles aparecem via ToolSearch quando ficam prontas. O `workspace_ui` conecta em ~0,2 s, dentro do limite. Resultado: preparo do 1º turno de ~1,4 s, em vez de 5–17 s.
+- **Mostra a espera:** enquanto o turno é preparado, consulta `mcp_status` (responde em ~1 ms) e exibe "Preparando o turno — servidores MCP ainda conectando: …". Depois do turno, continua consultando até os pendentes se resolverem.
+- **Expõe as fases:** define `CLAUDE_CODE_EMIT_STARTUP_TIMING=1`. O inspetor ganha a seção "Inicialização do CLI", com o tempo até ficar pronto, a espera por MCP e as fases mais lentas. A linha do tempo registra quanto cada servidor levou para conectar. O rodapé do turno mostra o "preparo do turno" e o "total c/ preparo" quando diferem do tempo informado pelo CLI.
+- **Consulta os limites sem bloquear:** usa `get_usage` com `skip_behaviors` + `detached`. Sem isso, a consulta varria as transcrições de 7 dias e travava a fila por até 70 s.
+
+No Codex, o app acompanha os avisos `mcpServer/startupStatus/updated` e mostra quais servidores ainda estão iniciando enquanto o turno não produz saída.
+
+## Observações
+
+- **Codex no Windows**: no modo `workspace-write` o Codex usa um sandbox próprio do Windows que, na primeira vez, pode pedir elevação (UAC). Se os comandos falharem com `orchestrator_helper_launch_canceled`, use o botão 🛡 na seção "Sessão" do inspetor para configurar o sandbox, ou rode o Codex no modo "Sem restrições" numa pasta descartável.
+- **Esforço (Claude)** é um parâmetro de inicialização do CLI: ao trocar, o processo é reiniciado com `--resume` na próxima mensagem, sem perder a conversa. Modelo e modo de permissão trocam na hora.
+- **Gemini**: o modo headless roda um processo por mensagem e continua a conversa com `--resume <id>`. O CLI não informa limites da cota nem detalhamento de contexto nesse modo; o inspetor diz isso em vez de inventar números.
+- O app remove do ambiente dos CLIs as variáveis que uma sessão-pai do Claude Code injeta (`CLAUDECODE`, `CLAUDE_CODE_SESSION_*`…), para que funcione mesmo se você o abrir de dentro de um terminal do Claude Code.
+
+## Onde ficam os dados
+
+Na pasta de dados do app (`%APPDATA%\Minha Workspace`):
+- `sessions\<id>.json`: metadados e transcrição de cada sessão.
+- `logs\<id>.jsonl`: todo o tráfego bruto do protocolo.
+- `settings.json`: pastas recentes e caminhos personalizados dos CLIs.
+
+A conversa em si também fica no histórico do próprio CLI (`~/.claude`, `~/.codex`, `~/.gemini`).
+
+## Estrutura
+
+```
+src/main/
+  main.js              janela, IPC
+  session-manager.js   sessões, persistência, logs, envio em lote dos eventos
+  cli-detect.js        detecta CLIs, versão e login
+  fs-service.js        explorador/editor
+  ui-bridge.js         ponte HTTP local entre o servidor MCP workspace_ui e a janela
+  projects.js          projetos (pasta → sessões)
+  history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
+  mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user e render_ui
+  providers/
+    base.js            processo, parser de linhas, ambiente limpo, formato de eventos normalizado
+    claude.js          adaptador do Claude Code (stream-json + control requests)
+    codex.js           adaptador do Codex (app-server JSON-RPC)
+    gemini.js          adaptador do Gemini CLI (stream-json)
+  terminal.js          terminais integrados (node-pty)
+src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
+  index.html
+  src/
+    App.tsx            painéis redimensionáveis, atalhos, diálogos, paleta de comandos, toasts
+    store/             types.ts, session.ts (eventos → estado), app-store.ts (Zustand), actions.ts, api.ts
+    features/          chat, sidebar, project, session, inspector, editor, drawer, terminal, dialogs, command, layout
+    components/ui/     componentes shadcn/ui
+    a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
+    lib/               formatação, projetos e ordenação
+test/
+  selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
+  bridge.test.js       ponte + servidor MCP workspace_ui
+  a2ui-*.test.mjs      modelo do renderizador A2UI e conversores
+  projects.test.mjs    projetos e ordenação
+  *-history.test.js    leitura das sessões já existentes do Claude Code e do Codex
+  session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
+  terminal.test.js     terminais node-pty
+  fixtures/*.jsonl     tráfego real (anonimizado) do Claude e do Codex
+```
+
+Cada adaptador traduz o protocolo do seu CLI para o mesmo conjunto de eventos (`status`, `turn.start/end`, `block.start/delta/end`, `tool.start/input/output/end`, `usage`, `context`, `limits`, `permission`, `plan`, `diff`, `notice`, `log`, `raw`), documentado no topo de `src/main/providers/base.js`. Para adicionar outro agente, basta escrever um adaptador novo.
+
+## Testes e depuração
+
+```powershell
+npm run check
+```
+
+```powershell
+npm run typecheck
+```
+
+```powershell
+npm run dev
+```
+
+- `npm run check`: ~220 verificações (adaptadores com tráfego real gravado, ponte MCP, A2UI, projetos, histórico dos CLIs, terminal).
+- `npm run typecheck`: TypeScript da interface.
+- `npm run dev`: Vite com recarga automática + Electron.
+
+Para testes automatizados da interface: `electron . --profile=<pasta> --script=<arquivo.js> --quit-after-script` roda o script dentro da janela (com `window.__ws` e `window.__capture(png)` disponíveis) e imprime o resultado.

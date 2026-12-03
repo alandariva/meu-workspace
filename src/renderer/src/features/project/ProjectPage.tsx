@@ -1,0 +1,483 @@
+// Project overview: shown in the main area when a project (a folder) is selected and no session
+// is open. Header with inline rename, new-session buttons per CLI, numbers, the app's sessions
+// and the sessions found in the CLIs' own history ("Sessões nos CLIs").
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Virtuoso } from 'react-virtuoso';
+import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { BUSY_STATES, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
+import { projectFor } from '@/lib/projects.js';
+import { api } from '@/store/api';
+import { getApp, sessions, useActiveProject, useApp } from '@/store/app-store';
+import * as A from '@/store/actions';
+import type { ExternalSession, ExternalState, Project, Providers, SessionMeta } from '@/store/types';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  PROVIDERS, PROV_BG, ProviderBadge, ProviderDot, StateDot, ago, fmtNum, fold, fullDate, providerStatus, subfolder, useNow,
+} from './shared';
+
+const FILTER_MIN = 8;   // the filter input appears above this many sessions
+const EXT_PAGE = 12;    // external sessions shown before "Mostrar todas"
+const VIRTUAL_MIN = 40; // virtualize the external list above this many rows
+// Kept across re-renders and remounts (switching to a session and back), like the old UI.
+const filterText = new Map<string, string>();
+const extFilter = new Map<string, string>();
+const extExpanded = new Set<string>();
+
+type Summary = SessionMeta & { state: string };
+const EMPTY_EXT: ExternalState = { loading: true, sessions: [] };
+
+const sectionTitle = 'text-[11px] tracking-[.8px] text-muted-foreground uppercase';
+const filterCls = 'h-7 w-full rounded-md border border-input bg-surface-2 pr-2 pl-7 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring';
+
+function matcher(q: string, rootPath: string) {
+  const words = fold(q).split(/\s+/).filter(Boolean);
+  return (s: { title?: string; model?: string | null; resolvedModel?: string; provider: string; cwd: string }) => {
+    const pm = PROVIDER_META[s.provider];
+    const hay = fold([s.title, s.model, s.resolvedModel, s.provider, pm?.name, pm?.short, subfolder(rootPath, s.cwd)].join(' '));
+    return words.every((w) => hay.includes(w));
+  };
+}
+
+function modelLabel(s: SessionMeta) {
+  if (s.resolvedModel) return s.resolvedModel;
+  if (s.model && s.model !== 'default') return s.model;
+  return s.model === 'default' ? 'modelo padrão' : '';
+}
+
+function FilterInput({ value, onChange, placeholder, label }: { value: string; onChange: (v: string) => void; placeholder: string; label: string }) {
+  return (
+    <div className="relative ml-auto w-60 max-w-[50%] @max-[600px]:w-auto @max-[600px]:max-w-none @max-[600px]:flex-1">
+      <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
+      <input
+        type="search"
+        spellCheck={false}
+        aria-label={label}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Escape' && value) { e.stopPropagation(); onChange(''); } }}
+        className={filterCls}
+      />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ header
+
+function ProjectName({ project }: { project: Project }) {
+  const label = project.name || basename(project.path) || 'Projeto';
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(label);
+  const [optimistic, setOptimistic] = useState<string | null>(null);
+  const done = useRef(false);
+  useEffect(() => { setOptimistic(null); }, [project.name]);
+
+  const start = () => { done.current = false; setDraft(optimistic || label); setEditing(true); };
+  const finish = (commit: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    setEditing(false);
+    const next = draft.replace(/\s+/g, ' ').trim();
+    if (commit && next && next !== label) { setOptimistic(next); A.renameProject(project.id, next); }
+  };
+
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      {editing ? (
+        <input
+          autoFocus
+          spellCheck={false}
+          aria-label="Nome do projeto"
+          value={draft}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+          }}
+          onBlur={() => finish(true)}
+          className="-ml-[7px] h-[34px] min-w-0 flex-1 rounded-md border border-ring bg-surface-2 px-1.5 text-[22px] leading-[1.35] font-semibold text-foreground outline-none"
+        />
+      ) : (
+        <h1
+          title="Duplo clique para renomear"
+          onDoubleClick={start}
+          className="-ml-[7px] min-w-0 cursor-default truncate rounded-md border border-transparent px-1.5 py-px text-[22px] leading-[1.35] font-semibold text-foreground hover:bg-surface-1"
+        >
+          {optimistic || label}
+        </h1>
+      )}
+      {!editing && (
+        <button
+          type="button"
+          title="Renomear projeto"
+          aria-label="Renomear projeto"
+          onClick={start}
+          className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-hover/head:opacity-100 hover:bg-surface-3 hover:text-foreground focus-visible:opacity-100"
+        >
+          <Pencil className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Header({ project }: { project: Project }) {
+  return (
+    <header className="group/head flex items-start gap-4 border-b border-border pb-[18px] @max-[600px]:flex-wrap">
+      <div className="min-w-0 flex-1">
+        <div className={sectionTitle}>Projeto</div>
+        <ProjectName project={project} />
+        <div
+          className="mt-[3px] font-mono text-xs break-all text-muted-foreground select-text"
+          title={project.createdAt ? `${project.path}\nProjeto criado em ${fullDate(project.createdAt)}` : project.path}
+        >
+          {project.path}
+        </div>
+      </div>
+      <div className="flex shrink-0 gap-1.5 pt-5 @max-[600px]:pt-0">
+        <Button size="sm" variant="outline" className="h-7 text-xs" title="Abrir a pasta do projeto no Explorer" onClick={() => api.openPath(project.path)}>
+          <FolderOpen /> Abrir pasta
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 text-xs text-muted-foreground hover:bg-err/15 hover:text-err"
+          title="Remove só o agrupamento do projeto. As sessões e os arquivos da pasta continuam intactos."
+          onClick={() => A.removeProject(project.id)}
+        >
+          <Trash2 /> Remover projeto
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+// ------------------------------------------------------------------ new session
+
+const PROV_HOVER: Record<string, string> = {
+  claude: 'hover:border-claude focus-visible:border-claude',
+  codex: 'hover:border-codex focus-visible:border-codex',
+  gemini: 'hover:border-gemini focus-visible:border-gemini',
+};
+const PROV_PLUS: Record<string, string> = { claude: 'group-hover:text-claude', codex: 'group-hover:text-codex', gemini: 'group-hover:text-gemini' };
+
+function NewSessionButtons({ project, providers }: { project: Project; providers: Providers | null }) {
+  return (
+    <section className="flex min-w-0 flex-col">
+      <div className={cn(sectionTitle, 'mb-2')}>Nova sessão neste projeto</div>
+      <div className="grid grid-cols-3 gap-2.5 @max-[600px]:grid-cols-1">
+        {PROVIDERS.map((id) => {
+          const st = providerStatus(providers?.[id], id);
+          return (
+            <Tooltip key={id}>
+              {/* The tooltip lives on a wrapper: a disabled button gets no hover events. */}
+              <TooltipTrigger asChild>
+                <span className={cn('block min-w-0', !st.ok && 'cursor-not-allowed')} tabIndex={st.ok ? undefined : 0}>
+                  <button
+                    type="button"
+                    disabled={!st.ok}
+                    onClick={() => A.openNewSession({ provider: id, cwd: project.path })}
+                    className={cn(
+                      'group flex w-full flex-col gap-[3px] rounded-[10px] border border-border bg-surface-1 px-3 py-2.5 text-left transition-colors outline-none hover:bg-surface-2 disabled:pointer-events-none disabled:opacity-50',
+                      PROV_HOVER[id],
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
+                      <ProviderDot provider={id} />
+                      <span className="min-w-0 flex-1 truncate">{PROVIDER_META[id].name}</span>
+                      <Plus className={cn('size-3.5 text-faint transition-colors', PROV_PLUS[id])} />
+                    </span>
+                    <span className={cn('truncate pl-4 text-[11.5px]', st.level === 'warn' ? 'text-warn' : st.level === 'off' ? 'text-err' : 'text-muted-foreground')}>
+                      {st.hint}
+                    </span>
+                  </button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-[320px] whitespace-pre-line">{st.tip}</TooltipContent>
+            </Tooltip>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ stats
+
+function Stat({ label, value, sub, subCls, title, wide, children }: {
+  label: string; value?: string | null; sub?: string | null; subCls?: string; title?: string; wide?: boolean; children?: React.ReactNode;
+}) {
+  return (
+    <div title={title} className={cn('min-w-0 rounded-[10px] border border-border bg-surface-1 px-3 py-2.5', wide ? 'flex-[2_1_210px]' : 'flex-[1_1_130px]')}>
+      <div className="text-[11px] leading-[1.35] tracking-[.6px] text-muted-foreground uppercase">{label}</div>
+      {value != null && <div className="mt-0.5 truncate font-mono text-lg font-semibold text-foreground">{value}</div>}
+      {sub && <div className={cn('mt-px text-[11.5px] text-muted-foreground', subCls)}>{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
+function Stats({ list }: { list: Summary[] }) {
+  const counts: Record<string, number> = { claude: 0, codex: 0, gemini: 0 };
+  let turns = 0; let anyTurns = false; let cost = 0; let last = 0; let busy = 0; let waiting = 0;
+  for (const s of list) {
+    if (s.provider in counts) counts[s.provider]++;
+    if (typeof s.turns === 'number') { turns += s.turns; anyTurns = true; }
+    if (typeof s.costUsd === 'number' && s.costUsd > 0) cost += s.costUsd;
+    last = Math.max(last, s.updatedAt || s.createdAt || 0);
+    if (BUSY_STATES.has(s.state)) busy++;
+    else if (s.state === 'waiting') waiting++;
+  }
+  const live = [busy ? `${busy} em andamento` : null, waiting ? `${waiting} aguardando você` : null].filter(Boolean).join(' · ');
+  const total = list.length;
+  return (
+    <div className="flex flex-wrap gap-2.5">
+      <Stat label="Sessões" value={fmtNum(total)} sub={live || null} subCls={busy ? 'text-info' : waiting ? 'text-warn' : ''} />
+      <Stat label="Por agente" wide>
+        <div className="mt-[9px] mb-[7px] flex h-1.5 gap-0.5 overflow-hidden rounded-[3px] bg-surface-3">
+          {PROVIDERS.filter((id) => counts[id]).map((id) => (
+            <i key={id} className={cn('block h-full', PROV_BG[id])} style={{ width: `${(counts[id] / total) * 100}%` }} />
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-2">
+          {PROVIDERS.map((id) => (
+            <span key={id} className={cn('inline-flex items-center gap-[5px] whitespace-nowrap', !counts[id] && 'opacity-45')}>
+              <ProviderDot provider={id} />{PROVIDER_META[id].short}<b className="font-mono font-semibold text-foreground">{counts[id]}</b>
+            </span>
+          ))}
+        </div>
+      </Stat>
+      <Stat label="Turnos" value={anyTurns ? fmtNum(turns) : '—'} />
+      {cost > 0 && (
+        <Stat label="Custo equivalente API" value={fmtUsd(cost)} title="Soma do custo informado pelos CLIs, calculado a preço de API. Usando a assinatura, você não paga esse valor." />
+      )}
+      <Stat label="Última atividade" value={last ? ago(last) : '—'} title={last ? fullDate(last) : undefined} />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ app sessions
+
+const rowCls = 'grid w-full items-center gap-3 px-3 py-[9px] text-left text-text-2 outline-none hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:shadow-[inset_2px_0_0_var(--info)]';
+const subSep = '[&>span+span]:before:mx-1.5 [&>span+span]:before:text-faint [&>span+span]:before:content-["·"]';
+
+const SessionRow = memo(function SessionRow({ s, rootPath, first }: { s: Summary; rootPath: string; first: boolean; v: number }) {
+  const state = s.state || 'idle';
+  const stateText = STATE_LABEL[state] || state;
+  const showState = BUSY_STATES.has(state) || state === 'waiting' || state === 'error';
+  const sub = subfolder(rootPath, s.cwd);
+  const model = modelLabel(s);
+  const when = s.updatedAt || s.createdAt;
+  const title = s.title || 'Sessão sem título';
+  return (
+    <button
+      type="button"
+      title={[title, s.cwd, model, stateText].filter(Boolean).join('\n')}
+      onClick={() => A.selectSession(s.id)}
+      className={cn(rowCls, 'grid-cols-[60px_minmax(0,1fr)_auto_58px_10px] @max-[600px]:grid-cols-[60px_minmax(0,1fr)_50px_10px]', !first && 'border-t border-border')}
+    >
+      <ProviderBadge provider={s.provider} className="min-w-14 justify-self-start" />
+      <span className="flex min-w-0 flex-col gap-px">
+        <span className="truncate text-foreground">{title}</span>
+        {(sub || model || showState) && (
+          <span className={cn('flex min-w-0 text-[11.5px] whitespace-nowrap text-muted-foreground [&>span]:min-w-0 [&>span]:truncate', subSep)}>
+            {sub && <span className="text-text-2">↳ {sub}</span>}
+            {model && <span className="shrink-[2] font-mono text-[11px]">{model}</span>}
+            {showState && <span className={cn('shrink-0', state === 'waiting' ? 'text-warn' : state === 'error' ? 'text-err' : 'text-info')}>{stateText}</span>}
+          </span>
+        )}
+      </span>
+      <span className="text-right font-mono text-[11px] whitespace-nowrap text-muted-foreground @max-[600px]:hidden">
+        {typeof s.turns === 'number' ? `${fmtNum(s.turns)} ${s.turns === 1 ? 'turno' : 'turnos'}` : ''}
+      </span>
+      <span className="text-right text-[11.5px] whitespace-nowrap text-muted-foreground" title={when ? fullDate(when) : undefined}>{when ? fmtRelative(when) : ''}</span>
+      <StateDot state={state} title={stateText} className="justify-self-center" />
+    </button>
+  );
+});
+
+function SessionsSection({ list, project, liveKey }: { list: Summary[]; project: Project; liveKey: number }) {
+  const sorted = useMemo(() => [...list].sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)), [list]);
+  const withFilter = sorted.length > FILTER_MIN;
+  const [q, setQ] = useState(() => (withFilter ? filterText.get(project.id) || '' : ''));
+  const query = withFilter ? q.trim() : '';
+  const items = useMemo(() => (query ? sorted.filter(matcher(query, project.path)) : sorted), [sorted, query, project.path]);
+  const change = (v: string) => { setQ(v); if (v) filterText.set(project.id, v); else filterText.delete(project.id); };
+  return (
+    <section className="flex min-w-0 flex-col">
+      <div className="mb-2 flex min-h-7 items-center gap-2">
+        <span className={sectionTitle}>Sessões</span>
+        <span className="font-mono text-[11px] text-faint">{query ? `${items.length} de ${sorted.length}` : sorted.length}</span>
+        {withFilter && <FilterInput value={q} onChange={change} label="Filtrar sessões" placeholder="Filtrar por título, modelo ou agente" />}
+      </div>
+      <div className="flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface-1">
+        {!items.length && <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">Nenhuma sessão corresponde a “{query}”.</div>}
+        {items.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} v={liveKey} />)}
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ external CLI sessions
+
+const ExternalRow = memo(function ExternalRow({ s, rootPath, first }: { s: ExternalSession; rootPath: string; first: boolean; v: number }) {
+  const sub = subfolder(rootPath, s.cwd);
+  const when = s.updatedAt || s.createdAt;
+  const title = s.title || 'Sessão sem título';
+  const bits = [s.model, s.gitBranch ? `⎇ ${s.gitBranch}` : null, s.source].filter(Boolean) as string[];
+  return (
+    <button
+      type="button"
+      title={[title, s.cwd, `id: ${s.nativeId}`, s.inUse ? 'Em uso agora em outro lugar — abrir cria uma cópia (fork).' : null].filter(Boolean).join('\n')}
+      onClick={() => A.openExternal(s)}
+      className={cn(rowCls, 'grid-cols-[60px_minmax(0,1fr)_auto_58px_auto] @max-[600px]:grid-cols-[60px_minmax(0,1fr)_50px_auto]', !first && 'border-t border-border')}
+    >
+      <ProviderBadge provider={s.provider} className="min-w-14 justify-self-start" />
+      <span className="flex min-w-0 flex-col gap-px">
+        <span className="truncate text-foreground">{title}</span>
+        {(sub || bits.length > 0) && (
+          <span className={cn('flex min-w-0 text-[11.5px] whitespace-nowrap text-muted-foreground [&>span]:min-w-0 [&>span]:truncate', subSep)}>
+            {sub && <span className="text-text-2">↳ {sub}</span>}
+            {bits.map((b) => <span key={b} className="shrink-[2] font-mono text-[11px]">{b}</span>)}
+          </span>
+        )}
+      </span>
+      <span className="inline-flex items-center justify-end gap-1.5 font-mono text-[11px] whitespace-nowrap text-muted-foreground @max-[600px]:hidden">
+        {s.inUse && <span className="rounded-full bg-warn/20 px-1.5 font-sans text-[10.5px] text-warn">em uso</span>}
+        {s.messageCount ? `${fmtNum(s.messageCount)} msgs` : ''}
+      </span>
+      <span className="text-right text-[11.5px] whitespace-nowrap text-muted-foreground" title={when ? fullDate(when) : undefined}>{when ? fmtRelative(when) : ''}</span>
+      <span className={cn('text-[11.5px] whitespace-nowrap', s.importedId ? 'text-muted-foreground' : 'text-info')}>{s.importedId ? 'abrir' : 'continuar →'}</span>
+    </button>
+  );
+});
+
+function ExternalSection({ ext, project, scrollEl, now }: { ext: ExternalState; project: Project; scrollEl: HTMLElement | null; now: number }) {
+  const pid = project.id;
+  const all = useMemo(() => [...(ext.sessions || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)), [ext.sessions]);
+  const imported = all.filter((s) => s.importedId).length;
+  const [q, setQ] = useState(() => extFilter.get(pid) || '');
+  const [showAll, setShowAll] = useState(() => extExpanded.has(pid));
+  const query = all.length > EXT_PAGE ? q.trim() : '';
+  const items = useMemo(() => (query ? all.filter(matcher(query, project.path)) : all), [all, query, project.path]);
+  const shown = showAll || query ? items : items.slice(0, EXT_PAGE);
+  const change = (v: string) => { setQ(v); if (v) extFilter.set(pid, v); else extFilter.delete(pid); };
+  const errors = Object.entries(ext.errors || {}).filter(([, msg]) => msg);
+
+  let body: React.ReactNode;
+  if (ext.loading && !all.length) body = <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">Lendo o histórico do Claude Code e do Codex desta pasta…</div>;
+  else if (!all.length) body = <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">Nenhuma sessão do Claude Code ou do Codex nesta pasta.</div>;
+  else {
+    body = (
+      <>
+        <div className="flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface-1">
+          {!items.length && <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">Nenhuma sessão corresponde a “{query}”.</div>}
+          {shown.length > VIRTUAL_MIN && scrollEl ? (
+            <Virtuoso
+              customScrollParent={scrollEl}
+              data={shown}
+              computeItemKey={(_, s) => `${s.provider}:${s.nativeId}`}
+              itemContent={(i, s) => <ExternalRow s={s} rootPath={project.path} first={i === 0} v={now} />}
+            />
+          ) : shown.map((s, i) => <ExternalRow key={`${s.provider}:${s.nativeId}`} s={s} rootPath={project.path} first={i === 0} v={now} />)}
+        </div>
+        {!query && items.length > shown.length && (
+          <div>
+            <Button size="sm" variant="outline" className="mt-2 h-7 text-xs" onClick={() => { extExpanded.add(pid); setShowAll(true); }}>
+              Mostrar todas ({items.length})
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <section className="flex min-w-0 flex-col">
+      <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2">
+        <span className={sectionTitle}>Sessões nos CLIs</span>
+        <span className="font-mono text-[11px] text-faint">
+          {ext.loading ? 'procurando…' : `${all.length}${imported ? ` · ${imported} já no app` : ''}`}
+        </span>
+        <span className="text-[11.5px] text-faint">criadas no Claude Code / Codex, fora deste app</span>
+        {all.length > EXT_PAGE && <FilterInput value={q} onChange={change} label="Filtrar sessões dos CLIs" placeholder="Filtrar sessões dos CLIs" />}
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className={cn('size-7', all.length <= EXT_PAGE && 'ml-auto')}
+          title="Procurar de novo"
+          aria-label="Procurar de novo"
+          disabled={!!ext.loading}
+          onClick={() => A.loadExternal(pid, true)}
+        >
+          <RefreshCw className={cn('size-3.5', ext.loading && 'animate-spin')} />
+        </Button>
+      </div>
+      {errors.map(([prov, msg]) => (
+        <div key={prov} className="mt-1 mb-2 text-xs text-warn">{PROVIDER_META[prov]?.short || prov}: {msg}</div>
+      ))}
+      {body}
+    </section>
+  );
+}
+
+// ------------------------------------------------------------------ page
+
+function ProjectHome({ project }: { project: Project }) {
+  const metas = useApp((s) => s.metas);
+  const projects = useApp((s) => s.projects);
+  const listTick = useApp((s) => s.listTick);
+  const providers = useApp((s) => s.providers);
+  const ext = useApp((s) => s.external[project.id]);
+  const now = useNow(30000);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+
+  // Scan the CLIs' history for this folder (cached for 30 s by the action; skip if a scan runs).
+  useEffect(() => {
+    if (!getApp().external[project.id]?.loading) A.loadExternal(project.id);
+  }, [project.id]);
+
+  const list = useMemo<Summary[]>(() => metas
+    .filter((m) => projectFor(m.cwd, projects)?.id === project.id)
+    .map((m) => {
+      const st = sessions.get(m.id);
+      return { ...m, state: st?.permissions?.length ? 'waiting' : st?.status?.state || (m.running ? 'running' : 'idle') };
+    }),
+  // listTick: live session states changed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [metas, projects, project.id, listTick]);
+
+  return (
+    <div ref={setScrollEl} className="h-full min-h-0 flex-1 overflow-y-auto">
+      <div className="@container mx-auto flex max-w-[920px] flex-col gap-6 px-6 pt-[26px] pb-10 text-text-2">
+        <Header project={project} />
+        <NewSessionButtons project={project} providers={providers} />
+        {list.length ? (
+          <>
+            <Stats list={list} />
+            <SessionsSection list={list} project={project} liveKey={listTick * 1e6 + now} />
+          </>
+        ) : (
+          <div className="rounded-[10px] border border-dashed border-border-strong px-5 py-[26px] text-center text-muted-foreground">
+            <div className="mb-1 font-semibold text-text-2">Nenhuma sessão do app neste projeto ainda</div>
+            <p className="mx-auto max-w-[470px] text-[12.5px]">
+              Escolha um agente acima para começar a trabalhar nesta pasta, ou abra abaixo uma sessão que você já tem no Claude Code ou no Codex.
+              Sessões abertas aqui ou em qualquer subpasta entram no projeto automaticamente.
+            </p>
+          </div>
+        )}
+        <ExternalSection key={project.id} ext={ext || EMPTY_EXT} project={project} scrollEl={scrollEl} now={now} />
+      </div>
+    </div>
+  );
+}
+
+export function ProjectPage() {
+  const project = useActiveProject();
+  if (!project) return null;
+  return <ProjectHome key={project.id} project={project} />;
+}
+
