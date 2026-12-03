@@ -98,6 +98,11 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - Avisos inline: compactação de contexto, novas tentativas da API, troca de modelo, erros.
 - Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
 - Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
+- Três modos de visualização das atividades, escolhidos no cabeçalho da conversa (ou na paleta, `Ctrl+K` → "Visualização"). A escolha fica salva. O modo só muda o desenho: os eventos continuam todos guardados, e trocar de modo não chama IA.
+  - **Completo**: cada raciocínio, comando, leitura, edição e ferramenta como um card.
+  - **Compacto**: as atividades seguidas entre duas mensagens do agente viram um bloco recolhido. O bloco mostra quantas atividades houve de cada tipo, a duração e o estado (em andamento, aguardando você, erro, interrompido, concluído) e é atualizado ao vivo. Clique para expandir.
+  - **Minimalista**: só as mensagens do agente e a linha de status. Atividades internas e avisos informativos ficam ocultos.
+  - Em todos os modos continuam visíveis os erros relevantes (ferramenta que falhou, erro do turno, avisos e erros), os pedidos de aprovação e as interfaces em que o agente espera uma resposta sua.
 - Mensagens durante um turno:
   - **Fila** (`Enter`): a mensagem espera o turno atual terminar e sai sozinha, uma por turno, na ordem. A fila fica acima da caixa de texto: dá para editar (clique no texto), remover, reordenar (arrastar ou setas) e enviar uma agora. Se o turno for interrompido (`Esc`) ou falhar, a fila pausa até você clicar em "Retomar". Ela é salva com a sessão.
   - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. Claude, Gemini e agentes de API não têm um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.

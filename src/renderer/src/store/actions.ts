@@ -9,6 +9,7 @@ import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, Pro
 // Pure JS modules shared with the node tests.
 import { projectFor } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
+import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 
 export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
 
@@ -509,6 +510,13 @@ export function selectProject(id: string) {
 export function toggleProject(id: string) {
   setApp((st) => ({ expanded: st.expanded.includes(id) ? st.expanded.filter((x) => x !== id) : [...st.expanded, id] }));
   api.setSettings({ expandedProjects: getApp().expanded }).catch(() => {});
+}
+
+/** How the transcript draws the agent's activity (presentation only; see lib/activity.ts). */
+export function setTranscriptMode(mode: TranscriptMode) {
+  if (!isTranscriptMode(mode) || getApp().settings.transcriptMode === mode) return;
+  setApp((st) => ({ settings: { ...st.settings, transcriptMode: mode } }));
+  api.setSettings({ transcriptMode: mode }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
 }
 
 export function setProjectSort(mode: 'activity' | 'name') {

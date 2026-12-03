@@ -15,11 +15,15 @@ export function TextPartView(props: TextMessagePartProps) {
   const ctx = useItemCtx();
   const part = (props.id ? ctx?.parts.get(props.id) : undefined) as TextPart | undefined;
   const done = part ? part.done : props.status?.type !== 'running';
-  const commentary = part?.label === 'comentário';
+  return <TextBlock text={props.text} done={done} label={part?.label} />;
+}
+
+/** The agent's text (markdown, with the typing cursor while it streams). */
+export function TextBlock({ text, done, label }: { text: string; done: boolean; label?: string | null }) {
   return (
-    <div className={cn('my-1.5', commentary && 'text-text-2')}>
-      {part?.label ? <div className="text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">{part.label}</div> : null}
-      <PartMarkdown text={props.text} done={done} />
+    <div className={cn('my-1.5', label === 'comentário' && 'text-text-2')}>
+      {label ? <div className="text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">{label}</div> : null}
+      <PartMarkdown text={text} done={done} />
     </div>
   );
 }
@@ -36,7 +40,7 @@ export function ReasoningPartView(props: ReasoningMessagePartProps) {
   return <ThinkingCard part={part} v={part.v} text={props.text || ''} />;
 }
 
-const ThinkingCard = memo(function ThinkingCard({ part, text }: { part: ThinkingPart; v: number; text: string }) {
+export const ThinkingCard = memo(function ThinkingCard({ part, text }: { part: ThinkingPart; v: number; text: string }) {
   const [, rerender] = useReducer((x: number) => x + 1, 0);
   const bodyRef = useRef<HTMLDivElement>(null);
   const userOpen = openState.get(part.blockId);

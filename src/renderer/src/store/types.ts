@@ -171,5 +171,7 @@ export interface KbCommit { sha: string; autor: string; ia: boolean; ts: number;
 export interface Settings {
   paths?: Partial<Record<CliId, string>>; defaultCwd?: string | null; recentFolders?: string[];
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
-  projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>; [k: string]: any;
+  projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;
+  transcriptMode?: 'full' | 'compact' | 'minimal'; // how the chat shows the agent's activity
+  [k: string]: any;
 }

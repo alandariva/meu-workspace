@@ -1,14 +1,15 @@
 // Header of the active session: provider, title (double-click to rename), model · folder,
 // the MCP pill and the session buttons (refresh, Remote Control, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookmarkPlus, Power, RadioTower, RefreshCw, ScrollText } from 'lucide-react';
+import { AlignLeft, BookmarkPlus, ListCollapse, ListTree, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { sessionAgentLabel, NO_MCP } from '@/lib/format';
-import { useApp } from '@/store/app-store';
+import { useApp, useTranscriptMode } from '@/store/app-store';
+import { TRANSCRIPT_MODES, type TranscriptMode } from '@/lib/activity';
 import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
 import { useThrottledActiveSession } from './use-throttled-session';
@@ -125,6 +126,39 @@ function McpPill({ s, open }: { s: SessionState; open: boolean }) {
   );
 }
 
+const MODE_ICON: Record<TranscriptMode, LucideIcon> = { full: ListTree, compact: ListCollapse, minimal: AlignLeft };
+
+/** How the conversation shows the agent's activity: Completo / Compacto / Minimalista (saved). */
+function ViewModeToggle() {
+  const mode = useTranscriptMode();
+  return (
+    <div role="radiogroup" aria-label="Visualização das atividades" className="flex shrink-0 items-center rounded-md border border-border bg-surface-1 p-px">
+      {TRANSCRIPT_MODES.map((m) => {
+        const Icon = MODE_ICON[m.id];
+        const on = m.id === mode;
+        return (
+          <Tip key={m.id} tip={<><b>{m.label}</b><div className="text-muted-foreground">{m.hint}</div></>}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={`Visualização ${m.label}`}
+              onClick={() => A.setTranscriptMode(m.id)}
+              className={cn(
+                'flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:text-foreground',
+                on && 'bg-surface-3 text-foreground',
+              )}
+            >
+              <Icon className="size-3.5" />
+              <span className="hidden @[1100px]:inline">{m.label}</span>
+            </button>
+          </Tip>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Shown while the agent has commands/agents running in the background. */
 function BgPill({ s }: { s: SessionState }) {
   const running = s.bgTasks.filter((t) => t.status === 'running');
@@ -164,6 +198,7 @@ export function SessionHeader() {
         </span>
         <div className="flex shrink-0 items-center gap-1">
           <BgPill s={s} />
+          <ViewModeToggle />
           <McpPill s={s} open={mcpOpen} />
           <HeaderButton
             icon={<RefreshCw />}

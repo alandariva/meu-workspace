@@ -5,6 +5,7 @@
 // subscribe to that number (useSession) and read the mutable object. Inside the transcript,
 // memoized components also compare each item/part `v` to skip work.
 import { create } from 'zustand';
+import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import type { ApiAgent, ApiKind, ApiKindInfo, CliId, ExternalState, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
 
 export const sessions = new Map<string, SessionState>();
@@ -104,6 +105,11 @@ export function useActiveSession(): SessionState | null {
 
 export function useActiveProject(): Project | null {
   return useApp((st) => st.projects.find((p) => p.id === st.activeProjectId) || null);
+}
+
+/** The transcript's view mode (saved in the settings; 'full' until the user picks another). */
+export function useTranscriptMode(): TranscriptMode {
+  return useApp((st) => (isTranscriptMode(st.settings.transcriptMode) ? st.settings.transcriptMode : 'full'));
 }
 
 /** Re-renders every 500 ms while a session runs (for elapsed timers). */

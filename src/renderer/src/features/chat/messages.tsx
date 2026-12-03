@@ -15,6 +15,8 @@ import { useChatSession, useItemCtx } from './context';
 import { ASSISTANT_PARTS, USER_PARTS } from './parts';
 import { UiSurface } from './a2ui';
 import { AttachmentList } from './attachments';
+import { GroupedParts, hasMinimalContent } from './ActivityView';
+import { sessions, useApp, useTranscriptMode } from '@/store/app-store';
 
 function CopyMessage() {
   const copied = useAuiState((s) => s.message.isCopied);
@@ -61,11 +63,32 @@ export function UserMessage() {
   );
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** Tools of the active session waiting for an approval (re-renders only when that list changes). */
+function useWaitingTools(): ReadonlySet<string> {
+  const ids = useApp((st) => {
+    const s = st.activeId ? sessions.get(st.activeId) : null;
+    return s?.permissions.length ? s.permissions.map((p) => p.toolId || '').join(' ') : '';
+  });
+  return ids ? new Set(ids.split(' ')) : NO_IDS;
+}
+
 export function AssistantMessage() {
   const ctx = useItemCtx();
   const s = useChatSession();
+  const mode = useTranscriptMode();
+  const waiting = useWaitingTools();
+  // Is this the message the running turn is writing to? (re-renders when that changes)
+  const running = useApp((st) => {
+    const cur = st.activeId ? sessions.get(st.activeId) : null;
+    return !!cur?.turn && !!ctx && cur.current === ctx.item;
+  });
   if (!ctx || ctx.item.type !== 'assistant') return null;
   const item = ctx.item;
+  // Minimal mode: a message made only of internal activity is not drawn (the live strip below
+  // the transcript shows that the agent is working).
+  if (mode === 'minimal' && !hasMinimalContent(item) && !item.stats?.isError) return null;
   const pm = PROVIDER_META[s?.meta.provider || ''];
   const model = item.stats?.usage?.model || s?.info.model || s?.meta.model;
   return (
@@ -75,8 +98,10 @@ export function AssistantMessage() {
         <span>{s ? sessionAgentLabel(s.meta) : pm?.short}{model ? ` · ${model}` : ''} · {fmtClock(item.ts)}</span>
         <CopyMessage />
       </div>
-      <MessagePrimitive.Parts components={ASSISTANT_PARTS} unstable_showEmptyOnNonTextEnd={false} />
-      {item.stats ? <TurnStatsLine st={item.stats} provider={s?.meta.provider} /> : null}
+      {mode === 'full'
+        ? <MessagePrimitive.Parts components={ASSISTANT_PARTS} unstable_showEmptyOnNonTextEnd={false} />
+        : <GroupedParts item={item} mode={mode} waiting={waiting} running={running} />}
+      {item.stats ? <TurnStatsLine st={item.stats} provider={s?.meta.provider} minimal={mode === 'minimal'} /> : null}
     </MessagePrimitive.Root>
   );
 }
@@ -84,8 +109,10 @@ export function AssistantMessage() {
 /** Notices and agent UI surfaces travel as system messages. */
 export function SystemMessage() {
   const ctx = useItemCtx();
+  const mode = useTranscriptMode();
   if (!ctx) return null;
-  if (ctx.item.type === 'notice') return <Notice item={ctx.item} />;
+  // Minimal mode keeps warnings and errors; informational notices are internal activity.
+  if (ctx.item.type === 'notice') return mode === 'minimal' && ctx.item.level === 'info' ? null : <Notice item={ctx.item} />;
   if (ctx.item.type === 'ui') return <UiMessage item={ctx.item} sig={ctx.sig} />;
   return null;
 }
@@ -143,7 +170,17 @@ function UiMessage({ item }: { item: UiItem; sig: number }) {
   );
 }
 
-function TurnStatsLine({ st, provider }: { st: TurnStats; provider?: string }) {
+function TurnStatsLine({ st, provider, minimal }: { st: TurnStats; provider?: string; minimal?: boolean }) {
+  if (minimal) {
+    // Only what went wrong: the turn's error and denied actions.
+    if (!st.isError && !st.denials) return null;
+    return (
+      <div className="mt-1.5 mb-1 flex flex-wrap gap-x-3 text-[11.5px] text-err">
+        {st.denials ? <span>{st.denials} negação(ões)</span> : null}
+        {st.isError ? <span>Turno com erro{st.error ? `: ${truncate(st.error, 200)}` : ''}</span> : null}
+      </div>
+    );
+  }
   const u = st.usage || {};
   const k = splitUsage(provider, u);
   const out: ReactNode[] = [];

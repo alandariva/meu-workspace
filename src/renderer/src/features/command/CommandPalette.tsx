@@ -5,12 +5,13 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck } from 'lucide-react';
+import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { projectFor } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
-import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp } from '@/store/app-store';
+import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useTranscriptMode } from '@/store/app-store';
+import { TRANSCRIPT_MODES } from '@/lib/activity';
 import * as A from '@/store/actions';
 import { openDiary, openKb } from '@/features/knowledge/kb-store';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@/components/ui/command';
@@ -55,6 +56,7 @@ function useEntries(): Entry[] {
   const mcpOpen = useApp((s) => s.mcpOpen);
   const panels = useApp((s) => s.panels);
   const sortMode = useApp((s) => s.projectSort);
+  const transcriptMode = useTranscriptMode();
   const apiAgents = useApp((s) => s.apiAgents);
   const session = useActiveSession();
   const activeProj = useActiveProject();
@@ -107,6 +109,10 @@ function useEntries(): Entry[] {
     if (prov === 'claude') {
       const on = !!s.remote?.enabled;
       act('remote', `${on ? 'Desligar' : 'Ligar'} Remote Control`, <Radio className={on ? 'text-ok' : undefined} />, () => A.toggleRemote(), ['celular', 'claude.ai', 'remoto']);
+    }
+    for (const m of TRANSCRIPT_MODES) {
+      if (m.id === transcriptMode) continue;
+      act(`view-${m.id}`, `Visualização: ${m.label}`, <Eye />, () => A.setTranscriptMode(m.id), ['modo', 'atividades', 'ferramentas', 'agrupar', 'esconder', m.hint]);
     }
     act('stop', 'Parar CLI desta sessão', <Power />, () => A.stopSession(), ['encerrar processo', 'stop']);
     if (s.turn) act('interrupt', 'Interromper turno', <Square />, () => A.interrupt(), ['cancelar', 'parar resposta', 'esc'], 'Esc');
