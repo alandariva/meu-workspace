@@ -37,6 +37,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     suggestion: null,
     bgTasks: [],
     queue: [],
+    toolMode: null,
     queuePaused: false,
     awaitingTurn: false,
     contextHistory: [],
@@ -357,6 +358,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
         return;
       }
       t = { type: 'tool', toolId: ev.toolId, name: ev.name, input: ev.input, title: ev.title, category: ev.category, startedAt: ev.ts, done: false, v: 0, liveOutput: '' };
+      if (ev.programPending) t.programPending = true;
       s.tools.set(ev.toolId, t);
       addPart(s, ev, t);
       const task = s.bgTasks.find((bg) => bg.toolId === ev.toolId);
@@ -392,6 +394,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       t.structured = ev.structured;
       t.endedAt = ev.ts;
       t.durationMs = ev.durationMs ?? ev.ts - t.startedAt;
+      if (ev.interrupted) t.interrupted = true;
       t.done = true;
       bump(s, t);
       if (s.current) s.current.v++;
@@ -517,6 +520,15 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       if (s.turn) { s.turn = null; s.current = null; if (s.queue.length) s.queuePaused = true; }
       for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
       return;
+    case 'toolmode': {
+      const prev = s.toolMode;
+      s.toolMode = { ...(ev as any) };
+      if (ev.effective && ev.effective !== prev?.effective) tl(s, ev, '⚙', `Modo de execução efetivo: ${ev.effective}${ev.effectiveSource ? ` (${ev.effectiveSource})` : ''}`);
+      return;
+    }
+    case 'program.link':
+      linkPrograms(s, ev);
+      return;
     case 'bg.start':
     case 'bg.update':
     case 'bg.end':
@@ -524,6 +536,63 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       applyBg(s, ev);
       return;
     default:
+  }
+}
+
+/**
+ * The exact programmatic executions behind a live 'program' part (Claude: one part per model
+ * request until the transcript says which REPL call ran each tool call). One execution updates
+ * the part in place; several replace it, each taking its own calls.
+ */
+function linkPrograms(s: SessionState, ev: WsEvent) {
+  const progs: any[] = Array.isArray(ev.programs) ? ev.programs : [];
+  if (!progs.length) return;
+  const prov = ev.provisionalId ? s.tools.get(ev.provisionalId) : undefined;
+  const fill = (t: ToolPart, p: any) => {
+    t.name = 'REPL';
+    t.category = 'program';
+    t.title = t.title || 'Code Mode · script REPL (JavaScript)';
+    t.input = { code: p.code ?? null };
+    t.output = p.output ?? t.output ?? '';
+    t.isError = !!p.isError;
+    if (p.startedAt) t.startedAt = p.startedAt;
+    if (p.endedAt) t.endedAt = p.endedAt;
+    if (typeof p.durationMs === 'number') t.durationMs = p.durationMs;
+    t.done = true;
+    t.programPending = false;
+  };
+  const touch = (parts: ToolPart[]) => { for (const it of s.items) if (it.type === 'assistant' && parts.some((m) => it.parts.includes(m))) it.v++; };
+  if (prov && progs.length === 1) {
+    fill(prov, progs[0]);
+    s.tools.set(progs[0].toolId, prov);
+    bump(s, prov);
+    touch([prov]);
+    return;
+  }
+  const made: ToolPart[] = progs.map((p) => {
+    const t: ToolPart = { type: 'tool', toolId: p.toolId, name: 'REPL', startedAt: p.startedAt || ev.ts, done: true, v: 0, children: [] };
+    fill(t, p);
+    s.tools.set(p.toolId, t);
+    return t;
+  });
+  if (prov) {
+    for (const c of prov.children || []) {
+      const cid = c.type === 'tool' ? c.toolId : c.blockId;
+      const i = progs.findIndex((p) => Array.isArray(p.toolIds) && p.toolIds.includes(cid));
+      const owner = made[i >= 0 ? i : 0];
+      owner.children!.push(c);
+      c.parent = owner.toolId;
+    }
+    const host = prov.parent ? s.tools.get(prov.parent) : undefined;
+    const list = host ? host.children : (s.items.find((it) => it.type === 'assistant' && it.parts.includes(prov)) as AssistantItem | undefined)?.parts;
+    if (list) list.splice(list.indexOf(prov), 1, ...made);
+    s.tools.delete(prov.toolId);
+    if (host) host.v++;
+    touch(made);
+  } else {
+    // Scripts that called no tool never had a live part: they join the turn's last message.
+    const a = [...s.items].reverse().find((it) => it.type === 'assistant') as AssistantItem | undefined;
+    if (a) { a.parts.push(...made); a.v++; }
   }
 }
 

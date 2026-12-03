@@ -31,6 +31,27 @@ export interface SessionMeta {
   agentId?: string;
   agentName?: string;
   agentKind?: ApiKind;
+  // Tool Execution Mode (claude / codex): requested at creation (per-provider preference),
+  // effective as observed, and the per-mode metrics kept by the main process.
+  toolMode?: ToolModeId;
+  toolModeEffective?: ToolModeId;
+  toolModeStats?: Partial<Record<ToolModeId | 'unknown', ToolModeBucket>>;
+}
+
+export type ToolModeId = 'auto' | 'direct' | 'hybrid' | 'code_only';
+/** Metrics of one session in one effective mode (src/main/tool-modes/stats.js). */
+export interface ToolModeBucket {
+  turns: number; durationMs: number; requests: number; inputNew: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number;
+  direct: number; programmatic: number; programs: number; programsLive: number; programMs: number; quota: Record<string, number>;
+}
+/** What the provider reports about the Tool Execution Mode (event `toolmode`). */
+export interface ToolModeState {
+  provider: string; requested: ToolModeId; supported: { id: ToolModeId; note?: string }[];
+  predicted: ToolModeId | null; predictedReason: string | null;
+  effective: ToolModeId | null; effectiveSource: string | null;
+  overriddenBy: 'model' | 'cli' | 'session' | null; notes: string[]; locked: string | null;
+  grouping: 'live' | 'exact' | 'unavailable'; groupingNote: string | null;
+  mechanism: string | null; cliVersion: string | null; model: string | null; validation?: VersionCheck | null; ts?: number;
 }
 
 // ---- API agents (OpenAI / Anthropic / Ollama with an API key) ------------------------------
@@ -47,8 +68,14 @@ export interface ApiModel { id: string; label: string; contextWindow?: number | 
 
 export interface Project { id: string; name: string; path: string; createdAt: number; pinned?: boolean }
 
+/** Installed CLI version vs the one this app was validated with (src/main/validated-versions.js). */
+export interface VersionCheck {
+  cli: string; name: string; validated: string | null; validatedAt: string | null; installed: string | null; covers: string[];
+  status: 'validated' | 'newer' | 'older' | 'unvalidated' | 'unknown'; message: string;
+}
+
 export interface ProviderInfo {
-  id: CliId; name: string; vendor: string; installed: boolean; path: string | null; version: string | null;
+  id: CliId; name: string; vendor: string; installed: boolean; path: string | null; version: string | null; validation?: VersionCheck;
   auth: { loggedIn: boolean | null; method?: string | null; plan?: string; tier?: string; email?: string; expiresAt?: string; detail?: string; error?: string } | null;
   installHint: string; loginHint: string;
 }
@@ -63,6 +90,7 @@ export interface ToolPart {
   startedAt: number; endedAt?: number; durationMs?: number; done: boolean; interrupted?: boolean; v: number;
   children?: Part[]; parent?: string;
   bgTaskId?: string; bgStatus?: BgStatus;   // the call left a background task running
+  programPending?: boolean;                 // category 'program': live grouping, not linked to the exact execution yet
 }
 
 // ---- background tasks (Claude: Bash run_in_background, background agents) ------------------
@@ -132,6 +160,7 @@ export interface SessionState {
   bgTasks: BgTask[];        // oldest first; finished ones are kept (capped) for reference
   // Messages to send after the running turn, in order (one turn each); see store/queue.ts.
   queue: QueuedMessage[];
+  toolMode: ToolModeState | null;
   queuePaused: boolean;     // set by an interruption / failed turn: the queue waits for the user
   awaitingTurn: boolean;    // a message was sent and its turn has not started yet
   remote?: { available?: boolean; autoEnable?: boolean; enabled?: boolean; state?: string; url?: string | null; bridgeSessionId?: string | null; ts?: number };
@@ -173,5 +202,6 @@ export interface Settings {
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;
   transcriptMode?: 'full' | 'compact' | 'minimal'; // how the chat shows the agent's activity
+  toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider
   [k: string]: any;
 }

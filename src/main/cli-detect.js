@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { cleanEnv, resolveSpawn } = require('./providers/base');
+const { checkVersion } = require('./validated-versions');
 
 const isWin = process.platform === 'win32';
 
@@ -84,6 +85,7 @@ async function detectOne(id, override) {
   const v = await run(p, ['--version']);
   info.installed = v.ok || !!v.stdout;
   info.version = (v.stdout || v.stderr).trim().split(/\r?\n/)[0] || null;
+  info.validation = checkVersion(id, info.version); // vs src/main/validated-versions.js
   try {
     if (id === 'claude') {
       const a = await run(p, ['auth', 'status']);

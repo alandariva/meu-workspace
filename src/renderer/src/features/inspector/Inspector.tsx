@@ -21,6 +21,8 @@ import { ContextSection } from './ContextSection';
 import { ChartsSection, chartKeys } from './UsageCharts';
 import { SessionSection, StartupSection } from './SessionSection';
 import { TimelineSection } from './TimelineSection';
+import { ToolModeSection } from './ToolModeSection';
+import { TOOL_MODE_PROVIDERS } from '@/lib/toolmode';
 import { BgTaskList } from '@/features/session/BgTasks';
 
 // ---- Agora ---------------------------------------------------------------------------
@@ -252,6 +254,9 @@ function ProvidersCard({ providers }: { providers: Providers | null }) {
                   ? `${p!.version || 'instalado'}${p!.auth?.loggedIn ? ' · logado' : p!.auth?.loggedIn === false ? ' · não logado' : ''}`
                   : 'não instalado'}
               </span>
+              {p!.installed && p!.validation && p!.validation.status !== 'validated' ? (
+                <span className="shrink-0 text-warn" title={p!.validation.message}>⚠ {p!.validation.validated ? `validado: ${p!.validation.validated}` : 'não validado'}</span>
+              ) : null}
             </div>
           ))}
         </div>
@@ -272,6 +277,7 @@ function SessionInspector({ s }: { s: SessionState }) {
       <TokensSection s={s} v={v} />
       <ChartsSection s={s} tk={keys.tk} ck={keys.ck} />
       <LimitsSection s={s} v={v} />
+      {TOOL_MODE_PROVIDERS.has(s.meta.provider) ? <ToolModeSection s={s} v={v} /> : null}
       {s.plan ? <PlanSection s={s} v={v} /> : null}
       <SessionSection s={s} v={v} />
       {s.startup ? <StartupSection s={s} v={v} /> : null}

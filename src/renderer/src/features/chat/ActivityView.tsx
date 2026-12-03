@@ -7,7 +7,7 @@ import { MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import { Check, ChevronRight, CircleAlert, Hand, Layers, TriangleAlert } from 'lucide-react';
 import type { AssistantItem, ToolPart } from '@/store/types';
 import { useClock } from '@/store/app-store';
-import { isRelevantError, segmentParts, summarizeGroup, type Activity, type TranscriptMode } from '@/lib/activity';
+import { relevantErrors, segmentParts, summarizeGroup, type Activity, type TranscriptMode } from '@/lib/activity';
 import { fmtMs, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { openState } from './context';
@@ -122,7 +122,7 @@ export function GroupedParts({ item, mode, waiting, running }: { item: Assistant
         if (sg.kind === 'text') return sg.index < known ? <MessagePrimitive.PartByIndex key={sg.key} index={sg.index} components={ASSISTANT_PARTS} /> : null;
         if (mode === 'compact') return <ActivityGroup key={sg.key} gkey={sg.key} parts={sg.parts} waiting={waiting} ongoing={running && i === segs.length - 1} />;
         // Minimal: only what the user must see — failures.
-        return sg.parts.filter(isRelevantError).map((e) => <ErrorLine key={e.toolId} part={e} />);
+        return relevantErrors(sg.parts).map((e) => <ErrorLine key={e.toolId} part={e} />);
       })}
     </>
   );
@@ -130,5 +130,5 @@ export function GroupedParts({ item, mode, waiting, running }: { item: Assistant
 
 /** Minimal mode: does this message show anything (text or a relevant error)? */
 export function hasMinimalContent(item: AssistantItem): boolean {
-  return item.parts.some((p) => (p.type === 'text' && !!(p.text || '').trim()) || isRelevantError(p));
+  return item.parts.some((p) => p.type === 'text' && !!(p.text || '').trim()) || relevantErrors(item.parts).length > 0;
 }

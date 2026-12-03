@@ -11,6 +11,9 @@ const { CodexProvider } = require('./providers/codex');
 const { GeminiProvider } = require('./providers/gemini');
 const { ApiProvider } = require('./providers/api');
 const attach = require('./attachments');
+const toolModes = require('./tool-modes');
+const toolModeStats = require('./tool-modes/stats');
+const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude') };
 
 // 'api': sessions of an API agent (OpenAI / Anthropic / Ollama with a key), see api-agents.js.
 const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
@@ -32,6 +35,7 @@ class SessionManager {
     this.metas = new Map();
     this.providers = new Map();
     this.logStreams = new Map();
+    this.trackers = new Map(); // session id -> tool mode metrics tracker (tool-modes/stats.js)
     this.queue = [];
     this.flushTimer = null;
     this.loadAll();
@@ -78,8 +82,12 @@ class SessionManager {
     }
     const id = crypto.randomUUID();
     const now = Date.now();
+    // Tool Execution Mode: the provider's saved preference (settings.toolModes), fixed per session.
+    const savedMode = (this.getSettings() || {}).toolModes?.[provider];
+    const toolMode = toolModes.adapterFor(provider) ? (toolModes.isMode(savedMode) ? savedMode : 'auto') : undefined;
     const meta = {
       id, provider, cwd, title: title || 'Nova sessão', model: model || 'default', effort: effort || 'default',
+      ...(toolMode ? { toolMode } : {}),
       permissionMode: permissionMode || 'ask', remoteControl: provider === 'claude' && !!remoteControl, nativeId: null, createdAt: now, updatedAt: now, logFile: this.logFile(id),
       ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
     };
@@ -172,6 +180,11 @@ class SessionManager {
       }
       if (ev.kind === 'info' && ev.model && ev.model !== meta.resolvedModel) { meta.resolvedModel = ev.model; dirty = true; }
       if (ev.kind === 'turn.end') { meta.updatedAt = Date.now(); meta.turns = (meta.turns || 0) + 1; dirty = true; }
+      if (toolModes.adapterFor(meta.provider)) {
+        let tr = this.trackers.get(id);
+        if (!tr) { tr = toolModeStats.createTracker(); this.trackers.set(id, tr); }
+        if (toolModeStats.apply(tr, meta, ev, TM_ADAPTERS)) dirty = true;
+      }
       // Per-session totals kept in the metadata so project pages can sum them without loading transcripts.
       if (ev.kind === 'usage' && ev.scope === 'turn' && typeof ev.costUsd === 'number') meta.costUsd = (meta.costUsd || 0) + ev.costUsd;
       if (provider.meta.nativeId && provider.meta.nativeId !== meta.nativeId) { meta.nativeId = provider.meta.nativeId; dirty = true; }
@@ -260,11 +273,14 @@ class SessionManager {
   async update(id, patch) {
     const meta = this.metas.get(id);
     if (!meta) return null;
-    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl'];
+    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl', 'toolMode'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
+    if ('toolMode' in clean && (!toolModes.adapterFor(meta.provider) || !toolModes.isMode(clean.toolMode))) delete clean.toolMode;
     Object.assign(meta, clean);
     this.writeMeta(id);
-    const p = this.providers.get(id);
+    // A provider still starting was built from the old metadata: it gets the patch once ready.
+    let p = this.providers.get(id);
+    if (!p && this.starting?.has(id)) p = await this.starting.get(id).catch(() => null);
     if (p) await p.update(clean);
     return meta;
   }

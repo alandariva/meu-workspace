@@ -5,7 +5,7 @@ import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
-import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, QueuedMessage, SessionMeta, SessionState, UiItem, UserItem, WsEvent } from './types';
+import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, QueuedMessage, SessionMeta, SessionState, ToolModeId, UiItem, UserItem, WsEvent } from './types';
 // Pure JS modules shared with the node tests.
 import { projectFor } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
@@ -510,6 +510,20 @@ export function selectProject(id: string) {
 export function toggleProject(id: string) {
   setApp((st) => ({ expanded: st.expanded.includes(id) ? st.expanded.filter((x) => x !== id) : [...st.expanded, id] }));
   api.setSettings({ expandedProjects: getApp().expanded }).catch(() => {});
+}
+
+/**
+ * Tool Execution Mode of the active session. Saved as the provider's preference (new sessions
+ * start with it) and sent to the session; the provider decides whether it can apply it (see
+ * src/main/tool-modes) and reports requested vs effective.
+ */
+export async function setToolMode(mode: ToolModeId) {
+  const s = active();
+  if (!s || (s.meta.provider !== 'claude' && s.meta.provider !== 'codex')) return;
+  const toolModes = { ...(getApp().settings.toolModes || {}), [s.meta.provider]: mode };
+  setApp((st) => ({ settings: { ...st.settings, toolModes } }));
+  api.setSettings({ toolModes }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
+  await updateSession({ toolMode: mode });
 }
 
 /** How the transcript draws the agent's activity (presentation only; see lib/activity.ts). */

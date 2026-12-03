@@ -29,6 +29,7 @@ function ProviderDetails({ p }: { p: ProviderInfo }) {
   const rows: [string, React.ReactNode, boolean?][] = [
     ['Instalado', p.installed ? 'sim' : 'não', true],
     ['Versão', p.version || '—'],
+    ['Validado com', p.validation?.validated ? `${p.validation.validated} (${p.validation.validatedAt})` : 'nenhuma versão', true],
     ['Caminho', p.path || '—'],
     ['Login', loginText(p), true],
   ];
@@ -51,6 +52,14 @@ function ProviderDetails({ p }: { p: ProviderInfo }) {
           ))}
         </dl>
         {p.auth?.error && <div className="text-xs text-warn">{p.auth.error}</div>}
+        {p.installed && p.validation && p.validation.status !== 'validated' ? <div className="text-xs text-warn">{p.validation.message}</div> : null}
+        {p.validation?.covers.length ? (
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer select-none">O que foi validado nessa versão ({p.validation.covers.length})</summary>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">{p.validation.covers.map((c) => <li key={c}>{c}</li>)}</ul>
+            <div className="mt-1">Fonte: <code className={codeCls}>src/main/validated-versions.js</code></div>
+          </details>
+        ) : null}
         <div className="text-xs text-muted-foreground">Instalar: <code className={codeCls}>{p.installHint}</code></div>
         <div className="text-xs text-muted-foreground">Login com a assinatura: <code className={codeCls}>{p.loginHint}</code></div>
         <div className="flex flex-col gap-1.5">

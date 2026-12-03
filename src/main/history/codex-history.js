@@ -7,7 +7,7 @@
 // after ~3 minutes idle). Strictly READ-ONLY: only the methods in READ_ONLY_METHODS
 // can be sent — no thread/resume, turn/start, archive, rename, delete, etc.
 //
-// Protocol facts (codex-cli 0.167.0):
+// Protocol facts (validated Codex version: src/main/validated-versions.js):
 //   - Thread.createdAt / updatedAt / recencyAt and Turn.startedAt / completedAt are
 //     Unix SECONDS; ThreadItem.startedAtMs / completedAtMs and durationMs are ms.
 //   - thread/list filters by exact cwd only, so we page through every thread

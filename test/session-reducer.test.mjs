@@ -280,4 +280,43 @@ check('steer: the redirect message is marked in the transcript', () => {
   assert.ok(s.items[2].stats);
 });
 
+check('program.link: one live REPL group split into the exact executions', () => {
+  const { s, ev } = session('claude');
+  ev('turn.start', { turnId: 't1' });
+  ev('tool.start', { toolId: 'repl-msg:m1', name: 'REPL', category: 'program', programPending: true, input: { code: null } });
+  ev('tool.start', { toolId: 'toolu_cc_1', name: 'Read', category: 'read', parentToolId: 'repl-msg:m1' });
+  ev('tool.start', { toolId: 'toolu_cc_2', name: 'Bash', category: 'bash', parentToolId: 'repl-msg:m1' });
+  ev('tool.end', { toolId: 'repl-msg:m1', output: '', programPending: true });
+  ev('turn.end', { turnId: 't1' });
+  ev('program.link', { provisionalId: 'repl-msg:m1', programs: [
+    { toolId: 'repl:A', code: 'read()', startedAt: 1, endedAt: 5, durationMs: 4, toolIds: ['toolu_cc_1'] },
+    { toolId: 'repl:B', code: 'bash()', startedAt: 6, endedAt: 9, durationMs: 3, toolIds: ['toolu_cc_2'] },
+  ] });
+  const parts = s.items[0].parts;
+  assert.deepEqual(parts.map((p) => p.toolId), ['repl:A', 'repl:B']);
+  assert.deepEqual(parts.map((p) => p.children.map((c) => c.toolId)), [['toolu_cc_1'], ['toolu_cc_2']]);
+  assert.equal(parts[0].input.code, 'read()');
+  assert.equal(parts[0].programPending, false);
+  assert.ok(!s.tools.has('repl-msg:m1'));
+});
+
+check('program.link: a single execution updates the live part in place', () => {
+  const { s, ev } = session('claude');
+  ev('turn.start', { turnId: 't1' });
+  ev('tool.start', { toolId: 'repl-msg:m1', name: 'REPL', category: 'program', programPending: true });
+  ev('tool.start', { toolId: 'toolu_cc_1', name: 'Read', category: 'read', parentToolId: 'repl-msg:m1' });
+  ev('program.link', { provisionalId: 'repl-msg:m1', programs: [{ toolId: 'repl:A', code: 'x', durationMs: 7, output: 'ok', toolIds: ['toolu_cc_1'] }] });
+  const p = s.items[0].parts[0];
+  assert.equal(p.toolId, 'repl-msg:m1');
+  assert.equal(p.durationMs, 7);
+  assert.equal(p.children.length, 1);
+  assert.equal(s.tools.get('repl:A'), p);
+});
+
+check('toolmode event is kept on the session', () => {
+  const { s, ev } = session('codex');
+  ev('toolmode', { requested: 'auto', effective: 'code_only', supported: [{ id: 'auto' }, { id: 'code_only' }], notes: [] });
+  assert.equal(s.toolMode.effective, 'code_only');
+});
+
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

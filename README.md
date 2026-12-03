@@ -6,8 +6,8 @@ Não raspa sites. O app conversa com os **CLIs oficiais**, que já estão logado
 
 | Assinatura | CLI | Protocolo usado | Status |
 |---|---|---|---|
-| Claude (Pro/Max) | `claude` (Claude Code) | `claude -p --input-format stream-json --output-format stream-json` + control requests do SDK | testado (v2.1.330) |
-| ChatGPT (Plus/Pro) | `codex` (Codex CLI) | `codex app-server` (JSON-RPC, o mesmo das extensões de IDE) | testado (v0.167.0) |
+| Claude (Pro/Max) | `claude` (Claude Code) | `claude -p --input-format stream-json --output-format stream-json` + control requests do SDK | validado (ver [Versões validadas](#versões-validadas-dos-clis)) |
+| ChatGPT (Plus/Pro) | `codex` (Codex CLI) | `codex app-server` (JSON-RPC, o mesmo das extensões de IDE) | validado (ver [Versões validadas](#versões-validadas-dos-clis)) |
 | Google | `gemini` (Gemini CLI) | `gemini -p … --output-format stream-json` | experimental — não testado aqui (CLI não instalado) |
 
 Também dá para usar **agentes de API**: OpenAI, Anthropic ou um Ollama local, chamados diretamente com uma chave de API (cobrança por token na sua conta da API), sem CLI. Veja [Agentes de API](#agentes-de-api).
@@ -157,6 +157,43 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 | Sem restrições ⚠ | `--dangerously-skip-permissions` | `never` + `danger-full-access` | `yolo` |
 
 Agentes de API seguem o mesmo seletor: leitura (`Read`, `LS`, `Glob`, `Grep`) sempre liberada; edições (`Write`, `Edit`) pedem permissão em "Perguntar sempre" e são liberadas em "Aceitar edições" (exceto fora da pasta da sessão); comandos (`Bash`) pedem permissão nos dois; "Modo plano" bloqueia edições e comandos; "Automático" e "Sem restrições" liberam tudo. O botão "Sempre permitir … nesta sessão" libera aquela ferramenta até o fim da sessão.
+
+## Modo de execução de ferramentas (Claude Code e Codex)
+
+Tudo nesta seção foi observado nas versões de [Versões validadas](#versões-validadas-dos-clis); com outra versão instalada o app avisa.
+
+Seletor "ferramentas:" na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela. Ao lado aparece o modo **efetivo**, observado no próprio CLI. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
+
+| Modo | Claude Code | Codex |
+|---|---|---|
+| Automático | nada é passado. Em modo `-p` o CLI fica com chamadas diretas | nada é passado: vale o `tool_mode` do modelo no catálogo (`models_cache.json`) |
+| Direto | `--settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"0"}}` | `-c features.code_mode=false -c features.code_mode_only=false`, só para modelos que não são `code_mode_only` |
+| Code Mode (híbrido) | **não existe**: com Code Mode ligado, as ferramentas não-MCP saem do nível superior | `features.code_mode=true` (modelos `code_mode`/`direct`) |
+| Somente Code Mode | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` via `--settings` (ferramenta `REPL`). Só para modelos 5.5+ ou Fable/Mythos 5.2+ | `features.code_mode` + `features.code_mode_only` (ferramenta `exec`, JavaScript num isolate V8) |
+
+O que foi constatado nesta máquina:
+
+- **Codex.** Todos os modelos do catálogo atual declaram `tool_mode = code_mode_only`. Nos testes, nenhuma combinação das feature flags mudou as ferramentas expostas. Por isso, para esses modelos, Direto e Híbrido não aparecem, e o modo efetivo é sempre "Somente Code Mode". Para modelos que declarem outro `tool_mode`, as flags são aplicadas e o modo efetivo vem da observação.
+- **Codex: como o modo efetivo e o agrupamento são obtidos.** O modo efetivo vem das ferramentas que o modelo recebeu (`additional_tools`). As threads novas são abertas com `experimentalRawEvents`: cada célula `exec` (com o JavaScript) aparece como uma "Execução programática" que agrupa as chamadas feitas por ela. O app-server só aceita isso em `thread/start`. Numa thread retomada, o modo efetivo vem do arquivo de rollout e o agrupamento fica indisponível. Mudar o modo numa sessão existente reinicia o app-server e retoma a thread.
+- **Claude Code: o modo pertence à sessão.** Retomar uma sessão de Code Mode sem ele falha. Retomar uma sessão direta pedindo Code Mode mantém a sessão direta. Por isso, numa sessão que já começou, o seletor muda só a preferência para as próximas sessões, e o inspetor avisa.
+- **Claude Code: como o modo efetivo e o agrupamento são obtidos.** O modo efetivo vem do registro `repl-mode` do transcript do CLI e das chamadas virtuais `toolu_cc_*`. O stream não mostra a chamada `REPL`. Ao vivo, as chamadas são agrupadas pela requisição do modelo que chamou o REPL. No fim do turno, o transcript dá o vínculo exato (`ranByToolUseId`), o código e a duração de cada execução.
+- **Claude Code: tentativas recusadas.** No Code Mode, o modelo às vezes tenta uma ferramenta direta e o CLI recusa ("Read is only available inside REPL"). Essas tentativas contam como chamadas diretas.
+
+Métricas por sessão e por modo efetivo, guardadas nos metadados da sessão:
+
+- turnos e duração;
+- requisições ao modelo;
+- tokens de entrada nova, cache lido e gravado, e saída;
+- chamadas diretas e programáticas;
+- execuções programáticas e o tempo gasto nelas;
+- variação da cota da assinatura.
+
+O inspetor também soma todas as sessões por provedor × modo, para comparar.
+
+Limites dessas métricas:
+
+- A cota é um número da conta: entra a subida observada durante os turnos (e até 20 s depois), inclusive o uso simultâneo de outras sessões ou clientes.
+- O uso estimado por thread do Codex (`account/usage/read`) volta vazio nesta conta. Por isso ele não aparece.
 
 ## Agentes de API
 
@@ -336,6 +373,24 @@ test/
 ```
 
 Cada adaptador traduz o protocolo do seu CLI para o mesmo conjunto de eventos (`status`, `turn.start/end`, `block.start/delta/end`, `tool.start/input/output/end`, `usage`, `context`, `limits`, `permission`, `plan`, `diff`, `notice`, `log`, `raw`), documentado no topo de `src/main/providers/base.js`. Para adicionar outro agente, basta escrever um adaptador novo.
+
+## Versões validadas dos CLIs
+
+Os CLIs mudam rápido. A fonte única de "com qual versão cada CLI foi validado, e o que foi validado" é **[`src/main/validated-versions.js`](src/main/validated-versions.js)**. Nenhum outro arquivo deve fixar número de versão, e um teste (`test/validated-versions.test.js`) falha se a versão validada aparecer em outro arquivo de `src/` ou neste README.
+
+O app compara a versão instalada com a validada e mostra o resultado:
+
+- no diálogo de cada CLI: versão instalada, versão validada e a lista do que foi validado;
+- no painel de CLIs do inspetor (⚠ quando difere);
+- na sessão, como aviso, quando o CLI inicia com outra versão;
+- no modo de execução de ferramentas.
+
+Para validar uma versão nova:
+
+1. Rode `npm run check`.
+2. Teste no app real, com os flags `--profile` e `--script` descritos abaixo.
+3. Reconfira os itens de `covers` do arquivo. Os comportamentos observados, como o Code Mode, mudam sem aviso.
+4. Atualize `version` e `validatedAt`.
 
 ## Testes e depuração
 

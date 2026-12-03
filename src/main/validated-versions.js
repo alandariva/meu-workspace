@@ -1,0 +1,82 @@
+'use strict';
+// ============================================================================================
+//  VERSÕES DOS CLIs VALIDADAS COM ESTE APP — fonte única.
+// ============================================================================================
+// Os CLIs mudam rápido. Este arquivo diz com qual versão de cada um o app foi validado e O QUE
+// foi validado. O app compara com a versão instalada e avisa quando difere (diálogo do CLI,
+// inspetor, modo de execução de ferramentas). Nenhum outro lugar do código deve fixar número de
+// versão: use `VALIDATED` / `checkVersion()` daqui.
+//
+// Ao validar uma versão nova:
+//   1. rode `npm run check` e teste no app real (veja "Testes e depuração" no README);
+//   2. reconfira os itens de `covers` (principalmente os marcados como comportamento observado);
+//   3. atualize `version`, `validatedAt` e, se algo mudou, `covers` e o código correspondente.
+// ============================================================================================
+
+const VALIDATED = {
+  claude: {
+    name: 'Claude Code',
+    version: '2.1.330',
+    validatedAt: '2026-12-03',
+    covers: [
+      'Protocolo: claude -p --input-format/--output-format stream-json, --include-partial-messages, control requests do SDK (initialize, interrupt, set_model, set_permission_mode, get_context_usage, get_usage, stop_task), --permission-prompt-tool stdio',
+      'Code Mode (experimental): pedido só por --settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"|"0"}} em modo -p; ferramenta REPL; sem modo híbrido',
+      'Code Mode: modelos aceitos = 5.5+ (Fable/Mythos 5.2+); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
+      'Code Mode: a sessão mantém o modo em que começou (retomar sessão de Code Mode sem ele falha; sessão direta continua direta)',
+    ],
+  },
+  codex: {
+    name: 'Codex CLI',
+    version: '0.167.0',
+    validatedAt: '2026-12-03',
+    covers: [
+      'Protocolo: codex app-server (JSON-RPC v2): initialize, thread/start|resume|fork, turn/start, turn/steer (expectedTurnId), turn/interrupt, model/list, account/*, mcpServerStatus/list, thread/backgroundTerminals/*',
+      'turn/steer redireciona o turno em andamento sem cancelar',
+      'Modo de execução: tool_mode do catálogo (models_cache.json); todos os modelos atuais são code_mode_only e as flags features.code_mode/code_mode_only não mudam isso',
+      'experimentalRawEvents só é aceito em thread/start (additional_tools, células exec e saídas); thread/resume não emite itens brutos',
+      'account/usage/read com threadId retorna threadUsage nulo numa conta ChatGPT Plus',
+      'Histórico: thread/list + thread/turns/list (itemsView full)',
+    ],
+  },
+  gemini: {
+    name: 'Gemini CLI',
+    version: null, // nunca validado: o CLI não estava instalado
+    validatedAt: null,
+    covers: [],
+  },
+};
+
+/** "2.1.330 (Claude Code)", "codex-cli 0.167.0", "minha_workspace/0.167.0 (...)" -> "2.1.330". */
+function parseVersion(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
+  return m ? `${m[1]}.${m[2]}.${m[3]}` : null;
+}
+
+function cmp(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  return 0;
+}
+
+/**
+ * Installed version vs validated one:
+ *   { cli, name, validated, validatedAt, installed, covers, status, message }
+ *   status: 'validated' | 'newer' | 'older' | 'unvalidated' (never validated) | 'unknown' (no version)
+ */
+function checkVersion(cli, installedText) {
+  const v = VALIDATED[cli] || { name: cli, version: null, validatedAt: null };
+  const installed = parseVersion(installedText);
+  const base = { cli, name: v.name, validated: v.version, validatedAt: v.validatedAt, installed, covers: v.covers || [] };
+  if (!v.version) return { ...base, status: 'unvalidated', message: `${v.name} ainda não foi validado com este app.` };
+  if (!installed) return { ...base, status: 'unknown', message: `Versão instalada do ${v.name} desconhecida; validado com ${v.version}.` };
+  const c = cmp(installed, v.version);
+  if (c === 0) return { ...base, status: 'validated', message: `${v.name} ${installed}: versão validada (${v.validatedAt}).` };
+  return {
+    ...base,
+    status: c > 0 ? 'newer' : 'older',
+    message: `${v.name} ${installed} instalado, mas o app foi validado com ${v.version} (${v.validatedAt}). O protocolo e os comportamentos observados podem ter mudado.`,
+  };
+}
+
+module.exports = { VALIDATED, parseVersion, checkVersion };

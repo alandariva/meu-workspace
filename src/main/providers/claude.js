@@ -17,6 +17,12 @@ const fs = require('fs');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
 const attach = require('../attachments');
 const { TOOL_NAMES: KB_TOOLS } = require('../kb/schema');
+const TM = require('../tool-modes/claude');
+const { VALIDATED } = require('../validated-versions');
+const toolModes = require('../tool-modes');
+const { findTranscriptFile } = require('../history/claude-history');
+
+const clip = (t, n) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}… [${(t.length - n).toLocaleString('pt-BR')} caracteres omitidos]` : t);
 
 const TASK_OUTPUT_TAIL = 64 * 1024;
 // Inline attachment limits: the API takes images up to 5 MB (base64), and the whole request must
@@ -47,6 +53,13 @@ class ClaudeProvider extends BaseProvider {
     this.contextWindow = null;
     this.lastCost = 0;
     this.needsRestart = false;
+    // Tool Execution Mode (see tool-modes/claude.js). sessionMode: the mode the CLI session
+    // started in (it keeps it when resumed); programs: REPL executions seen live, keyed by the
+    // model request that made them ("repl-msg:<message id>") until the transcript links them.
+    this.tm = {
+      requested: meta.toolMode || 'auto', sessionMode: null, effective: null, source: null, model: null, cliVersion: null,
+      file: null, tail: null, scan: null, linked: new Set(), programs: new Map(), virtualParent: new Map(), launched: null,
+    };
     this.turnSeq = 0;
     this.turnId = null;
     this.turnStartedAt = 0;
@@ -65,6 +78,11 @@ class ClaudeProvider extends BaseProvider {
     else if (mode) args.push('--permission-mode', mode);
     if (this.meta.model && this.meta.model !== 'default') args.push('--model', this.meta.model);
     if (this.meta.effort && this.meta.effort !== 'default') args.push('--effort', this.meta.effort);
+    // Code Mode can only be asked for through --settings in print mode. A resumed session keeps
+    // the mode it started in (the CLI refuses to resume a Code Mode session without it).
+    this.tm.launched = this.tm.sessionMode || this.tm.requested;
+    const tmSettings = TM.settingsFor(this.tm.launched);
+    if (tmSettings) args.push('--settings', JSON.stringify(tmSettings));
     if (this.meta.nativeId) {
       args.push('--resume', this.meta.nativeId);
       // The original is in use elsewhere (e.g. an open Claude Code window): continue in a copy.
@@ -98,6 +116,7 @@ class ClaudeProvider extends BaseProvider {
     if (this.alive()) return;
     this.lastCost = 0; // cost counters restart with each CLI process
     this.status('starting', 'Iniciando claude CLI…');
+    await this.readSessionToolMode();
     this.proc = this.spawnProcess(this.buildArgs(), {
       env: {
         // A form the agent shows can wait for the user for a long time.
@@ -115,6 +134,9 @@ class ClaudeProvider extends BaseProvider {
     });
     try {
       const init = await this.control({ subtype: 'initialize' }, 60000);
+      this.tm.cliVersion = init.claude_code_version || this.tm.cliVersion;
+      this.checkCliVersion(init.claude_code_version);
+      this.emitToolMode();
       this.event('info', {
         account: init.account ? {
           email: init.account.email,
@@ -325,6 +347,17 @@ class ClaudeProvider extends BaseProvider {
   async update(patch) {
     const prev = { ...this.meta };
     Object.assign(this.meta, patch);
+    if (patch.toolMode !== undefined && patch.toolMode !== this.tm.requested) {
+      this.tm.requested = patch.toolMode;
+      if (this.tm.sessionMode && this.meta.nativeId) {
+        // Locked: reported by emitToolMode; the preference applies to new sessions.
+      } else if (this.alive()) {
+        this.needsRestart = true;
+        this.event('notice', { level: 'info', text: `Modo de execução "${toolModes.label(patch.toolMode)}" será aplicado na próxima mensagem (o CLI é reiniciado).` });
+      }
+      this.emitToolMode();
+    }
+    if (patch.model !== undefined && patch.model !== prev.model) { this.tm.model = null; this.emitToolMode(); }
     if (!this.alive()) return;
     if (patch.model !== undefined && patch.model !== prev.model) {
       try {
@@ -347,6 +380,131 @@ class ClaudeProvider extends BaseProvider {
       this.needsRestart = true;
       this.event('notice', { level: 'info', text: `Esforço "${patch.effort}" será aplicado na próxima mensagem (o CLI é reiniciado com --resume).` });
     }
+  }
+
+  // ---- Tool Execution Mode -----------------------------------------------------------------
+
+  // Tool calls a REPL script makes reach the stream as synthetic tool_use blocks (`toolu_cc_*`)
+  // without a parent. They are attached to a REPL execution part of the model request that
+  // made the call ("repl-msg:<message id>"); the transcript gives the exact link at turn end.
+  event(kind, payload = {}) {
+    if (kind === 'tool.start' && TM.isVirtualToolId(payload.toolId) && !payload.parentToolId) {
+      let pid = this.tm.virtualParent.get(payload.toolId);
+      if (!pid) {
+        const msgId = payload.msgId || this.currentMsgId || 'm';
+        pid = `repl-msg:${msgId}`;
+        this.tm.virtualParent.set(payload.toolId, pid);
+        if (!this.tm.programs.has(pid)) {
+          this.tm.programs.set(pid, { startedAt: Date.now(), open: true, msgId });
+          super.event('tool.start', {
+            toolId: pid, name: 'REPL', category: 'program', programPending: true,
+            title: 'Code Mode · script REPL (JavaScript)', input: { code: null },
+          });
+          this.observeToolMode('code_only', 'chamadas virtuais (toolu_cc_*) no stream');
+        }
+      }
+      payload = { ...payload, parentToolId: pid };
+    }
+    super.event(kind, payload);
+  }
+
+  /** Ends the live REPL execution parts of requests other than `keepMsgId` (null: all). */
+  closePrograms(keepMsgId) {
+    for (const [pid, p] of this.tm.programs) {
+      if (!p.open || p.msgId === keepMsgId) continue;
+      p.open = false;
+      super.event('tool.end', { toolId: pid, output: '', isError: false, durationMs: Date.now() - p.startedAt, programPending: true });
+    }
+  }
+
+  /** The mode a resumed session started in, from the CLI's transcript (`repl-mode` records). */
+  async readSessionToolMode() {
+    if (!this.meta.nativeId || this.tm.file) return;
+    try {
+      const file = await findTranscriptFile(this.meta.nativeId, this.meta.cwd);
+      const { replMode, size } = await TM.initialScan(file);
+      this.tm.file = file;
+      this.tm.tail = new TM.JsonlTail(file);
+      this.tm.tail.offset = size;
+      this.tm.scan = { replMode, repl: new Map(), ranBy: new Map() };
+      this.tm.sessionMode = replMode === true ? 'code_only' : 'direct';
+      this.observeToolMode(this.tm.sessionMode, replMode === true ? 'transcript do CLI (registro repl-mode)' : 'transcript do CLI (sem registro repl-mode)');
+    } catch (e) { this.log('debug', `modo de execução: transcript não lido (${e.message})`); }
+  }
+
+  /**
+   * After a turn: reads the new transcript lines, learns the session's mode and emits
+   * `program.link` with each REPL execution's JavaScript, exact times, output and the calls it
+   * ran (`ranByToolUseId`).
+   */
+  async linkPrograms() {
+    if (!this.meta.nativeId) return;
+    if (!this.tm.file) {
+      this.tm.file = await findTranscriptFile(this.meta.nativeId, this.meta.cwd);
+      this.tm.tail = new TM.JsonlTail(this.tm.file);
+      this.tm.scan = { replMode: null, repl: new Map(), ranBy: new Map() };
+    }
+    const records = await this.tm.tail.read();
+    TM.scanTranscript(records, this.tm.scan);
+    if (!this.tm.sessionMode && (records.length || this.tm.scan.replMode !== null)) {
+      this.tm.sessionMode = this.tm.scan.replMode === true ? 'code_only' : 'direct';
+    }
+    if (this.tm.sessionMode) {
+      this.observeToolMode(this.tm.sessionMode, this.tm.scan.replMode === true ? 'transcript do CLI (registro repl-mode)' : 'transcript do CLI (sem registro repl-mode)');
+    }
+    const byMsg = new Map();
+    for (const call of this.tm.scan.repl.values()) {
+      if (this.tm.linked.has(call.id) || call.endedAt == null) continue;
+      this.tm.linked.add(call.id);
+      const k = call.messageId || call.id;
+      if (!byMsg.has(k)) byMsg.set(k, []);
+      byMsg.get(k).push(call);
+    }
+    for (const [msgId, calls] of byMsg) {
+      const pid = `repl-msg:${msgId}`;
+      const programs = calls.map((c) => ({
+        toolId: `repl:${c.id}`, replId: c.id, code: c.code, startedAt: c.startedAt, endedAt: c.endedAt,
+        durationMs: c.startedAt && c.endedAt ? c.endedAt - c.startedAt : null, isError: !!c.isError,
+        output: clip(c.output || '', 20000),
+        toolIds: [...this.tm.scan.ranBy].filter(([, by]) => by === c.id).map(([id]) => id),
+      }));
+      this.event('program.link', { provisionalId: this.tm.programs.has(pid) ? pid : null, programs });
+    }
+    this.emitToolMode();
+  }
+
+  observeToolMode(mode, source) {
+    if (this.tm.effective === mode && this.tm.source === source) return;
+    this.tm.effective = mode;
+    this.tm.source = source;
+    this.emitToolMode();
+  }
+
+  emitToolMode() {
+    const model = this.tm.model || (this.meta.model && this.meta.model !== 'default' ? this.meta.model : null);
+    const requested = this.tm.requested;
+    const caps = TM.capabilities(model, requested);
+    const sm = this.tm.sessionMode;
+    const locked = sm && this.meta.nativeId
+      ? `Esta sessão começou ${sm === 'code_only' ? 'em Code Mode' : 'com chamadas diretas'} e o Claude Code mantém esse modo ao retomá-la (comportamento validado no Claude Code ${VALIDATED.claude.version}). A preferência vale para novas sessões.`
+      : null;
+    const notes = [...caps.notes];
+    let overriddenBy = caps.overriddenBy || null;
+    if (locked && requested !== 'auto' && requested !== sm) {
+      overriddenBy = 'session';
+      notes.unshift(`Pedido: ${toolModes.label(requested)}; a sessão segue em ${toolModes.label(sm)}.`);
+    }
+    const programmatic = this.tm.effective === 'code_only';
+    this.event('toolmode', toolModes.state('claude', {
+      requested, model, modelLabel: caps.modelLabel, supported: caps.supported,
+      predicted: locked ? sm : caps.predicted, predictedReason: locked ? 'Modo fixado pela sessão.' : caps.predictedReason,
+      effective: this.tm.effective, effectiveSource: this.tm.source, overriddenBy, notes, locked,
+      grouping: programmatic ? (this.tm.linked.size ? 'exact' : 'live') : 'unavailable',
+      groupingNote: programmatic
+        ? 'Ao vivo, as chamadas de um script são agrupadas pela requisição do modelo que chamou o REPL (o stream não diz qual REPL as fez). No fim do turno o transcript do CLI dá o vínculo exato, o código e a duração de cada execução.'
+        : null,
+      mechanism: TM.MECHANISM, cliVersion: this.tm.cliVersion,
+    }));
   }
 
   async refresh() {
@@ -518,6 +676,10 @@ class ClaudeProvider extends BaseProvider {
           }
           this.meta.nativeId = m.session_id;
         }
+        this.tm.model = m.model || this.tm.model;
+        this.tm.cliVersion = m.claude_code_version || this.tm.cliVersion;
+        if (m.claude_code_version) this.checkCliVersion(m.claude_code_version);
+        this.emitToolMode();
         this.event('info', {
           nativeId: m.session_id, model: m.model, cwd: m.cwd, version: m.claude_code_version,
           tools: m.tools || [], permissionMode: m.permissionMode, apiKeySource: m.apiKeySource,
@@ -705,6 +867,7 @@ class ClaudeProvider extends BaseProvider {
           this.event('turn.start', { turnId: this.turnId, external: true });
         }
         this.currentMsgId = msg.id || m.api_message_id || `m${Date.now()}`;
+        if (!parentToolId) this.closePrograms(this.currentMsgId);
         this.msg(this.currentMsgId);
         const u = msg.usage || {};
         const ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -730,7 +893,7 @@ class ClaudeProvider extends BaseProvider {
         } else if (cb.type === 'tool_use' || cb.type === 'server_tool_use' || cb.type === 'mcp_tool_use') {
           this.blocks.set(key, { blockId: key, type: 'tool', toolId: cb.id, partial: '' });
           this.toolNames.set(cb.id, cb.name);
-          this.event('tool.start', { toolId: cb.id, name: cb.name, input: cb.input && Object.keys(cb.input).length ? cb.input : null, category: toolKind(cb.name), parentToolId, server: cb.type === 'server_tool_use' });
+          this.event('tool.start', { toolId: cb.id, name: cb.name, input: cb.input && Object.keys(cb.input).length ? cb.input : null, category: toolKind(cb.name), parentToolId, server: cb.type === 'server_tool_use', msgId });
           if (!parentToolId) this.status('tool', `Preparando ${cb.name}…`);
         } else {
           this.log('debug', `content_block não mapeado: ${cb.type}`);
@@ -801,7 +964,7 @@ class ClaudeProvider extends BaseProvider {
     for (const c of msg.content || []) {
       if (c.type === 'tool_use' || c.type === 'server_tool_use' || c.type === 'mcp_tool_use') {
         this.toolNames.set(c.id, c.name);
-        this.event('tool.start', { toolId: c.id, name: c.name, input: c.input, title: toolTitle(c.name, c.input), category: toolKind(c.name), parentToolId });
+        this.event('tool.start', { toolId: c.id, name: c.name, input: c.input, title: toolTitle(c.name, c.input), category: toolKind(c.name), parentToolId, msgId });
         if (!parentToolId) this.status('tool', `Executando ${toolTitle(c.name, c.input)}`);
         if (c.name === 'TodoWrite' && Array.isArray(c.input?.todos)) {
           this.event('plan', { steps: c.input.todos.map((t) => ({ text: t.content || t.activeForm, status: t.status })) });
@@ -877,6 +1040,8 @@ class ClaudeProvider extends BaseProvider {
 
   onResult(m) {
     this.busy = false;
+    this.closePrograms(null);
+    setTimeout(() => { this.linkPrograms().catch((e) => this.log('debug', `tool mode: vínculo REPL: ${e.message}`)); }, 400);
     const model = Object.keys(m.modelUsage || {})[0];
     const mu = model ? m.modelUsage[model] : null;
     if (mu?.contextWindow) this.contextWindow = mu.contextWindow;

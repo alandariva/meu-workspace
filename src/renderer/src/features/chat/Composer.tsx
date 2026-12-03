@@ -7,10 +7,11 @@ import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { Command, CommandItem, CommandList } from '@/components/ui/command';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { CornerDownLeft, ListPlus, Lightbulb, Paperclip, Square, Zap } from 'lucide-react';
+import { CornerDownLeft, ListPlus, Lightbulb, Lock, Paperclip, Square, TriangleAlert, Zap } from 'lucide-react';
 import * as A from '@/store/actions';
 import { useApp } from '@/store/app-store';
-import type { SessionState } from '@/store/types';
+import type { SessionState, ToolModeId } from '@/store/types';
+import { TOOL_MODE_HINT, TOOL_MODE_LABEL, TOOL_MODE_PROVIDERS, TOOL_MODE_SHORT } from '@/lib/toolmode';
 import { DEFAULT_MODELS, EFFORTS, fmtTokens, PERMISSION_MODES, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { isBusy } from '@/store/queue';
@@ -35,6 +36,39 @@ function BarSelect({ value, options, onChange, title, className }: { value: stri
         {opts.map((o) => <SelectItem key={o.id} value={o.id} className="text-xs">{o.label}</SelectItem>)}
       </SelectContent>
     </Select>
+  );
+}
+
+/**
+ * Tool Execution Mode: the requested mode (only the ones this agent and model support) and the
+ * effective one, observed from the CLI. Notes (overrides, restrictions) are in the tooltip and in
+ * the inspector.
+ */
+function ToolModeSelect({ s }: { s: SessionState }) {
+  const tm = s.toolMode;
+  const requested: ToolModeId = tm?.requested || s.meta.toolMode || 'auto';
+  const supported = tm?.supported?.length ? tm.supported : [{ id: requested }];
+  const opts = supported.map((o) => ({ id: o.id, label: `ferramentas: ${TOOL_MODE_LABEL[o.id]}` }));
+  if (!opts.some((o) => o.id === requested)) opts.push({ id: requested, label: `ferramentas: ${TOOL_MODE_LABEL[requested]} (não suportado)` });
+  const eff = tm?.effective || s.meta.toolModeEffective || null;
+  const attention = !!tm?.overriddenBy || (!!eff && requested !== 'auto' && eff !== requested);
+  const tip = [
+    `Modo de execução de ferramentas — pedido: ${TOOL_MODE_LABEL[requested]} (${TOOL_MODE_HINT[requested]})`,
+    `Efetivo: ${eff ? TOOL_MODE_LABEL[eff] : 'ainda não observado'}${tm?.effectiveSource ? ` — ${tm.effectiveSource}` : ''}`,
+    ...supported.filter((o) => o.note).map((o) => `• ${TOOL_MODE_LABEL[o.id]}: ${o.note}`),
+    ...(tm?.locked ? [tm.locked] : []),
+    ...(tm?.notes || []),
+    tm ? '' : 'O agente informa os modos suportados quando o CLI inicia.',
+    'A preferência é salva por provedor; detalhes e métricas no inspetor.',
+  ].filter(Boolean).join('\n');
+  return (
+    <span className="flex items-center gap-1" title={tip}>
+      <BarSelect value={requested} options={opts} title={tip} onChange={(v) => { void A.setToolMode(v as ToolModeId); }} />
+      <span className={cn('flex items-center gap-1 text-[11px] whitespace-nowrap', attention ? 'text-warn' : 'text-muted-foreground')}>
+        {tm?.locked ? <Lock className="size-3" /> : attention ? <TriangleAlert className="size-3" /> : null}
+        efetivo: {eff ? TOOL_MODE_SHORT[eff] : '—'}
+      </span>
+    </span>
   );
 }
 
@@ -283,6 +317,7 @@ export function Composer({ s }: { s: SessionState }) {
             options={PERMISSION_MODES}
             onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
           />
+          {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}
           <span className="flex-1" />
           <ContextMini s={s} />
           {busy ? (

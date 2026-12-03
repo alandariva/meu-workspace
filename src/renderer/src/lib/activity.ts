@@ -44,6 +44,7 @@ export function segmentParts(parts: Part[]): Segment[] {
 /** Activity kinds, in display order, with singular / plural labels. */
 export const ACTIVITY_KINDS = [
   { id: 'thinking', one: 'raciocínio', many: 'raciocínios' },
+  { id: 'program', one: 'execução programática', many: 'execuções programáticas' },
   { id: 'bash', one: 'comando', many: 'comandos' },
   { id: 'read', one: 'leitura', many: 'leituras' },
   { id: 'edit', one: 'edição', many: 'edições' },
@@ -60,6 +61,19 @@ export function activityKind(p: Activity): ActivityKind {
   if (p.type === 'thinking') return 'thinking';
   const c = p.category || 'other';
   return (ACTIVITY_KINDS.some((k) => k.id === c) ? c : 'other') as ActivityKind;
+}
+
+/** Tool calls a programmatic execution made (its children). */
+export const programCalls = (p: Part): ToolPart[] => (p.type === 'tool' && p.category === 'program' ? (p.children || []).filter((c): c is ToolPart => c.type === 'tool') : []);
+
+/** Relevant errors among parts, including the calls made inside programmatic executions. */
+export function relevantErrors(parts: Part[]): ToolPart[] {
+  const out: ToolPart[] = [];
+  for (const p of parts) {
+    if (isRelevantError(p)) out.push(p);
+    for (const c of programCalls(p)) if (isRelevantError(c)) out.push(c);
+  }
+  return out;
 }
 
 /**
@@ -105,7 +119,9 @@ export function summarizeGroup(parts: Activity[], now = Date.now(), waitingTools
   let interrupted = false;
   let current: string | null = null;
   const errors: ToolPart[] = [];
+  let calls = 0;
   for (const p of parts) {
+    calls += programCalls(p).length;
     const k = activityKind(p);
     n.set(k, (n.get(k) || 0) + 1);
     start = Math.min(start, p.startedAt);
@@ -116,11 +132,12 @@ export function summarizeGroup(parts: Activity[], now = Date.now(), waitingTools
       if (p.type === 'tool' && waitingTools?.has(p.toolId)) waiting = true;
     }
     if (p.interrupted) interrupted = true;
-    if (isRelevantError(p)) errors.push(p);
+    errors.push(...relevantErrors([p]));
   }
   const counts = ACTIVITY_KINDS.filter((k) => n.has(k.id)).map((k) => {
     const c = n.get(k.id)!;
-    return { id: k.id, n: c, label: `${c} ${c === 1 ? k.one : k.many}` };
+    const extra = k.id === 'program' ? ` (${calls} ${calls === 1 ? 'chamada' : 'chamadas'})` : '';
+    return { id: k.id, n: c, label: `${c} ${c === 1 ? k.one : k.many}${extra}` };
   });
   if (ongoing) { running = true; end = now; }
   const status: GroupStatus = waiting ? 'waiting' : running ? 'running' : errors.length ? 'error' : interrupted ? 'interrupted' : 'ok';

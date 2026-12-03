@@ -16,7 +16,7 @@
     "dist:dir": "vite build && electron-builder --win --dir",
     "dist:linux": "vite build && electron-builder --linux",
     "dist:linux:dir": "vite build && electron-builder --linux --dir",
-    "check": "node --check src/main/main.js && node test/selftest.js && node test/api-provider.test.js && node test/bridge.test.js && node --no-warnings test/a2ui-model.test.mjs && node --no-warnings test/a2ui-convert.test.mjs && node --no-warnings test/projects.test.mjs && node test/codex-history.test.js && node test/claude-history.test.js && node --no-warnings test/session-reducer.test.mjs && node --no-warnings test/activity.test.mjs && node test/terminal.test.js && node test/kb.test.js"
+    "check": "node --check src/main/main.js && node test/selftest.js && node test/api-provider.test.js && node test/bridge.test.js && node --no-warnings test/a2ui-model.test.mjs && node --no-warnings test/a2ui-convert.test.mjs && node --no-warnings test/projects.test.mjs && node test/codex-history.test.js && node test/claude-history.test.js && node --no-warnings test/session-reducer.test.mjs && node --no-warnings test/activity.test.mjs && node test/tool-modes.test.js && node test/validated-versions.test.js && node test/terminal.test.js && node test/kb.test.js"
   },
   "build": {
     "appId": "com.minhaworkspace.app",

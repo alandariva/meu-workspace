@@ -3,7 +3,7 @@
 // stderr, subagent activity, id).
 import { memo, useState, type ReactNode } from 'react';
 import {
-  Bot, Brain, Check, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
+  Bot, Brain, Braces, Check, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
   SquareTerminal, Wrench, X, type LucideIcon,
 } from 'lucide-react';
 import * as A from '@/store/actions';
@@ -18,7 +18,7 @@ import { sessions, useApp } from '@/store/app-store';
 const OUTPUT_LIMIT = 30000;
 
 export const CATEGORY_ICON: Record<string, LucideIcon> = {
-  bash: SquareTerminal, edit: FilePen, read: FileText, search: Search, web: Globe, task: Bot, plan: ListChecks, mcp: Plug, other: Wrench,
+  bash: SquareTerminal, edit: FilePen, read: FileText, search: Search, web: Globe, task: Bot, plan: ListChecks, mcp: Plug, other: Wrench, program: Braces,
 };
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -186,8 +186,74 @@ function ChildRow({ c }: { c: Part }) {
   );
 }
 
+/** Tool calls by name, e.g. "Bash ×2, Read". */
+function callsSummary(calls: ToolPart[]) {
+  const n = new Map<string, number>();
+  for (const c of calls) n.set(c.name || 'ferramenta', (n.get(c.name || 'ferramenta') || 0) + 1);
+  return [...n].map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(', ');
+}
+
+/**
+ * A programmatic execution (Codex `exec` cell / Claude REPL script): the JavaScript the model
+ * wrote, its output, and the tool calls it made, grouped inside it (always listed).
+ */
+const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: number }) {
+  const key = `prog:${part.toolId}`;
+  const [open, setOpen] = useState(() => openState.get(key) ?? false);
+  const toggle = () => { const o = !open; openState.set(key, o); setOpen(o); };
+  const calls = (part.children || []).filter((c): c is ToolPart => c.type === 'tool');
+  const code = typeof part.input?.code === 'string' ? part.input.code : null;
+  const dur = part.done ? part.durationMs : Date.now() - part.startedAt;
+  const failed = calls.filter((c) => c.isError && !c.interrupted).length;
+  return (
+    <div className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-[#3b3470]')}>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        title={open ? 'Esconder o código e a saída' : 'Ver o código JavaScript e a saída do script'}
+        className="grid w-full grid-cols-[14px_16px_minmax(0,1fr)_auto] items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px] select-none hover:bg-surface-2"
+      >
+        <ChevronRight className={cn('size-3.5 text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <Braces className={cn('size-4', part.isError ? 'text-err' : 'text-think')} />
+        <span className="truncate text-text-2">
+          <b className={cn('mr-1.5 font-semibold', part.isError ? 'text-err' : 'text-think')}>Execução programática</b>
+          <span className="text-muted-foreground">{part.name === 'exec' ? 'Codex · célula exec' : 'Claude Code · REPL'} · {calls.length} {calls.length === 1 ? 'chamada' : 'chamadas'}{calls.length ? `: ${callsSummary(calls)}` : ''}</span>
+        </span>
+        <span className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+          {part.programPending ? <Pill title="Agrupado pela requisição do modelo que chamou o REPL; o vínculo exato chega do transcript do CLI no fim do turno">ao vivo</Pill> : null}
+          {failed ? <Pill tone="err">{failed} {failed === 1 ? 'falhou' : 'falharam'}</Pill> : null}
+          {dur != null && <span className="tabular-nums">{fmtMs(dur)}</span>}
+          {!part.done ? <Spinner /> : part.interrupted ? <Pill tone="warn">interrompido</Pill> : part.isError ? <Pill tone="err">erro</Pill> : <Pill tone="ok">ok</Pill>}
+        </span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2 border-t border-border px-2.5 py-2">
+          <Section label="Código (JavaScript)">
+            {code ? <CodeBox text={code} /> : <div className="text-[12px] text-muted-foreground">O código aparece quando o turno termina (vem do transcript do CLI).</div>}
+          </Section>
+          {part.done && part.output ? <Section label={part.isError ? 'Erro' : 'Saída do script'}><CodeBox text={truncate(part.output, OUTPUT_LIMIT)} err={part.isError} /></Section> : null}
+          <div className="font-mono text-[11px] text-muted-foreground">id: {part.toolId}</div>
+        </div>
+      )}
+      {calls.length ? (
+        <div className="border-t border-border bg-surface-1/60 py-0.5 pr-1.5 pl-3">
+          <div className="border-l-2 border-[#3b3470] pl-2">
+            {calls.map((c) => <ToolCard key={c.toolId} part={c} v={c.v} />)}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
 /** One tool call. `v` is the part version: the card re-renders only when it changes. */
 export const ToolCard = memo(function ToolCard({ part, v }: { part: ToolPart; v: number }) {
+  if (part.category === 'program') return <ProgramCard part={part} v={v} />;
+  return <ToolCallCard part={part} v={v} />;
+});
+
+const ToolCallCard = memo(function ToolCallCard({ part, v }: { part: ToolPart; v: number }) {
   const [open, setOpenState] = useState(() => openState.get(part.toolId) ?? false);
   const toggle = () => { const o = !open; openState.set(part.toolId, o); setOpenState(o); };
   const Icon = CATEGORY_ICON[part.category || 'other'] || Wrench;

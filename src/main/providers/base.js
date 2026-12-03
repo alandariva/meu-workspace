@@ -27,11 +27,17 @@
 //   log               { level, source, text } -> shown in the logs drawer
 //   raw               { dir: 'in'|'out'|'err', line } -> every protocol line, verbatim
 //   exit              { code, signal }
+//   toolmode          Tool Execution Mode state (see tool-modes/index.js): requested / effective / supported...
+//   program.link      { provisionalId, programs: [{ toolId, code, startedAt, endedAt, durationMs, isError, output, toolIds }] }
+//                     the exact programmatic executions behind a provisional 'program' part (Claude)
+// A programmatic execution (Codex `exec` cell, Claude REPL script) is a tool part with
+// category 'program'; the tool calls it makes carry its id as parentToolId.
 
 const { EventEmitter } = require('events');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { checkVersion } = require('../validated-versions');
 
 // Splits a stream into lines in linear time: only the new chunk is searched for '\n' and a
 // partial line is kept as a list of pieces (re-scanning one growing string was quadratic —
@@ -129,6 +135,20 @@ class BaseProvider extends EventEmitter {
 
   log(level, text, source = this.meta.provider) {
     this.event('log', { level, source, text: String(text) });
+  }
+
+  /**
+   * The CLI reported its version: once per process, a warning in the session when it is not
+   * the one this app was validated with (src/main/validated-versions.js).
+   */
+  checkCliVersion(text) {
+    const r = checkVersion(this.meta.provider, text);
+    if (!r.installed || this.versionChecked === r.installed) return r;
+    this.versionChecked = r.installed;
+    this.event('info', { versionCheck: r });
+    if (r.status === 'newer' || r.status === 'older' || r.status === 'unvalidated') this.event('notice', { level: 'warn', text: r.message });
+    this.log(r.status === 'validated' ? 'info' : 'warn', r.message, 'versão');
+    return r;
   }
 
   raw(dir, line) {

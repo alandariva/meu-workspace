@@ -10,6 +10,8 @@
 
 const { BaseProvider, toolKind } = require('./base');
 const attach = require('../attachments');
+const TMC = require('../tool-modes/codex');
+const toolModes = require('../tool-modes');
 const BACKGROUND_POLL_MS = 2000;
 
 // UI permission mode -> Codex approval policy + sandbox.
@@ -69,7 +71,21 @@ class CodexProvider extends BaseProvider {
     this.backgroundPoll = null;
     this.backgroundRefresh = null;
     this.backgroundRefreshRequested = false;
+    // Tool Execution Mode (see tool-modes/codex.js). cells: `exec` executions (Code Mode) by
+    // call id; openCell: the one whose tool calls are arriving now.
+    this.tm = {
+      requested: meta.toolMode || 'auto', model: null, effective: null, source: null, launchedArgs: [],
+      rawEvents: false, rolloutPath: null, cliVersion: null, tail: null, cells: new Map(), openCell: null, needsRestart: false, respawned: false,
+    };
   }
+
+  /** Model the next turn runs with: the session's choice, or the one the thread resolved. */
+  toolModeModel() {
+    if (this.meta.model && this.meta.model !== 'default') return this.meta.model;
+    return this.tm.model || this.meta.resolvedModel || null;
+  }
+
+  toolModeArgs() { return TMC.launchArgs(this.tm.requested, this.toolModeModel()); }
 
   alive() {
     return this.proc && this.proc.exitCode === null && !this.proc.killed;
@@ -99,7 +115,8 @@ class CodexProvider extends BaseProvider {
     if (this.alive() && this.threadId) return;
     this.status('starting', 'Iniciando codex app-server…');
     if (!this.alive()) {
-      this.proc = this.spawnProcess(['app-server', ...this.uiServerArgs()], {
+      this.tm.launchedArgs = this.toolModeArgs();
+      this.proc = this.spawnProcess(['app-server', ...this.uiServerArgs(), ...this.tm.launchedArgs], {
         onLine: (msg) => this.onMessage(msg),
         onExit: (code) => this.onExit(code),
       });
@@ -109,6 +126,8 @@ class CodexProvider extends BaseProvider {
       });
       this.notify('initialized');
       this.event('info', { userAgent: init.userAgent, codexHome: init.codexHome, platform: init.platformOs });
+      // userAgent: "<client>/<codex version> (...)".
+      this.tm.cliVersion = this.checkCliVersion(init.userAgent).installed || this.tm.cliVersion;
       const [acct, limits, models, sandbox] = await Promise.allSettled([
         this.rpc('account/read', {}),
         this.rpc('account/rateLimits/read', {}),
@@ -162,8 +181,23 @@ class CodexProvider extends BaseProvider {
         this.threadId = null;
       }
     }
-    if (!res) res = await this.rpc('thread/start', common);
+    // experimentalRawEvents: the exposed tools and each Code Mode `exec` cell arrive as raw
+    // items (thread/start only; resumed threads go without, see tool-modes/codex.js).
+    this.tm.rawEvents = false;
+    if (!res) { res = await this.rpc('thread/start', { ...common, experimentalRawEvents: true }); this.tm.rawEvents = true; }
     this.threadId = res.thread.id;
+    this.tm.model = res.model || this.tm.model;
+    this.tm.rolloutPath = res.thread.path || null;
+    this.emitToolMode();
+    if (!this.tm.rawEvents) this.readRolloutToolMode(true);
+    else if (!this.tm.respawned && this.toolModeArgs().join(' ') !== this.tm.launchedArgs.join(' ')) {
+      // The default model is only known now and needs other flags: restart before any turn.
+      this.tm.respawned = true;
+      this.log('info', `modo de execução: reiniciando o app-server com ${this.toolModeArgs().join(' ') || 'sem flags'} para ${this.tm.model}`);
+      this.threadId = null;
+      await this.restartProcess();
+      return;
+    }
     this.meta.nativeId = this.threadId;
     this.event('info', {
       nativeId: this.threadId, model: res.model, cwd: res.cwd, provider: res.modelProvider,
@@ -201,7 +235,7 @@ class CodexProvider extends BaseProvider {
       this.busy = false;
       this.event('turn.end', { turnId: this.turnId, isError: true, error: `app-server encerrou (code=${code})` });
     }
-    if (!this.disposed) this.status('stopped', `app-server encerrado (code=${code}). Será reiniciado no próximo envio.`);
+    if (!this.disposed && !this.restarting) this.status('stopped', `app-server encerrado (code=${code}). Será reiniciado no próximo envio.`);
   }
 
   async dispose() {
@@ -301,6 +335,7 @@ class CodexProvider extends BaseProvider {
   }
 
   async send(text, attachments = []) {
+    if (this.tm.needsRestart && this.alive()) await this.restartProcess();
     if (!this.alive() || !this.threadId) await this.start();
     this.busy = true;
     const mode = MODES[this.meta.permissionMode] || MODES.ask;
@@ -369,6 +404,135 @@ class CodexProvider extends BaseProvider {
     if (patch.model || patch.effort || patch.permissionMode) {
       this.event('notice', { level: 'info', text: 'Configuração aplicada a partir do próximo turno.' });
     }
+    if (patch.toolMode !== undefined) this.tm.requested = patch.toolMode;
+    if (patch.toolMode !== undefined || patch.model !== undefined) {
+      if (this.alive() && this.toolModeArgs().join(' ') !== this.tm.launchedArgs.join(' ')) {
+        this.tm.needsRestart = true;
+        this.event('notice', {
+          level: 'info',
+          text: `Modo de execução "${toolModes.label(this.tm.requested)}": o app-server será reiniciado na próxima mensagem e a thread retomada (feature flags valem para o processo). Threads retomadas não enviam os itens brutos: o agrupamento por execução fica indisponível nesta sessão.`,
+        });
+      }
+      this.emitToolMode();
+    }
+  }
+
+  async restartProcess() {
+    this.tm.needsRestart = false;
+    const old = this.proc;
+    this.restarting = true;
+    this.proc = null;
+    if (old && old.exitCode === null) {
+      await new Promise((resolve) => {
+        old.once('exit', resolve);
+        try { old.kill(); } catch { resolve(); }
+        setTimeout(resolve, 3000);
+      });
+    }
+    this.restarting = false;
+    await this.start();
+  }
+
+  // ---- Tool Execution Mode -----------------------------------------------------------------
+
+  // Items that run while an `exec` cell is open were called by its JavaScript.
+  event(kind, payload = {}) {
+    if (kind === 'tool.start' && this.tm?.openCell && !payload.parentToolId && payload.category !== 'program') {
+      payload = { ...payload, parentToolId: this.tm.openCell.toolId };
+    }
+    super.event(kind, payload);
+  }
+
+  /** rawResponseItem/completed (threads started with experimentalRawEvents). */
+  onRawItem(item) {
+    if (item.type === 'additional_tools') {
+      const names = TMC.flattenTools(item.tools);
+      const c = TMC.classifyExposure(names);
+      this.observeToolMode(c.mode, `ferramentas expostas ao modelo: ${names.length} (${c.work.length ? `diretas: ${c.work.slice(0, 6).join(', ')}${c.work.length > 6 ? '…' : ''}` : 'só exec/wait e interação'})`);
+      return;
+    }
+    if (item.type === 'custom_tool_call' && item.name === 'exec') {
+      const toolId = `cell:${item.call_id || item.id}`;
+      const cell = { toolId, callId: item.call_id, startedAt: Date.now(), yielded: false };
+      this.tm.cells.set(item.call_id, cell);
+      this.tm.openCell = cell;
+      this.observeToolMode(this.tm.effective === 'hybrid' ? 'hybrid' : 'code_only', this.tm.source || 'célula exec (Code Mode) no stream');
+      this.event('tool.start', {
+        toolId, name: 'exec', category: 'program', title: 'Code Mode · célula exec (JavaScript)',
+        input: { code: typeof item.input === 'string' ? item.input : JSON.stringify(item.input ?? '') },
+      });
+      this.status('tool', 'Executando script (Code Mode)…');
+      return;
+    }
+    if ((item.type === 'custom_tool_call' || item.type === 'function_call') && item.name === 'wait') {
+      // `wait` resumes a cell that yielded: its tool calls belong to that cell again.
+      const y = [...this.tm.cells.values()].reverse().find((c) => c.yielded);
+      if (y) this.tm.openCell = y;
+      return;
+    }
+    if (item.type === 'custom_tool_call_output' || item.type === 'function_call_output') {
+      const cell = this.tm.cells.get(item.call_id);
+      const target = cell || (this.tm.openCell?.yielded ? this.tm.openCell : null);
+      if (!target) return;
+      const r = TMC.parseExecOutput(item.output);
+      if (r.status === 'running') { target.yielded = true; if (this.tm.openCell === target) this.tm.openCell = null; return; }
+      this.closeCell(target, r);
+    }
+  }
+
+  closeCell(cell, r = {}) {
+    this.tm.cells.delete(cell.callId);
+    if (this.tm.openCell === cell) this.tm.openCell = null;
+    this.event('tool.end', {
+      toolId: cell.toolId, output: r.text ? r.text.slice(0, 20000) : (r.first || ''), isError: r.status === 'failed',
+      durationMs: r.wallMs ?? Date.now() - cell.startedAt, interrupted: !!r.interrupted,
+    });
+  }
+
+  /** Exposed tools of a resumed thread, from its rollout file (first call: whole file). */
+  async readRolloutToolMode(initial = false) {
+    const file = this.tm.rolloutPath;
+    if (!file) return;
+    try {
+      let names = null;
+      if (initial || !this.tm.tail) {
+        names = await TMC.readRolloutExposure(file);
+        this.tm.tail = new TMC.JsonlTail(file);
+        try { this.tm.tail.offset = (await require('fs').promises.stat(file)).size; } catch { /* new file */ }
+      } else {
+        for (const r of await this.tm.tail.read()) if (r?.payload?.type === 'additional_tools') names = TMC.flattenTools(r.payload.tools);
+      }
+      if (names) {
+        const c = TMC.classifyExposure(names);
+        this.observeToolMode(c.mode, `rollout da thread: ${names.length} ferramentas expostas (${c.work.length ? `diretas: ${c.work.slice(0, 6).join(', ')}` : 'só exec/wait e interação'})`);
+      }
+    } catch (e) { this.log('debug', `modo de execução: rollout não lido (${e.message})`); }
+  }
+
+  observeToolMode(mode, source) {
+    if (this.tm.effective === mode && this.tm.source === source) return;
+    this.tm.effective = mode;
+    this.tm.source = source;
+    this.emitToolMode();
+  }
+
+  emitToolMode() {
+    const model = this.toolModeModel();
+    const caps = TMC.capabilities(model, this.tm.requested);
+    const programmatic = this.tm.effective === 'code_only' || this.tm.effective === 'hybrid';
+    this.event('toolmode', toolModes.state('codex', {
+      requested: this.tm.requested, model, modelLabel: caps.modelLabel, supported: caps.supported,
+      predicted: caps.predicted, predictedReason: caps.predictedReason,
+      effective: this.tm.effective, effectiveSource: this.tm.source, overriddenBy: caps.overriddenBy || null, notes: caps.notes,
+      locked: null,
+      grouping: !programmatic ? 'unavailable' : this.tm.rawEvents ? 'exact' : 'unavailable',
+      groupingNote: programmatic
+        ? (this.tm.rawEvents
+          ? 'Cada célula exec (o JavaScript que o modelo escreveu) agrupa as chamadas que ela fez; os itens brutos vêm do app-server (experimentalRawEvents).'
+          : 'Thread retomada: o app-server só envia os itens brutos em thread/start, então as chamadas não podem ser agrupadas por célula nesta sessão.')
+        : null,
+      mechanism: TMC.MECHANISM, cliVersion: this.tm.cliVersion || TMC.catalog().clientVersion,
+    }));
   }
 
   // Full MCP server list for this thread: runtime state, auth, tool count and errors.
@@ -612,6 +776,8 @@ class CodexProvider extends BaseProvider {
       case 'turn/completed': {
         const t = p.turn || {};
         this.busy = false;
+        for (const cell of [...this.tm.cells.values()]) this.closeCell(cell, { first: t.status === 'interrupted' ? 'Interrompida com o turno.' : '', interrupted: t.status === 'interrupted' });
+        if (!this.tm.rawEvents) this.readRolloutToolMode(false);
         this.event('turn.end', {
           turnId: t.id, durationMs: t.durationMs, stopReason: t.status,
           isError: t.status === 'failed', error: t.error?.message || null,
@@ -623,6 +789,8 @@ class CodexProvider extends BaseProvider {
         this.refreshBackgroundTerminals();
         return;
       }
+      case 'rawResponseItem/completed':
+        return this.onRawItem(p.item || {});
       case 'thread/status/changed':
         if (p.status?.type === 'systemError') this.status('error', 'Erro de sistema na thread');
         return;
