@@ -1,4 +1,4 @@
-# Minha Workspace
+# Meu Workspace
 
 IDE desktop (Electron) para trabalhar com as suas **assinaturas** do Claude, do ChatGPT e do Google — no estilo do Claude Code desktop — com foco em **mostrar tudo o que está acontecendo**: raciocínio ao vivo, cada ferramenta com entrada e saída, janela de contexto por categoria, tokens, limites do plano e o tráfego bruto do protocolo.
 
@@ -29,7 +29,7 @@ Só abre **uma instância por pasta de dados**: abrir de novo traz a janela exis
 ### Gerar o executável (Windows)
 
 ```powershell
-npm run dist       # instalador (Minha Workspace-Setup-x.y.z.exe) + versão portátil, em release/
+npm run dist       # instalador (Meu Workspace-Setup-x.y.z.exe) + versão portátil, em release/
 npm run dist:dir   # só a pasta release/win-unpacked, sem instalador (mais rápido para testar)
 ```
 
@@ -64,11 +64,11 @@ npm install -g @google/gemini-cli                # Gemini; depois rode `gemini`
 Gerar os pacotes (rode **no Linux**: o `node-pty` compilado na instalação é o que vai no pacote; não dá para gerar o pacote Linux a partir do Windows):
 
 ```bash
-npm run dist:linux       # release/minha-workspace-x.y.z-x86_64.AppImage + release/minha-workspace_x.y.z_amd64.deb
+npm run dist:linux       # release/meu-workspace-x.y.z-x86_64.AppImage + release/meu-workspace_x.y.z_amd64.deb
 npm run dist:linux:dir   # só a pasta release/linux-unpacked (mais rápido para testar)
 ```
 
-- **.deb**: `sudo apt install ./release/minha-workspace_*.deb`. Instala em `/opt/Minha Workspace`, cria o atalho no menu (categoria Desenvolvimento) e o perfil do AppArmor que o sandbox do Chromium precisa no Ubuntu 24.04+.
+- **.deb**: `sudo apt install ./release/meu-workspace_*.deb`. Instala em `/opt/Meu Workspace`, cria o atalho no menu (categoria Desenvolvimento) e o perfil do AppArmor que o sandbox do Chromium precisa no Ubuntu 24.04+.
 - **AppImage**: `chmod +x` e execute. Precisa da FUSE 2 (`sudo apt install libfuse2t64`, ou `libfuse2` no Ubuntu 22.04). Sem ela, rode com `--appimage-extract-and-run`. Se o Ubuntu 24.04+ recusar o sandbox do Chromium (erro de `chrome-sandbox`/user namespaces), use o .deb ou rode com `--no-sandbox`.
 - Aberto pelo menu do desktop, o app não herda o `PATH` do terminal. Por isso ele lê o `PATH` do seu shell de login (`$SHELL -ilc`), e os CLIs instalados em `~/.local/bin`, nvm, volta etc. são encontrados. Se mesmo assim algum CLI não aparecer, informe o caminho em Configurações.
 - O terminal integrado usa o `$SHELL` (ou bash). "Abrir pasta" usa o gerenciador de arquivos padrão (`xdg-open`).
@@ -331,7 +331,7 @@ No Codex, o app acompanha os avisos `mcpServer/startupStatus/updated` e mostra q
 
 ## Onde ficam os dados
 
-Na pasta de dados do app (`%APPDATA%\Minha Workspace`):
+Na pasta de dados do app (`%APPDATA%\Meu Workspace`):
 - `sessions\<id>.json`: metadados e transcrição de cada sessão.
 - `logs\<id>.jsonl`: todo o tráfego bruto do protocolo.
 - `settings.json`: pastas recentes e caminhos personalizados dos CLIs.

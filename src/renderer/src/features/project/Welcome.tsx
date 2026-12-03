@@ -36,7 +36,7 @@ export function Welcome() {
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto mt-[8vh] max-w-[720px] px-6 pb-10 text-text-2">
-        <h1 className="mb-1.5 text-[22px] font-semibold text-foreground">Minha Workspace</h1>
+        <h1 className="mb-1.5 text-[22px] font-semibold text-foreground">Meu Workspace</h1>
         <p>
           Uma IDE para trabalhar com as suas assinaturas do Claude, ChatGPT e Google através dos CLIs oficiais — mostrando tudo:
           raciocínio, ferramentas, contexto, tokens e limites do plano.

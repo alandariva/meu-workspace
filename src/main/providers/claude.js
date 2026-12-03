@@ -239,7 +239,7 @@ class ClaudeProvider extends BaseProvider {
     const res = await this.control({
       subtype: 'remote_control',
       enabled: !!enabled,
-      ...(enabled ? { name: this.meta.title && this.meta.title !== 'Nova sessão' ? `Minha Workspace · ${this.meta.title}`.slice(0, 80) : 'Minha Workspace' } : {}),
+      ...(enabled ? { name: this.meta.title && this.meta.title !== 'Nova sessão' ? `Meu Workspace · ${this.meta.title}`.slice(0, 80) : 'Meu Workspace' } : {}),
     }, 30000);
     this.remote = { ...(this.remote || {}), enabled: !!enabled, url: enabled ? res.session_url || null : null, bridgeSessionId: enabled ? res.bridge_session_id || null : null, state: enabled ? (this.remote?.state === 'connected' ? 'connected' : 'ready') : 'off' };
     this.event('remote', { ...this.remote });

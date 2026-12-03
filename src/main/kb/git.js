@@ -6,8 +6,8 @@ const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const AI_AUTHOR = 'IA (Minha Workspace) <ia@minha-workspace.local>';
-const FALLBACK = ['-c', 'user.name=Minha Workspace', '-c', 'user.email=kb@minha-workspace.local'];
+const AI_AUTHOR = 'IA (Meu Workspace) <ia@meu-workspace.local>';
+const FALLBACK = ['-c', 'user.name=Meu Workspace', '-c', 'user.email=kb@meu-workspace.local'];
 
 class KbGit {
   constructor(dir, { debounceMs = 30000, log = () => {} } = {}) {

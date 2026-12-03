@@ -121,7 +121,7 @@ class CodexProvider extends BaseProvider {
         onExit: (code) => this.onExit(code),
       });
       const init = await this.rpc('initialize', {
-        clientInfo: { name: 'minha_workspace', title: 'Minha Workspace', version: '0.1.0' },
+        clientInfo: { name: 'meu_workspace', title: 'Meu Workspace', version: '0.1.0' },
         capabilities: { experimentalApi: true, requestAttestation: false },
       });
       this.notify('initialized');
@@ -722,7 +722,7 @@ class CodexProvider extends BaseProvider {
         return;
       default:
         this.log('warn', `requisição do servidor não suportada: ${method}`);
-        this.replyError(id, `Minha Workspace não suporta ${method}`);
+        this.replyError(id, `Meu Workspace não suporta ${method}`);
         this.serverRequests.delete(requestId);
     }
   }

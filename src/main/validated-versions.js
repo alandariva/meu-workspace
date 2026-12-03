@@ -46,7 +46,7 @@ const VALIDATED = {
   },
 };
 
-/** "2.1.330 (Claude Code)", "codex-cli 0.167.0", "minha_workspace/0.167.0 (...)" -> "2.1.330". */
+/** "2.1.330 (Claude Code)", "codex-cli 0.167.0", "meu_workspace/0.167.0 (...)" -> "2.1.330". */
 function parseVersion(text) {
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
   return m ? `${m[1]}.${m[2]}.${m[3]}` : null;

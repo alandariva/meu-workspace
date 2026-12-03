@@ -14,7 +14,7 @@ function test(name, fn) {
 test('version strings of each CLI are parsed', () => {
   assert.strictEqual(parseVersion('2.1.330 (Claude Code)'), '2.1.330');
   assert.strictEqual(parseVersion('codex-cli 0.167.0'), '0.167.0');
-  assert.strictEqual(parseVersion('minha_workspace/0.167.0 (Windows 10.0.26300; x86_64)'), '0.167.0');
+  assert.strictEqual(parseVersion('meu_workspace/0.167.0 (Windows 10.0.26300; x86_64)'), '0.167.0');
   assert.strictEqual(parseVersion('sem versão'), null);
 });
 

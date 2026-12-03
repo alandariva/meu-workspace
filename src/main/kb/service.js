@@ -630,7 +630,7 @@ class KbService extends EventEmitter {
 
 const KB_README = `# Base de Conhecimento
 
-Esta pasta é mantida pelo Minha Workspace: você escreve (principalmente no diário) e as IAs
+Esta pasta é mantida pelo Meu Workspace: você escreve (principalmente no diário) e as IAs
 organizam. Tudo é Markdown comum: abre no Obsidian, no VS Code ou em qualquer editor.
 
 ## Pastas

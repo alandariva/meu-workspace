@@ -538,11 +538,11 @@ test('responseFromAction(question, Codex): required checks, secret, isOther', ()
   const pNameOther = s.comps.filter((c) => c.component === 'TextField' && c.label === 'Outra resposta');
   assert.equal(pNameOther.length, 1, 'only the isOther question gets "Outra resposta"');
   assert.deepEqual(click(s, 'allow').blocked.length, 1, '"lang" (options, no free text) is required');
-  const { action, blocked } = click(s, 'allow', { [pLang]: ['Rust'], [pTok]: 'tok_123', [pName]: [], [pNameOther[0].value['@path']]: 'minha-workspace' });
+  const { action, blocked } = click(s, 'allow', { [pLang]: ['Rust'], [pTok]: 'tok_123', [pName]: [], [pNameOther[0].value['@path']]: 'meu-workspace' });
   assert.deepEqual(blocked, []);
   assert.deepEqual(responseFromAction(codexQuestion, action), {
     decision: 'allow',
-    answers: { lang: ['Rust'], 'api-token': ['tok_123'], 'nome do projeto': ['minha-workspace'] },
+    answers: { lang: ['Rust'], 'api-token': ['tok_123'], 'nome do projeto': ['meu-workspace'] },
   });
   assert.equal(responseFromAction(codexQuestion, click(s, 'deny').action).decision, 'deny');
 });

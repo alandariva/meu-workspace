@@ -9,7 +9,7 @@
 
 const http = require('http');
 
-const SERVER_INFO = { name: 'kb', title: 'Base de conhecimento (Minha Workspace)', version: '1.0.0' };
+const SERVER_INFO = { name: 'kb', title: 'Base de conhecimento (Meu Workspace)', version: '1.0.0' };
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-06-18';
 const TYPES = 'nota | decisao | procedimento | pessoa | time | projeto | referencia | diario';
@@ -163,7 +163,7 @@ const TOOLS = [
 function postToBridge(payload, signal) {
   const base = process.env.MW_BRIDGE_URL;
   const token = process.env.MW_BRIDGE_TOKEN;
-  if (!base || !token) return Promise.reject(new Error('MW_BRIDGE_URL / MW_BRIDGE_TOKEN não definidos; este servidor precisa ser iniciado pelo Minha Workspace.'));
+  if (!base || !token) return Promise.reject(new Error('MW_BRIDGE_URL / MW_BRIDGE_TOKEN não definidos; este servidor precisa ser iniciado pelo Meu Workspace.'));
   return new Promise((resolve, reject) => {
     let url;
     try { url = new URL(base.replace(/\/+$/, '') + '/v1/kb'); } catch { return reject(new Error('MW_BRIDGE_URL inválida.')); }
@@ -196,7 +196,7 @@ async function callTool(name, args, signal) {
   } catch (e) {
     if (signal && signal.aborted) throw e;
     const why = e && e.code === 'ECONNREFUSED' ? 'o app parece ter sido fechado' : (e && e.message) || String(e);
-    return { content: [{ type: 'text', text: `erro: não foi possível falar com o Minha Workspace (${why})` }], isError: true };
+    return { content: [{ type: 'text', text: `erro: não foi possível falar com o Meu Workspace (${why})` }], isError: true };
   }
   if (reply.status !== 200 || !reply.json || typeof reply.json.text !== 'string') {
     const detail = reply.json && reply.json.error ? reply.json.error : reply.text.slice(0, 300);

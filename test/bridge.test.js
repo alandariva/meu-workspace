@@ -327,7 +327,7 @@ async function main() {
       await c.request('initialize', { protocolVersion: '2025-06-18' });
       const r = await c.callTool('render_ui', { messages: [{ a: 1 }] });
       assert.strictEqual(r.result.isError, true);
-      assert.match(textOf(r), /Could not reach Minha Workspace/);
+      assert.match(textOf(r), /Could not reach Meu Workspace/);
     } finally { dead.kill(); }
   });
 

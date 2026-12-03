@@ -75,7 +75,7 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
 
   console.log('KbService');
   const dir = path.join(tmp, 'vault');
-  const sessions = { s1: { title: 'Ajustar build', provider: 'claude', project: { name: 'Minha Workspace' } }, s2: { title: 'Avulsa', provider: 'codex', project: null } };
+  const sessions = { s1: { title: 'Ajustar build', provider: 'claude', project: { name: 'Meu Workspace' } }, s2: { title: 'Avulsa', provider: 'codex', project: null } };
   const kb = new KbService({ dir, sessionInfo: (id) => sessions[id] || null, commitDelayMs: 50, watch: false });
   await kb.open();
   const ia = { author: 'ia', sessionId: 's1' };
@@ -89,14 +89,14 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
   await test('kb_note: folder and name from type + session project; fields filled by the app', async () => {
     r = await kb.note({ tipo: 'nota', titulo: 'node-pty precisa ser compilado no Linux', resumo: 'O pty.node do Windows não serve no Linux; rodar npm ci lá', texto: 'Rodar `npm ci` no Linux antes do `dist:linux`.', tags: ['linux', 'build'] }, ia);
     assert.strictEqual(r.status, 'criada');
-    assert.strictEqual(r.caminho, 'projetos/minha-workspace/notas/node-pty-precisa-ser-compilado-no-linux.md');
+    assert.strictEqual(r.caminho, 'projetos/meu-workspace/notas/node-pty-precisa-ser-compilado-no-linux.md');
     const f = fm.toObject(fm.split(read(kb, r.caminho)).entries);
     assert.strictEqual(f.tipo, 'nota');
     assert.strictEqual(f.dono, 'ia');
-    assert.strictEqual(f.projeto, '[[minha-workspace]]');
+    assert.strictEqual(f.projeto, '[[meu-workspace]]');
     assert.deepStrictEqual(f.tags, ['linux', 'build']);
     assert.deepStrictEqual(f.fonte, ['sessao:s1']);
-    assert.ok(fs.existsSync(path.join(dir, 'projetos/minha-workspace/minha-workspace.md')), 'project note created on first use');
+    assert.ok(fs.existsSync(path.join(dir, 'projetos/meu-workspace/meu-workspace.md')), 'project note created on first use');
   });
   await test('kb_note: resumo is required for the AI; bad type/status rejected', async () => {
     await assert.rejects(kb.note({ titulo: 'x' }, ia), /resumo/);
@@ -147,7 +147,7 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
   });
   await test('decisions: dated names; kb_set marks the old one replaced', async () => {
     const d = await kb.note({ tipo: 'decisao', titulo: 'Usar SQLite no índice', resumo: 'Índice local em SQLite FTS5' }, ia);
-    assert.match(d.caminho, /^projetos\/minha-workspace\/decisoes\/\d{4}-\d{2}-\d{2}-usar-sqlite-no-indice\.md$/);
+    assert.match(d.caminho, /^projetos\/meu-workspace\/decisoes\/\d{4}-\d{2}-\d{2}-usar-sqlite-no-indice\.md$/);
     await kb.set({ nota: d.nota, campos: { status: 'substituida', substituida_por: 'Nova decisão' } }, ia);
     const f = fm.toObject(fm.split(read(kb, d.caminho)).entries);
     assert.strictEqual(f.status, 'substituida');
@@ -169,13 +169,13 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
   });
   await test('tasks: created in the session project, listed by due date, closed by id', async () => {
     const t1 = await kb.task({ texto: 'cobrar retorno da Ana', prazo: '2026-12-08' }, ia);
-    assert.strictEqual(t1.nota, 'minha-workspace');
+    assert.strictEqual(t1.nota, 'meu-workspace');
     const t2 = await kb.task({ texto: 'tarefa solta' }, { author: 'ia', sessionId: 's2' });
     assert.strictEqual(t2.nota, 'tarefas');
     assert.deepStrictEqual(kb.tasks({ ate: '2026-12-31' }).map((t) => t.texto), ['cobrar retorno da Ana']);
     await kb.task({ id: t1.id, feito: true }, ia);
     assert.ok(kb.tasks({ abertas: false }).some((t) => t.id === t1.id));
-    assert.match(read(kb, 'projetos/minha-workspace/minha-workspace.md'), /- \[x\] cobrar retorno da Ana 📅 2026-12-08 ✅ \d{4}-\d{2}-\d{2} \^t-/);
+    assert.match(read(kb, 'projetos/meu-workspace/meu-workspace.md'), /- \[x\] cobrar retorno da Ana 📅 2026-12-08 ✅ \d{4}-\d{2}-\d{2} \^t-/);
   });
   await test('reading a big note returns the outline; a section on request', async () => {
     const long = Array.from({ length: 120 }, (_, i) => `linha de texto número ${i} com algum conteúdo`).join('\n');
@@ -277,7 +277,7 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
     assert.deepStrictEqual(list.result.tools.map((t) => t.name), require('../src/main/kb/schema').TOOL_NAMES);
     const call = await ask(3, 'tools/call', { name: 'kb_note', arguments: { titulo: 'Criada via MCP', resumo: 'nota criada pelo teste de ponta a ponta', nova: true } });
     assert.strictEqual(call.result.isError, false);
-    assert.match(call.result.content[0].text, /^criada: criada-via-mcp \(projetos\/minha-workspace\/notas\/criada-via-mcp\.md\)/);
+    assert.match(call.result.content[0].text, /^criada: criada-via-mcp \(projetos\/meu-workspace\/notas\/criada-via-mcp\.md\)/);
     const bad = await ask(4, 'tools/call', { name: 'kb_set', arguments: { nota: 'nao-existe', campos: { a: 1 } } });
     assert.strictEqual(bad.result.isError, true);
     } finally {

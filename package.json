@@ -1,6 +1,6 @@
 {
-  "name": "minha-workspace",
-  "productName": "Minha Workspace",
+  "name": "meu-workspace",
+  "productName": "Meu Workspace",
   "version": "0.1.0",
   "description": "IDE desktop para trabalhar com as assinaturas do Claude, ChatGPT (Codex) e Google (Gemini) via CLIs oficiais, com telemetria completa: contexto, pensamento, tokens, limites e eventos brutos.",
   "main": "src/main/main.js",
@@ -19,14 +19,14 @@
     "check": "node --check src/main/main.js && node test/selftest.js && node test/api-provider.test.js && node test/bridge.test.js && node --no-warnings test/a2ui-model.test.mjs && node --no-warnings test/a2ui-convert.test.mjs && node --no-warnings test/projects.test.mjs && node test/codex-history.test.js && node test/claude-history.test.js && node --no-warnings test/session-reducer.test.mjs && node --no-warnings test/activity.test.mjs && node test/tool-modes.test.js && node test/validated-versions.test.js && node test/terminal.test.js && node test/kb.test.js && node --no-warnings test/search.test.js && node --no-warnings test/search-view.test.mjs && node test/reliability.test.js && node --no-warnings test/drafts.test.mjs"
   },
   "build": {
-    "appId": "com.minhaworkspace.app",
-    "productName": "Minha Workspace",
+    "appId": "com.meuworkspace.app",
+    "productName": "Meu Workspace",
     "directories": {
       "output": "release"
     },
     "extraMetadata": {
-      "desktopName": "minha-workspace.desktop",
-      "homepage": "https://example.com/minha-workspace"
+      "desktopName": "meu-workspace.desktop",
+      "homepage": "https://example.com/meu-workspace"
     },
     "files": [
       "package.json",
@@ -58,21 +58,21 @@
         "deb"
       ],
       "category": "Development",
-      "executableName": "minha-workspace",
+      "executableName": "meu-workspace",
       "syncDesktopName": true,
       "synopsis": "IDE desktop para os CLIs do Claude, Codex e Gemini",
-      "maintainer": "Minha Workspace",
-      "vendor": "Minha Workspace",
-      "artifactName": "minha-workspace-${version}-${arch}.${ext}",
+      "maintainer": "Meu Workspace",
+      "vendor": "Meu Workspace",
+      "artifactName": "meu-workspace-${version}-${arch}.${ext}",
       "files": [
         "!node_modules/node-pty/prebuilds/**"
       ]
     },
     "appImage": {
-      "artifactName": "minha-workspace-${version}-${arch}.${ext}"
+      "artifactName": "meu-workspace-${version}-${arch}.${ext}"
     },
     "deb": {
-      "artifactName": "minha-workspace_${version}_${arch}.${ext}"
+      "artifactName": "meu-workspace_${version}_${arch}.${ext}"
     }
   },
   "dependencies": {

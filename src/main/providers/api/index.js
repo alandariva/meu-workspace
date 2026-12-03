@@ -164,7 +164,7 @@ class ApiProvider extends BaseProvider {
     const cwd = this.meta.cwd || process.cwd();
     const isWin = process.platform === 'win32';
     const lines = [
-      `You are "${a.name}", an AI coding agent running inside Minha Workspace, a desktop IDE. You help the user with software tasks in their project folder, using the tools provided to read, search and edit files and to run commands.`,
+      `You are "${a.name}", an AI coding agent running inside Meu Workspace, a desktop IDE. You help the user with software tasks in their project folder, using the tools provided to read, search and edit files and to run commands.`,
       '',
       '# Environment',
       `- Working directory: ${cwd}`,

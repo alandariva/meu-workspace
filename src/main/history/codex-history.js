@@ -41,7 +41,7 @@ const MAX_LINE_CHARS = 400 * 1024 * 1024;
 
 const ORIGINATORS = {
   'codex desktop': 'desktop', codex_desktop: 'desktop', 'codex-tui': 'cli', codex_cli_rs: 'cli', codex_cli: 'cli',
-  codex_vscode: 'vscode', codex_exec: 'exec', codex_sdk_ts: 'sdk', codex_sdk: 'sdk', minha_workspace: 'minha-workspace',
+  codex_vscode: 'vscode', codex_exec: 'exec', codex_sdk_ts: 'sdk', codex_sdk: 'sdk', meu_workspace: 'meu-workspace',
 };
 
 // Context Codex injects as user messages in older histories; never a real prompt.
@@ -490,7 +490,7 @@ class CodexCatalog {
       this.clearIdle();
     });
     const init = await this.send('initialize', {
-      clientInfo: { name: 'minha_workspace', title: 'Minha Workspace (histórico)', version: '0.1.0' },
+      clientInfo: { name: 'meu_workspace', title: 'Meu Workspace (histórico)', version: '0.1.0' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     }, 30000);
     this.write({ jsonrpc: '2.0', method: 'initialized' });
@@ -531,7 +531,7 @@ class CodexCatalog {
     }
     // We never start turns, so the server has nothing legitimate to ask; refuse anything.
     if (m.id != null && m.method) {
-      try { this.write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Minha Workspace (histórico) é somente leitura' } }); } catch { /* ignore */ }
+      try { this.write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Meu Workspace (histórico) é somente leitura' } }); } catch { /* ignore */ }
     }
   }
 

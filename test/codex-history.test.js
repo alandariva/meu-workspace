@@ -186,7 +186,7 @@ async function offline() {
   for (let i = 0; i < 230; i++) threads.push(thread({ cwd: i % 3 === 0 ? 'D:\\Outro\\Lugar' : 'C:\\Users\\Dev\\Projetos\\Outro' }));
   const root = thread({ cwd: FOLDER, name: '  Sessão   nomeada  ', preview: 'ignorado', gitInfo: { sha: null, branch: 'feature/x', originUrl: null }, originator: 'Codex Desktop', source: 'vscode', status: { type: 'active', activeFlags: ['waitingOnApproval'] }, recencyAt: 1790009999 });
   const sub = thread({ cwd: 'c:/users/dev/projetos/app/src/lib', preview: 'x'.repeat(300), originator: null, source: 'exec' });
-  const caseOnly = thread({ cwd: 'C:\\USERS\\DEV\\PROJETOS\\APP\\Docs', originator: 'minha_workspace', source: 'vscode' });
+  const caseOnly = thread({ cwd: 'C:\\USERS\\DEV\\PROJETOS\\APP\\Docs', originator: 'meu_workspace', source: 'vscode' });
   const sibling = thread({ cwd: 'C:\\Users\\Dev\\Projetos\\App-old', preview: 'irmã' });
   const ephemeral = thread({ cwd: FOLDER, ephemeral: true });
   const spawned = thread({ cwd: FOLDER, source: { subAgent: { thread_spawn: { parent_thread_id: root.id, depth: 1, agent_path: null, agent_nickname: 'n', agent_role: 'r' } } } });
@@ -238,7 +238,7 @@ async function offline() {
     assert.strictEqual(s.source, 'exec');
     assert.strictEqual(s.inUse, false);
     assert.strictEqual(s.gitBranch, null);
-    assert.strictEqual(by[caseOnly.id].source, 'minha-workspace');
+    assert.strictEqual(by[caseOnly.id].source, 'meu-workspace');
     assert.strictEqual(by[caseOnly.id].messageCount, 0);
     assert.strictEqual(by[msThread.id].createdAt, 1790000000000, 'ms input is not multiplied again');
     for (let i = 1; i < list.length; i++) assert.ok(list[i - 1].updatedAt >= list[i].updatedAt, 'newest first');

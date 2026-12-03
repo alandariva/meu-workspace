@@ -32,7 +32,7 @@ if (profileDir) app.setPath('userData', path.resolve(profileDir));
 // (The lock belongs to the data folder, so --profile runs side by side.)
 const primary = app.requestSingleInstanceLock();
 if (!primary) {
-  console.log('Minha Workspace já está aberto com estes dados: a janela existente vai para a frente.');
+  console.log('Meu Workspace já está aberto com estes dados: a janela existente vai para a frente.');
   app.exit(0); // at once: a second instance must not even touch the caches the first one holds
 }
 let quitting = false;
@@ -71,7 +71,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 680,
     backgroundColor: '#0f1115',
-    title: 'Minha Workspace',
+    title: 'Meu Workspace',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

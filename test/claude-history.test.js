@@ -383,7 +383,7 @@ async function synthetic() {
   const before = snapshot(cfg);
   const unguard = installWriteGuard();
   try {
-    check('encodeProjectPath matches the CLI rule', H.encodeProjectPath('E:\\projetos\\minha-workspace') === 'E--projetos-minha-workspace' && H.encodeProjectPath('/home/a/.claude/x_y') === '-home-a--claude-x-y');
+    check('encodeProjectPath matches the CLI rule', H.encodeProjectPath('E:\\projetos\\meu-workspace') === 'E--projetos-meu-workspace' && H.encodeProjectPath('/home/a/.claude/x_y') === '-home-a--claude-x-y');
     check('isInsideFolder: subfolder yes, sibling no', H.isInsideFolder(path.join(app, 'sub'), app) && H.isInsideFolder(app, app + path.sep) && !H.isInsideFolder(path.join(work, 'app-old'), app) && !H.isInsideFolder(work, app));
     if (WIN) check('isInsideFolder: case and slashes ignored on Windows', H.isInsideFolder(path.join(app, 'Sub').toUpperCase().replace(/\\/g, '/'), app));
 

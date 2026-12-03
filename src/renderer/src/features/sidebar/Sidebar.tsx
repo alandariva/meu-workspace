@@ -142,7 +142,7 @@ export function Sidebar() {
     <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-foreground">
       <div className="shrink-0 px-3 pt-3 pb-2.5">
         <div className="flex items-center gap-2 text-sm font-semibold tracking-[.2px]">
-          <span className="text-info">◆</span> Minha Workspace
+          <span className="text-info">◆</span> Meu Workspace
         </div>
         <ProviderPills />
       </div>

@@ -85,7 +85,7 @@ class TerminalManager {
     const dir = existingDir(cwd);
     const c = clampInt(cols, 2, 1000, 80);
     const r = clampInt(rows, 1, 500, 24);
-    const env = cleanEnv({ TERM_PROGRAM: 'MinhaWorkspace', COLORTERM: 'truecolor' });
+    const env = cleanEnv({ TERM_PROGRAM: 'MeuWorkspace', COLORTERM: 'truecolor' });
     if (!isWin) env.TERM = 'xterm-256color';
     let proc;
     try {

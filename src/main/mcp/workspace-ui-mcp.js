@@ -1,6 +1,6 @@
 'use strict';
 // workspace_ui: a dependency-free MCP server (stdio) that lets the agent show
-// interactive UI to the user of Minha Workspace and get the answer back.
+// interactive UI to the user of Meu Workspace and get the answer back.
 //
 // Spawned by the claude / codex CLIs with the spec from UiBridge.mcpServerSpec():
 //   <electron.exe|node> workspace-ui-mcp.js   (ELECTRON_RUN_AS_NODE=1)
@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 const DESCRIPTIONS = {
   instructions: [
-    'workspace_ui lets you show interactive UI to the user of Minha Workspace (the IDE you are running in) and receive their response as the tool result.',
+    'workspace_ui lets you show interactive UI to the user of Meu Workspace (the IDE you are running in) and receive their response as the tool result.',
     'Use ask_user for clarifying questions, choosing between alternatives and confirmations. Use render_ui when a richer interface helps: forms with several fields, previews, comparisons, tables or small dashboards, described as A2UI messages.',
     'Results are JSON text with a "status" field: "submitted" (the user answered; see "answers" or "action"), "dismissed" (the user closed the UI without answering), "timeout" (no answer in time) or "shown" (display-only render_ui).',
     'On "dismissed" or "timeout" do not immediately ask the same thing again: continue with a sensible default or ask in plain text.',
@@ -24,7 +24,7 @@ const DESCRIPTIONS = {
   ].join('\n'),
 
   render_ui: [
-    'Render an interactive UI surface for the user inside the Minha Workspace IDE, described with A2UI v1.0 (Agent-to-User Interface, a2ui.org), and by default wait for the user to act on it. For plain questions or choosing among options, prefer ask_user.',
+    'Render an interactive UI surface for the user inside the Meu Workspace IDE, described with A2UI v1.0 (Agent-to-User Interface, a2ui.org), and by default wait for the user to act on it. For plain questions or choosing among options, prefer ask_user.',
     '',
     '`messages` is an ordered array of A2UI v1.0 agent-to-renderer messages. Each has "version":"1.0" and one of: createSurface {surfaceId, catalogId?, dataModel?, components?}, updateComponents {surfaceId, components}, updateDataModel {surfaceId, path (JSON Pointer), value}, deleteSurface {surfaceId}.',
     'Components are a FLAT list: {"id", "component":"<Type>", ...props}. Exactly one has id "root"; list root first and parents before children. Ids are identifiers (letters, digits, underscore). Children: "child":"id" or "children":["a","b"] (or a template {"componentId","path"} over an array).',
@@ -40,7 +40,7 @@ const DESCRIPTIONS = {
   ].join('\n'),
 
   ask_user: [
-    'Ask the user one or more structured questions in the Minha Workspace IDE and wait for the answers.',
+    'Ask the user one or more structured questions in the Meu Workspace IDE and wait for the answers.',
     'Each question needs a unique `id` and the `question` text; `header` is an optional very short label (a few words). Give `options` (each with a `label` and an optional `description`) when there is a known set of choices; set multi_select=true to allow choosing several; set allow_free_text=true to also let the user type their own answer. A question without options is answered with free text.',
     'Returns {"status":"submitted","answers":{"<id>":["<chosen label or typed text>", ...]}} (one array of strings per question), or {"status":"dismissed"} if the user closed the dialog, or {"status":"timeout"}.',
     'Ask all related questions in a single call.',
@@ -183,7 +183,7 @@ function postToBridge(payload, { timeoutMs, signal }) {
   const base = process.env.MW_BRIDGE_URL;
   const token = process.env.MW_BRIDGE_TOKEN;
   if (!base || !token) {
-    return Promise.reject(new Error('MW_BRIDGE_URL / MW_BRIDGE_TOKEN are not set; this server must be started by Minha Workspace.'));
+    return Promise.reject(new Error('MW_BRIDGE_URL / MW_BRIDGE_TOKEN are not set; this server must be started by Meu Workspace.'));
   }
   return new Promise((resolve, reject) => {
     let url;
@@ -252,8 +252,8 @@ async function callTool(name, rawArgs, signal) {
   } catch (e) {
     if (signal && signal.aborted) throw e;
     const reason = e && e.code === 'ECONNREFUSED'
-      ? 'Could not reach Minha Workspace (connection refused). The app may have been closed.'
-      : `Could not reach Minha Workspace: ${e && e.message ? e.message : e}`;
+      ? 'Could not reach Meu Workspace (connection refused). The app may have been closed.'
+      : `Could not reach Meu Workspace: ${e && e.message ? e.message : e}`;
     return toolError(`${name} failed. ${reason}`);
   }
   if (reply.status !== 200 || !reply.json) {
