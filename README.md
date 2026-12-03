@@ -248,6 +248,16 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
   - **Sessão em uso:** se o arquivo foi gravado nos últimos 2 min, ou se uma janela do Claude Desktop está com ela aberta, ela aparece como "em uso". Abrir cria uma **cópia (fork)**, com `--fork-session` no Claude e `thread/fork` no Codex, e a original fica intacta.
   - **Já importada:** uma sessão já trazida para o app aparece como "abrir" e não é duplicada.
   - **Nada é alterado** em `~/.claude` nem em `~/.codex`; há testes que verificam isso.
+- **Renomear ou mover a pasta:** pelo botão direito no projeto ("Renomear ou mover pasta…") ou pelo botão **Renomear/mover pasta** na página dele. O diálogo tem dois modos:
+  - **Renomear ou mover:** o app renomeia ou move a pasta no disco. Na mesma unidade é instantâneo; para outra unidade, copia tudo e só apaga a original depois que a cópia termina (se a cópia falhar, o que foi copiado é removido e a original fica intacta).
+  - **A pasta já foi movida:** você moveu ou renomeou fora do app; nada é movido, só o caminho é atualizado.
+
+  Antes de confirmar, o diálogo mostra o que vai acontecer: quantas sessões do app passam a usar o caminho novo, projetos aninhados que acompanham a pasta, processos de CLI que serão parados (a conversa continua na próxima mensagem, com `--resume`) e terminais que serão fechados. Bloqueia quando o destino já existe, quando alguma sessão está trabalhando na pasta, quando há arquivos com alterações não salvas nela ou quando a pasta contém algo que o app mantém aberto (a pasta de dados, a base de conhecimento). Avisa sobre worktrees do git (`git worktree repair`). Depois de mover, os arquivos abertos no editor e as pastas recentes acompanham o caminho novo.
+  **As conversas criadas pelo app vão junto também no histórico dos CLIs**, então o próprio Claude Code e o Codex passam a mostrá-las na pasta nova:
+  - Claude Code: o arquivo `~/.claude/projects/<pasta>/<id>.jsonl` (e a pasta `<id>/` dele, com subagentes e saídas de ferramentas) vai para o diretório da pasta nova e ganha uma linha `{"type":"relocated"}`. É o mesmo que o CLI faz quando uma sessão troca de pasta. Uma conversa aberta agora em outro processo do Claude Code fica onde está (o app avisa).
+  - Codex: o app chama `thread/resume` com a pasta nova, sem enviar mensagem, e o Codex passa a registrar a thread na pasta nova. Aprovação, sandbox e modelo não mudam. Só a primeira linha do arquivo de rollout continua com a pasta original.
+
+  Conversas criadas fora do app (inclusive as importadas sem cópia) ficam onde estão no histórico dos CLIs. Os dois CLIs retomam pelo id em qualquer pasta, e o projeto guarda os caminhos antigos (`previousPaths` em `projects.json`) para continuar listando essas conversas em "Sessões nos CLIs", já no caminho novo, e para a busca dentro do projeto incluir as conversas antigas. A memória automática do Claude Code e as configurações por pasta dos CLIs (confiança, permissões) continuam associadas ao caminho antigo. Sessões do Gemini mantêm o histórico no app, mas o CLI guarda as conversas por pasta e pode não retomar o contexto delas.
 - **Remover um projeto** só desfaz o agrupamento: as sessões e os arquivos continuam, e as sessões passam para "Sem projeto". Pelo botão direito numa sessão sem projeto, "Criar projeto com esta pasta" agrupa de novo.
 - **Migração:** na primeira execução com essa função, as pastas das sessões existentes viram projetos automaticamente.
 - **Onde ficam os dados:** os projetos ficam em `projects.json`, na pasta de dados do app. O app reabre o último projeto ou sessão aberto.
@@ -353,6 +363,8 @@ src/main/
   fs-service.js        explorador/editor
   ui-bridge.js         ponte HTTP local entre o servidor MCP workspace_ui e a janela
   projects.js          projetos (pasta → sessões)
+  project-move.js      renomear/mover a pasta de um projeto (plano + execução)
+  cli-relocate.js      leva junto, no histórico do Claude Code e do Codex, as conversas criadas pelo app
   atomic-write.js      gravação atômica dos arquivos de dados
   window-attention.js  trazer a janela para a frente e piscar na barra de tarefas
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
@@ -390,6 +402,8 @@ test/
   bridge.test.js       ponte + servidor MCP workspace_ui
   a2ui-*.test.mjs      modelo do renderizador A2UI e conversores
   projects.test.mjs    projetos e ordenação
+  project-move.test.js renomear/mover a pasta: verificações, cópia entre unidades, falhas, sessões e projetos que
+                       acompanham, conversas levadas no histórico do Claude Code e do Codex
   reliability.test.js  gravação atômica (inclusive com o processo morto no meio), sessões ilegíveis, janela
   drafts.test.mjs      rascunhos que sobrevivem ao reinício
   *-history.test.js    leitura das sessões já existentes do Claude Code e do Codex

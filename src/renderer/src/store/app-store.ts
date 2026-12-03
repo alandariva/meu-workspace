@@ -43,6 +43,8 @@ export interface AppState {
   /** API agents dialog: the list, or the form for a new (no id) / existing agent. */
   apiAgentDialog: null | { mode: 'list' } | { mode: 'edit'; id?: string; kind?: ApiKind; back?: 'list' | 'newSession'; cwd?: string };
   confirm: ConfirmRequest | null;
+  /** "Renomear ou mover pasta" dialog for this project. */
+  moveProject: null | { id: string };
   ticks: Record<string, number>;  // per-session change counter
   listTick: number;               // sidebar / project page relevant changes
   fileTreeTick: number;           // the agent changed files
@@ -78,6 +80,7 @@ export const useApp = create<AppState>(() => ({
   keychain: true,
   apiAgentDialog: null,
   confirm: null,
+  moveProject: null,
   ticks: {},
   listTick: 0,
   fileTreeTick: 0,

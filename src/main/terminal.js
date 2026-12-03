@@ -108,6 +108,11 @@ class TerminalManager {
     return { id, shell: file, pid: proc.pid, cwd: dir };
   }
 
+  /** Open shells and the folder each one started in (a shell may have `cd`'d elsewhere since). */
+  list() {
+    return [...this.terms.entries()].map(([id, t]) => ({ id, cwd: t.cwd, pid: t.pid, shell: t.shell }));
+  }
+
   // Reported once, whether the shell exited by itself or was killed.
   _exited(id, t, exitCode, signal) {
     if (t.exited) return;

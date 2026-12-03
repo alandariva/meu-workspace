@@ -5,3 +5,4 @@ export function inFolder(folder: string, cwd: string): boolean;
 export function projectFor(cwd: string | null | undefined, projects: Project[]): Project | null;
 export function groupSessions(projects: Project[], metas: SessionMeta[]): { byProject: Map<string, SessionMeta[]>; orphans: SessionMeta[] };
 export function relativeTo(folder: string, cwd: string): string;
+export function remapPath(p: string | null | undefined, from: string, to: string): string | null;

@@ -23,6 +23,8 @@ const VALIDATED = {
       'Code Mode (experimental): pedido só por --settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"|"0"}} em modo -p; ferramenta REPL; sem modo híbrido',
       'Code Mode: modelos aceitos = 5.5+ (Fable/Mythos 5.2+); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
       'Code Mode: a sessão mantém o modo em que começou (retomar sessão de Code Mode sem ele falha; sessão direta continua direta)',
+      'Retomar por id (--resume) funciona a partir de outro cwd, mesmo com a pasta original renomeada ou apagada: o transcript continua em projects/<pasta antiga> e as linhas novas gravam o cwd novo (base de "Renomear ou mover pasta" do projeto)',
+      'Transcript movido para projects/<pasta nova> (com a pasta <id>/) + linha {"type":"relocated","sessionId","relocatedCwd"}, como o próprio CLI faz ao trocar de pasta: --resume continua no arquivo movido e nada é recriado na pasta antiga (cli-relocate.js)',
     ],
   },
   codex: {
@@ -36,6 +38,7 @@ const VALIDATED = {
       'experimentalRawEvents só é aceito em thread/start (additional_tools, células exec e saídas); thread/resume não emite itens brutos',
       'account/usage/read com threadId retorna threadUsage nulo numa conta ChatGPT Plus',
       'Histórico: thread/list + thread/turns/list (itemsView full)',
+      'thread/resume só com { threadId, cwd } (sem turno) troca a pasta da thread no banco de estado (thread/list com useStateDbOnly, thread/read) sem mudar aprovação, sandbox ou modelo; o session_meta do rollout mantém a pasta original, então thread/list sem useStateDbOnly ainda mostra a antiga. Não há API para trocar a pasta de outro jeito (thread/metadata/update só altera git) (cli-relocate.js)',
     ],
   },
   gemini: {

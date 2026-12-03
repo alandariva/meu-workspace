@@ -116,8 +116,9 @@ class SearchIndex {
    * Conversations with matches, each with its best (or newest) hits.
    * @param {{ q: string, scope?: string, provider?: string, origin?: string, sort?: 'relevance'|'recent',
    *           limit?: number, perConversation?: number, key?: string,
-   *           folder?: string, exclude?: string[], titles?: boolean }} o
-   *   key: only that conversation; folder: only the ones in it (minus the `exclude` folders)
+   *           folder?: string|string[], exclude?: string[], titles?: boolean }} o
+   *   key: only that conversation; folder: only the ones in it (minus the `exclude` folders); a
+   *   list of folders (a project's current and previous paths) matches any of them
    */
   search({ q, scope = 'all', provider, origin, sort = 'relevance', limit = 40, perConversation = 3, key, folder, exclude, titles = true } = {}) {
     const query = parseQuery(q, scope);
@@ -128,7 +129,8 @@ class SearchIndex {
     if (origin) { where.push('c.origin = ?'); args.push(origin); }
     if (key) { where.push('c.key = ?'); args.push(key); }
     if (!titles) where.push("d.kind <> 'title'");
-    if (folder) { where.push(UNDER); args.push(folderPrefix(folder)); }
+    const folders = (Array.isArray(folder) ? folder : [folder]).filter(Boolean);
+    if (folders.length) { where.push(`(${folders.map(() => UNDER).join(' OR ')})`); args.push(...folders.map(folderPrefix)); }
     for (const x of exclude || []) { where.push(`NOT ${UNDER}`); args.push(folderPrefix(x)); }
     const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const matched = `WITH m AS MATERIALIZED (SELECT rowid AS id, ${RANK} AS score FROM fts WHERE fts MATCH ?),

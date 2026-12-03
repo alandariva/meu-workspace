@@ -3,7 +3,7 @@
 // and the sessions found in the CLIs' own history ("Sessões nos CLIs").
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
-import { FolderOpen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { FolderOpen, FolderPen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
 import { projectFor } from '@/lib/projects.js';
@@ -140,6 +140,15 @@ function Header({ project }: { project: Project }) {
       <div className="flex shrink-0 gap-1.5 pt-5 @max-[600px]:pt-0">
         <Button size="sm" variant="outline" className="h-7 text-xs" title={`Abrir a pasta do projeto no ${FILE_MANAGER}`} onClick={() => api.openPath(project.path)}>
           <FolderOpen /> Abrir pasta
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs"
+          title="Renomear ou mover a pasta do projeto no disco (ou atualizar o caminho, se ela já foi movida)"
+          onClick={() => A.openMoveProject(project.id)}
+        >
+          <FolderPen /> Renomear/mover pasta
         </Button>
         <Button
           size="sm"

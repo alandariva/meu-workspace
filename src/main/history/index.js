@@ -5,6 +5,7 @@
 
 const claudeHistory = require('./claude-history');
 const codexHistory = require('./codex-history');
+const { folderKey, contains, remapPath } = require('../projects');
 
 const CACHE_MS = 20000;
 
@@ -24,20 +25,31 @@ class HistoryService {
   }
 
   // knownNative: Map(`${provider}:${nativeId}` -> app session id) for sessions already in the app.
-  async list(folder, { knownNative = new Map(), force = false } = {}) {
-    const hit = this.cache.get(folder);
+  // previousPaths: where the project folder was before it moved (project-move.js). The CLIs keep
+  // the folder each session was recorded in, so those are listed too, shown at the new path.
+  async list(folder, { knownNative = new Map(), force = false, previousPaths = [] } = {}) {
+    const old = previousPaths.filter((p) => p && folderKey(p) !== folderKey(folder) && !contains(folder, p));
+    const key = [folder, ...old].join('\n');
+    const hit = this.cache.get(key);
     if (!force && hit && Date.now() - hit.at < CACHE_MS) return this.mark(hit.result, knownNative);
     const errors = {};
     const [claude, codex] = await Promise.allSettled([
-      claudeHistory.listSessions({ folder, limit: 300 }),
-      this.codexCatalog().listSessions({ folder, limit: 300 }),
+      Promise.all([folder, ...old].map((f) => claudeHistory.listSessions({ folder: f, limit: 300 }))).then((lists) => lists.flat()),
+      this.codexCatalog().listSessions({ folder, alsoFolders: old, limit: 300 }),
     ]);
     const sessions = [];
-    if (claude.status === 'fulfilled') sessions.push(...claude.value); else errors.claude = String(claude.reason?.message || claude.reason);
-    if (codex.status === 'fulfilled') sessions.push(...codex.value); else errors.codex = String(codex.reason?.message || codex.reason);
+    const seen = new Set();
+    const add = (s) => {
+      const id = `${s.provider}:${s.nativeId}`;
+      if (seen.has(id)) return;
+      seen.add(id);
+      sessions.push(movedSession(s, folder, old));
+    };
+    if (claude.status === 'fulfilled') claude.value.forEach(add); else errors.claude = String(claude.reason?.message || claude.reason);
+    if (codex.status === 'fulfilled') codex.value.forEach(add); else errors.codex = String(codex.reason?.message || codex.reason);
     sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     const result = { sessions, errors, scannedAt: Date.now() };
-    this.cache.set(folder, { at: Date.now(), result });
+    this.cache.set(key, { at: Date.now(), result });
     return this.mark(result, knownNative);
   }
 
@@ -65,4 +77,14 @@ class HistoryService {
   }
 }
 
-module.exports = { HistoryService };
+// A session recorded in a previous path of the project: shown (and resumed) at the new path.
+function movedSession(s, folder, previousPaths) {
+  if (!s.cwd || contains(folder, s.cwd)) return s;
+  for (const p of previousPaths) {
+    const next = remapPath(s.cwd, p, folder);
+    if (next) return { ...s, cwd: next, extra: { ...(s.extra || {}), cwdMissing: false, recordedCwd: s.cwd, movedFrom: p } };
+  }
+  return s;
+}
+
+module.exports = { HistoryService, movedSession };

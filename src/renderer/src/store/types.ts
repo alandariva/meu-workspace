@@ -66,7 +66,30 @@ export interface ApiAgentDraft { id?: string; name: string; kind: ApiKind; baseU
 export interface ApiKindInfo { label: string; defaultBaseUrl: string; needsKey: boolean }
 export interface ApiModel { id: string; label: string; contextWindow?: number | null; maxOutput?: number | null; description?: string }
 
-export interface Project { id: string; name: string; path: string; createdAt: number; pinned?: boolean }
+export interface Project {
+  id: string; name: string; path: string; createdAt: number; pinned?: boolean;
+  /** Where the folder was before it moved (newest first): the CLIs' history still records them. */
+  previousPaths?: string[];
+}
+
+/** What renaming/moving a project's folder will do (src/main/project-move.js plan). */
+export interface ProjectMovePlan {
+  mode: 'move' | 'relink'; from: string; to: string | null;
+  /** The form is not done (no path yet, or the current one): nothing to do, but not an error. */
+  hint: string | null;
+  sourceExists: boolean; targetExists: boolean; caseOnly: boolean; sameParent: boolean; sameVolume: boolean | null;
+  projects: { id: string; name: string; from: string; to: string | null }[];
+  /** owned: the CLI conversation (nativeId) was created by the app, so it moves in the CLI's storage too. */
+  sessions: { id: string; title: string; provider: string; cwd: string; to: string | null; process: boolean; busy: boolean; nativeId: string | null; owned: boolean }[];
+  terminals: { id: string; cwd: string; pid: number; shell: string }[];
+  errors: string[]; warnings: string[];
+}
+export interface ProjectMoveResult {
+  project: Project; from: string; to: string; method: 'rename' | 'copy' | 'relink'; leftover: string | null;
+  projects: number; sessions: number; stopped: number; terminals: number; warnings: string[];
+  /** CLI conversations moved in the CLIs' own storage. */
+  cli: { claude: number; codex: number };
+}
 
 /** Installed CLI version vs the one this app was validated with (src/main/validated-versions.js). */
 export interface VersionCheck {
@@ -193,7 +216,7 @@ export interface SearchTerm { tokens: string[]; exact: boolean }
 export interface SearchQuery {
   q: string; scope?: SearchScope; provider?: string; origin?: 'app' | 'cli'; sort?: 'relevance' | 'recent';
   limit?: number; perConversation?: number; key?: string;
-  folder?: string; exclude?: string[];   // only conversations in this folder, minus these inside it
+  folder?: string | string[]; exclude?: string[]; // only conversations in this folder (any of them), minus these inside it
   titles?: boolean;                      // false: matches in conversation titles are left out
 }
 export interface SearchHit {

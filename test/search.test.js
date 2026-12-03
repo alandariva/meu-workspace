@@ -167,6 +167,8 @@ const addThread = (id, prompt, updatedAt = T0 / 1000) => codex.threads.push({
     const keys = (o) => scoped.search({ q: 'lontra', ...o }).groups.map((g) => g.key).sort();
     assert.deepStrictEqual(keys({ folder: root }), ['aninhado', 'dentro', 'raiz']);
     assert.deepStrictEqual(keys({ folder: `${root}${path.sep}`, exclude: [sub('web')] }), ['dentro', 'raiz']);
+    // A moved project searches its current and previous paths (a folder list matches any of them).
+    assert.deepStrictEqual(keys({ folder: [path.join(path.dirname(root), 'nao-existe'), root], exclude: [sub('web')] }), ['dentro', 'raiz']);
     if (process.platform === 'win32') assert.deepStrictEqual(keys({ folder: 'e:/PROJ/loja' }), ['aninhado', 'dentro', 'raiz']);
     assert.strictEqual(scoped.search({ q: 'lontra', key: 'raiz' }).hits, 2);
     assert.strictEqual(scoped.search({ q: 'lontra', key: 'raiz', titles: false }).hits, 1);

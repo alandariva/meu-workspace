@@ -163,7 +163,7 @@ function SearchBody() {
     ? { q, scope, sort: 'recent', key: `app:${activeId}`, perConversation: IN_CONVERSATION, titles: false }
     : {
       q, scope, sort, provider: provider === 'all' ? undefined : provider, origin: origin === 'all' ? undefined : origin,
-      ...(within === 'project' && project ? { folder: project.path, exclude: nested } : {}),
+      ...(within === 'project' && project ? { folder: [project.path, ...(project.previousPaths || [])], exclude: nested } : {}),
     }), [q, scope, provider, origin, sort, within, here, activeId, project, nested]);
   useEffect(() => { setSel(0); setFull({}); list.current?.scrollTo({ top: 0 }); }, [query]);
 

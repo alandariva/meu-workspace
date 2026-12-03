@@ -5,9 +5,9 @@ import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
-import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, QueuedMessage, SessionMeta, SessionState, ToolModeId, UiItem, UserItem, WsEvent } from './types';
+import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionState, ToolModeId, UiItem, UserItem, WsEvent } from './types';
 // Pure JS modules shared with the node tests.
-import { projectFor } from '@/lib/projects.js';
+import { projectFor, remapPath } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { drafts } from '@/lib/drafts';
@@ -203,7 +203,7 @@ export async function refreshMetas() {
   const metas = await api.listSessions();
   for (const m of metas) {
     const s = sessions.get(m.id);
-    if (s) { s.meta.title = m.title; s.meta.nativeId = m.nativeId; s.meta.updatedAt = m.updatedAt; s.meta.turns = m.turns; s.meta.costUsd = m.costUsd; }
+    if (s) { s.meta.title = m.title; s.meta.nativeId = m.nativeId; s.meta.updatedAt = m.updatedAt; s.meta.turns = m.turns; s.meta.costUsd = m.costUsd; s.meta.cwd = m.cwd; }
   }
   setApp((st) => ({ metas, listTick: st.listTick + 1 }));
 }
@@ -581,6 +581,32 @@ export async function createProjectFromFolder(folder: string) {
 
 export async function renameProject(id: string, name: string) {
   try { await api.updateProject(id, { name }); await refreshProjects(); } catch (e: any) { toast.error(e.message); }
+}
+
+export function openMoveProject(id: string) { setApp({ moveProject: { id } }); }
+
+/**
+ * Renames/moves the project's folder in the main process (or points the project at a folder that
+ * was already moved: 'relink'), then makes open files and loaded sessions follow it.
+ */
+export async function moveProjectFolder(id: string, target: string, mode: 'move' | 'relink', renameProject: boolean): Promise<ProjectMoveResult> {
+  const r = await api.moveProject(id, target, mode, { renameProject });
+  const re = (p: string) => remapPath(p, r.from, r.to) || p;
+  const moved: string[] = [];
+  for (const [sid, s] of sessions) {
+    const next = remapPath(s.meta.cwd, r.from, r.to);
+    if (next) { s.meta.cwd = next; moved.push(sid); }
+  }
+  setApp((st) => {
+    const external = { ...st.external };
+    delete external[id];
+    const fixed = st.activeTab === 'chat' || st.activeTab === 'kb';
+    return { tabs: st.tabs.map(re), dirtyFiles: st.dirtyFiles.map(re), activeTab: fixed ? st.activeTab : re(st.activeTab), external, fileTreeTick: st.fileTreeTick + 1 };
+  });
+  await Promise.all([refreshProjects(), refreshMetas()]);
+  if (moved.length) bumpSessions(moved);
+  if (getApp().activeProjectId === id) loadExternal(id, true);
+  return r;
 }
 
 export async function pinProject(id: string, pinned: boolean) {

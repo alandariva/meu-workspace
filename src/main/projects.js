@@ -21,6 +21,16 @@ function contains(projectPath, cwd) {
   return !!a && !!b && (b === a || b.startsWith(a.endsWith(path.sep) ? a : a + path.sep));
 }
 
+// `p` (a folder or file) after the folder `from` moved to `to`; null when `p` is not inside `from`.
+function remapPath(p, from, to) {
+  if (!p || !from || !to || !contains(from, p)) return null;
+  const base = path.resolve(String(from)).replace(/[\\/]+$/, '');
+  const rest = path.resolve(String(p)).slice(base.length).replace(/^[\\/]+/, '');
+  return rest ? path.join(path.resolve(String(to)), rest) : path.resolve(String(to));
+}
+
+const MAX_PREVIOUS = 10;
+
 class ProjectStore {
   constructor(file) {
     this.file = file;
@@ -72,6 +82,44 @@ class ProjectStore {
     return p;
   }
 
+  /**
+   * The folder `from` moved to `to`: every project at it or inside it (nested projects) follows.
+   * Each one remembers where it was (previousPaths, newest first): the CLIs' own history still
+   * records the old folder, and history/index.js lists it under the project again.
+   */
+  relocate(from, to) {
+    const changed = [];
+    for (const p of this.items) {
+      const next = remapPath(p.path, from, to);
+      if (!next) continue;
+      const seen = new Set([folderKey(next)]);
+      const prev = [];
+      for (const x of [p.path, ...(p.previousPaths || [])]) {
+        const k = folderKey(x);
+        if (!seen.has(k)) { seen.add(k); prev.push(x); }
+      }
+      p.path = next;
+      p.previousPaths = prev.slice(0, MAX_PREVIOUS);
+      changed.push(p);
+    }
+    if (changed.length) this.save();
+    return changed;
+  }
+
+  // A folder recorded before its project moved (a CLI's history, a search result) -> where it is
+  // now. Folders that still exist are left alone.
+  resolveMoved(cwd) {
+    if (!cwd) return cwd;
+    try { if (fs.statSync(cwd).isDirectory()) return cwd; } catch { /* gone: maybe moved */ }
+    let best = null;
+    for (const p of this.items) {
+      for (const old of p.previousPaths || []) {
+        if (contains(old, cwd) && (!best || folderKey(old).length > folderKey(best.old).length)) best = { old, p };
+      }
+    }
+    return best ? remapPath(cwd, best.old, best.p.path) : cwd;
+  }
+
   remove(id) {
     this.items = this.items.filter((p) => p.id !== id);
     this.save();
@@ -92,4 +140,4 @@ class ProjectStore {
   }
 }
 
-module.exports = { ProjectStore, folderKey, contains };
+module.exports = { ProjectStore, folderKey, contains, remapPath };

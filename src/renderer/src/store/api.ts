@@ -1,6 +1,6 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
-import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, WsEvent } from './types';
+import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, WsEvent } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -41,6 +41,9 @@ export interface WorkspaceApi {
   addProject(folder: string, name?: string): Promise<Project>;
   updateProject(id: string, patch: Partial<Project>): Promise<Project>;
   removeProject(id: string): Promise<boolean>;
+  /** What moving/renaming the project's folder to `target` would do ('relink': it was already moved). */
+  planProjectMove(id: string, target: string, mode: 'move' | 'relink'): Promise<ProjectMovePlan>;
+  moveProject(id: string, target: string, mode: 'move' | 'relink', opts?: { renameProject?: boolean }): Promise<ProjectMoveResult>;
   listHistory(projectId: string, force?: boolean): Promise<ExternalState>;
   importHistory(desc: ExternalSession & { fork?: boolean }): Promise<SessionMeta>;
 

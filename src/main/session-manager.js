@@ -13,6 +13,8 @@ const { ApiProvider } = require('./providers/api');
 const attach = require('./attachments');
 const { writeFileAtomic, removeLeftovers } = require('./atomic-write');
 const toolModes = require('./tool-modes');
+const { contains, remapPath } = require('./projects');
+const { ownedConversation } = require('./cli-relocate');
 const toolModeStats = require('./tool-modes/stats');
 const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude') };
 
@@ -356,13 +358,41 @@ class SessionManager {
     return ok;
   }
 
-  async stop(id) {
+  async stop(id, detail = 'Processo parado pelo usuário') {
     if (this.uiBridge) this.uiBridge.cancelSession(id);
+    if (!this.providers.has(id) && this.starting?.has(id)) await this.starting.get(id).catch(() => null);
     const p = this.providers.get(id);
     if (!p) return;
     this.providers.delete(id);
     await p.dispose();
-    this.onProviderEvent(id, p, { kind: 'status', ts: Date.now(), state: 'stopped', detail: 'Processo parado pelo usuário' });
+    this.onProviderEvent(id, p, { kind: 'status', ts: Date.now(), state: 'stopped', detail });
+  }
+
+  /** Sessions working in `folder` or below it, with the state of their CLI process. */
+  inFolder(folder) {
+    return [...this.metas.values()].filter((m) => contains(folder, m.cwd)).map((m) => {
+      const p = this.providers.get(m.id);
+      return {
+        id: m.id, title: m.title, provider: m.provider, cwd: m.cwd, process: !!p || !!this.starting?.has(m.id), busy: !!p?.busy,
+        nativeId: m.nativeId || null, owned: ownedConversation(m), // owned: the CLI conversation was created by the app
+      };
+    });
+  }
+
+  /**
+   * The folder `from` moved to `to` (project-move.js, after stopping their processes): the
+   * sessions in it work in the new path from now on. Returns the ids that changed.
+   */
+  relocate(from, to) {
+    const changed = [];
+    for (const meta of this.metas.values()) {
+      const next = remapPath(meta.cwd, from, to);
+      if (!next || next === meta.cwd) continue;
+      meta.cwd = next;
+      try { this.writeMeta(meta.id); } catch (e) { console.error(`não foi possível salvar a sessão ${meta.id}: ${e.message}`); }
+      changed.push(meta.id);
+    }
+    return changed;
   }
 
   async remove(id) {

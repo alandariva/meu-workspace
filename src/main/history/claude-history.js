@@ -3,7 +3,8 @@
 // folder (and its subfolders) and convert one into the app's transcript items, so it can be
 // read here and continued with `claude --resume <id>`.
 //
-// READ-ONLY: nothing under the Claude config dir is ever written, moved or deleted.
+// READ-ONLY: nothing under the Claude config dir is ever written, moved or deleted by this module.
+// (When a project folder moves, cli-relocate.js moves the conversations the app itself created.)
 //
 // Storage (Claude Code 2.x):
 //   <config>/projects/<encoded-cwd>/<sessionId>.jsonl     config = $CLAUDE_CONFIG_DIR || ~/.claude
@@ -110,6 +111,14 @@ function encodedMatches(dirName, cwd) {
   const e = encodeProjectPath(cwd);
   if (e.length <= MAX_ENCODED) return fold(dirName) === fold(e);
   return dirName.length > MAX_ENCODED && fold(dirName.slice(0, MAX_ENCODED)) === fold(e.slice(0, MAX_ENCODED));
+}
+
+// The folder a transcript belongs to: where it was last relocated to (Claude Code moves the file
+// to the new folder's directory and appends {"type":"relocated"} when a session changes folder; so
+// does this app when a project folder moves), else the cwd it started in.
+function recordedCwd(acc, dirName) {
+  if (acc.relocatedCwd && encodedMatches(dirName, acc.relocatedCwd)) return acc.relocatedCwd;
+  return acc.cwd || acc.relocatedCwd;
 }
 
 // The folder was renamed/moved after the session was recorded: find the real directory under
@@ -414,7 +423,7 @@ function scanEntries(entries, acc, inAssistant = false) {
       case 'ai-title': if (o.aiTitle) acc.aiTitle = String(o.aiTitle); continue;
       case 'summary': if (o.summary) acc.summary = String(o.summary); continue;
       case 'last-prompt': if (o.lastPrompt) acc.lastPrompt = String(o.lastPrompt); continue;
-      case 'relocated': if (o.relocatedCwd && !acc.relocatedCwd) acc.relocatedCwd = String(o.relocatedCwd); continue;
+      case 'relocated': if (o.relocatedCwd) acc.relocatedCwd = String(o.relocatedCwd); continue; // the last move wins
       // Model fallbacks for when no assistant line falls inside the sample.
       case 'api-request': if (!o.agentId && o.params && typeof o.params.model === 'string') acc.requestModel = o.params.model; continue;
       case 'cost-state': {
@@ -473,8 +482,8 @@ function scanEntries(entries, acc, inAssistant = false) {
 
 function mergeAcc(head, tail) {
   const a = { ...head };
-  for (const k of ['gitBranch', 'model', 'requestModel', 'costModel', 'customTitle', 'aiTitle', 'summary', 'lastPrompt']) if (tail[k]) a[k] = tail[k];
-  for (const k of ['cwd', 'relocatedCwd', 'version', 'entrypoint', 'firstPrompt', 'firstCommand']) if (!a[k] && tail[k]) a[k] = tail[k];
+  for (const k of ['gitBranch', 'model', 'requestModel', 'costModel', 'customTitle', 'aiTitle', 'summary', 'lastPrompt', 'relocatedCwd']) if (tail[k]) a[k] = tail[k];
+  for (const k of ['cwd', 'version', 'entrypoint', 'firstPrompt', 'firstCommand']) if (!a[k] && tail[k]) a[k] = tail[k];
   if (tail.createdAt != null && (a.createdAt == null || tail.createdAt < a.createdAt)) a.createdAt = tail.createdAt;
   if (tail.updatedAt != null && (a.updatedAt == null || tail.updatedAt > a.updatedAt)) a.updatedAt = tail.updatedAt;
   a.messages = head.messages + tail.messages;
@@ -617,7 +626,7 @@ async function listSessions({ folder, limit = 200 } = {}) {
     // Membership: the recorded cwd decides when it matches the folder's encoding. When it does
     // not (project folder renamed/moved after the session), the folder name is what
     // `claude --resume` looks up, so resolve it to the real directory instead.
-    const recorded = acc.cwd || acc.relocatedCwd;
+    const recorded = recordedCwd(acc, f.dirName);
     let cwd = null;
     let relocated = false;
     if (recorded && encodedMatches(f.dirName, recorded)) {
@@ -697,7 +706,7 @@ async function listAllFiles() {
 /** Title, folder and state of one transcript of listAllFiles; null when it holds no conversation. */
 async function describeFile(f) {
   const { acc, full, sampledBytes } = await sampleTranscript(f.file, f.size);
-  const recorded = acc.cwd || acc.relocatedCwd;
+  const recorded = recordedCwd(acc, f.dirName);
   if (!acc.mainLines || !recorded) return null;
   // Folder renamed after the session: the project dir name is what `claude --resume` looks up.
   const cwd = encodedMatches(f.dirName, recorded) ? recorded : (await resolveEncodedDir(path.dirname(recorded), f.dirName, { n: 100 })) || recorded;
@@ -999,5 +1008,7 @@ module.exports = {
   encodeProjectPath,
   isInsideFolder,
   findTranscriptFile,
+  liveProcesses,
+  projectsDir,
   IN_USE_MS,
 };

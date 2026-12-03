@@ -2,7 +2,7 @@
 // thin guide line), then the sessions outside any project as their own group at the bottom.
 // One shared context menu serves every row (rows record what was right-clicked).
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { ChevronRight, Folder, FolderOpen, FileText, ExternalLink, FolderPlus, Inbox, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { groupSessions, projectFor, relativeTo } from '@/lib/projects.js';
@@ -357,6 +357,7 @@ function ProjectMenu({ project: p }: { project: Project }) {
       <ContextMenuItem className={itemCls} onSelect={() => A.selectProject(p.id)}><FolderOpen />Abrir página do projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => A.openNewSession({ cwd: p.path })}><Plus />Nova sessão neste projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(p.path); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => { A.openMoveProject(p.id); }}><FolderPen />Renomear ou mover pasta…</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.pinProject(p.id, !p.pinned); }}>
         {p.pinned ? <><PinOff />Desafixar</> : <><Pin />Fixar no topo</>}
       </ContextMenuItem>

@@ -7,7 +7,9 @@ const { detectAll } = require('./cli-detect');
 const fsService = require('./fs-service');
 const attachments = require('./attachments');
 const { UiBridge } = require('./ui-bridge');
-const { ProjectStore } = require('./projects');
+const { ProjectStore, remapPath } = require('./projects');
+const { ProjectMover } = require('./project-move');
+const { relocateConversations } = require('./cli-relocate');
 const { HistoryService } = require('./history');
 const { TerminalManager } = require('./terminal');
 const { ensureShellPath } = require('./shell-env');
@@ -45,6 +47,7 @@ let terminals = null;
 let apiAgents = null;
 let kbHost = null;
 let search = null;
+let mover = null;
 
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
@@ -199,13 +202,14 @@ function registerIpc() {
       if (m.nativeId) knownNative.set(`${m.provider}:${m.nativeId}`, m.id);
       if (m.imported?.nativeId) knownNative.set(`${m.provider}:${m.imported.nativeId}`, m.id);
     }
-    return history.list(p.path, { knownNative, force: !!force });
+    return history.list(p.path, { knownNative, force: !!force, previousPaths: p.previousPaths || [] });
   });
   // Import one of them: its history becomes the transcript and the CLI resumes it (or a fork of it).
   handle('history:import', async (desc) => {
     if (!desc || !['claude', 'codex'].includes(desc.provider) || !desc.nativeId || !desc.cwd) throw new Error('Sessão inválida');
     const transcript = await history.transcript(desc);
-    const meta = sessions.createImported(desc, transcript);
+    // Recorded before its project folder moved (e.g. a search result): continue it at the new path.
+    const meta = sessions.createImported({ ...desc, cwd: projects.resolveMoved(desc.cwd) }, transcript);
     history.invalidate();
     return meta;
   });
@@ -218,6 +222,9 @@ function registerIpc() {
   handle('projects:add', (folder, name) => projects.add(folder, name));
   handle('projects:update', (id, patch) => projects.update(id, patch));
   handle('projects:remove', (id) => projects.remove(id));
+  // Rename/move a project's folder (or point it at a folder already moved): preview, then do it.
+  handle('projects:planMove', (id, target, mode) => mover.plan(id, target, mode));
+  handle('projects:move', (id, target, mode, opts) => mover.execute(id, target, mode, opts || {}));
   handle('session:load', (id) => sessions.load(id));
   handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
@@ -302,6 +309,29 @@ app.whenReady().then(() => {
   uiBridge.start().catch((e) => console.error('ui bridge:', e.message));
   projects = new ProjectStore(path.join(app.getPath('userData'), 'projects.json'));
   projects.migrateFromSessions(sessions.list());
+  mover = new ProjectMover({
+    projects,
+    sessions,
+    terminals,
+    // Folders this process keeps open: Windows refuses to move a folder that contains them.
+    protectedPaths: () => [
+      { path: app.getPath('userData'), label: 'A pasta de dados do app' },
+      { path: app.getAppPath(), label: 'O próprio app' },
+      { path: process.cwd(), label: 'A pasta em que o app foi iniciado' },
+      ...(kbHost && kbHost.config().enabled ? [{ path: kbHost.config().dir, label: 'A base de conhecimento' }] : []),
+    ],
+    relocateConversations: (list) => relocateConversations(list, { codexPath: commandPathFor('codex') }),
+    afterMove: (from, to, { sessions: changed }) => {
+      history.invalidate();
+      const s = readSettings();
+      const re = (p) => remapPath(p, from, to) || p;
+      s.recentFolders = [...new Set((s.recentFolders || []).map(re))];
+      if (s.defaultCwd) s.defaultCwd = re(s.defaultCwd);
+      writeSettings(s);
+      // Sessions already indexed by the search get their new folder (only if the index is open).
+      if (search && search.worker) for (const id of changed) search.refresh(id).catch(() => {});
+    },
+  });
   // Knowledge base: one vault (Documentos\Base de Conhecimento by default), shared by every session.
   kbHost = new KbHost({
     getSettings: readSettings,

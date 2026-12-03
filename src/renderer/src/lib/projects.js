@@ -37,6 +37,14 @@ export function groupSessions(projects, metas) {
   return { byProject, orphans };
 }
 
+// `p` after the folder `from` moved to `to` (same rule as src/main/projects.js); null when not inside it.
+export function remapPath(p, from, to) {
+  if (!p || !from || !to || !inFolder(from, p)) return null;
+  const rest = String(p).slice(String(from).replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '');
+  const base = String(to).replace(/[\\/]+$/, '');
+  return rest ? base + (WIN ? '\\' : '/') + (WIN ? rest.replace(/\//g, '\\') : rest) : base;
+}
+
 // Path of a session folder relative to its project ("" when it is the project folder).
 export function relativeTo(folder, cwd) {
   if (!inFolder(folder, cwd)) return cwd || '';

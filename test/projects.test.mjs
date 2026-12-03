@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { ProjectStore } = require('../src/main/projects.js');
 // Node has its own read-only navigator; the renderer helper only looks at userAgent.
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: process.platform === 'win32' ? 'Windows' : 'Linux' }, configurable: true });
-const { projectFor, groupSessions, relativeTo } = await import('../src/renderer/src/lib/projects.js');
+const { projectFor, groupSessions, relativeTo, remapPath } = await import('../src/renderer/src/lib/projects.js');
 
 let passed = 0;
 const test = (name, fn) => { try { fn(); passed++; console.log(`  ok  ${name}`); } catch (e) { console.error(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; } };
@@ -87,6 +87,16 @@ const { projectActivity, sortProjects } = await import('../src/renderer/src/lib/
     assert.strictEqual(sortProjects(pinned, 'activity', act)[0].id, 'z');
     assert.strictEqual(sortProjects(pinned, 'name', act)[0].id, 'z');
   });
+}
+
+console.log('renderer remapPath (open files and sessions follow a moved folder)');
+{
+  const from = path.join(root, 'app');
+  const to = path.join(root, 'novo');
+  test('a file inside the folder follows it', () => assert.strictEqual(remapPath(path.join(from, 'src', 'a.ts'), from, to), path.join(to, 'src', 'a.ts')));
+  test('the folder itself maps to the new one', () => assert.strictEqual(remapPath(from + path.sep, from, to), to));
+  test('a sibling with the same prefix does not move', () => assert.strictEqual(remapPath(path.join(root, 'app-old', 'a.ts'), from, to), null));
+  if (process.platform === 'win32') test('Windows: case is ignored and / becomes \\', () => assert.strictEqual(remapPath(from.toUpperCase() + '/src/a.ts', from, to), path.join(to, 'src', 'a.ts')));
 }
 
 fs.rmSync(root, { recursive: true, force: true });

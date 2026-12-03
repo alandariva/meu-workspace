@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('api', {
   addProject: (folder, name) => call('projects:add', folder, name),
   updateProject: (id, patch) => call('projects:update', id, patch),
   removeProject: (id) => call('projects:remove', id),
+  planProjectMove: (id, target, mode) => call('projects:planMove', id, target, mode),
+  moveProject: (id, target, mode, opts) => call('projects:move', id, target, mode, opts),
   listHistory: (projectId, force) => call('history:list', projectId, force),
   importHistory: (desc) => call('history:import', desc),
 
