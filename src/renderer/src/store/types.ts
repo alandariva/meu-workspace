@@ -83,7 +83,11 @@ export interface TurnStats {
 
 /** A file attached to a prompt (thumb: small data-URL preview for images, made by the main process). */
 export interface Attachment { path: string; name: string; mime: string; size: number; isImage: boolean; thumb?: string }
-export interface UserItem { type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli'; attachments?: Attachment[] }
+/** via: 'steer' = sent with Ctrl+Enter into a running turn; 'queue' = sent from the queue. */
+export interface UserItem { type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli'; attachments?: Attachment[]; via?: 'steer' | 'queue' }
+
+/** A message waiting for the running turn to end (Enter while the agent works). */
+export interface QueuedMessage { id: string; text: string; attachments?: Attachment[]; ts: number }
 export interface AssistantItem { type: 'assistant'; id: string; ts: number; parts: Part[]; v: number; turnId?: string; stats?: TurnStats }
 export interface NoticeItem { type: 'notice'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; v: number }
 export type UiStatus = 'pending' | 'shown' | 'submitted' | 'dismissed' | 'timeout' | 'cancelled' | 'expired' | 'error';
@@ -126,6 +130,10 @@ export interface SessionState {
   logs: { ts: number; level: string; source?: string; text: string }[];
   suggestion: string | null;
   bgTasks: BgTask[];        // oldest first; finished ones are kept (capped) for reference
+  // Messages to send after the running turn, in order (one turn each); see store/queue.ts.
+  queue: QueuedMessage[];
+  queuePaused: boolean;     // set by an interruption / failed turn: the queue waits for the user
+  awaitingTurn: boolean;    // a message was sent and its turn has not started yet
   remote?: { available?: boolean; autoEnable?: boolean; enabled?: boolean; state?: string; url?: string | null; bridgeSessionId?: string | null; ts?: number };
   startup?: { phases: Record<string, number>; readyMs?: number; mcpWaitMs?: number; prepMs?: number; pendingAtStart?: string[] };
   // series for charts

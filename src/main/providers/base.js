@@ -201,6 +201,9 @@ class BaseProvider extends EventEmitter {
   async start() {}
   // attachments: [{ path, name, mime, size, isImage }] (validated by attachments.normalize)
   async send(_text, _attachments) { throw new Error('not implemented'); }
+  // Optional: `async steer(text, attachments)` delivers a message to the RUNNING turn without
+  // interrupting it, using the CLI's own mechanism, and returns { mode: 'steered' | 'started' }.
+  // Providers without a native mechanism leave it undefined (the app queues the message instead).
   async interrupt() {}
   async respondPermission(_requestId, _response) {}
   async update(_patch) {}

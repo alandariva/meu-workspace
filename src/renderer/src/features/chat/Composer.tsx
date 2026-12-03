@@ -7,14 +7,16 @@ import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { Command, CommandItem, CommandList } from '@/components/ui/command';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { CornerDownLeft, Lightbulb, Paperclip, Square } from 'lucide-react';
+import { CornerDownLeft, ListPlus, Lightbulb, Paperclip, Square, Zap } from 'lucide-react';
 import * as A from '@/store/actions';
 import { useApp } from '@/store/app-store';
 import type { SessionState } from '@/store/types';
 import { DEFAULT_MODELS, EFFORTS, fmtTokens, PERMISSION_MODES, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { isBusy } from '@/store/queue';
 import { drafts } from './context';
 import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
+import { QueuePanel } from './QueuePanel';
 
 interface Opt { id: string; label: string }
 
@@ -78,14 +80,23 @@ export function Composer({ s }: { s: SessionState }) {
   const atts = usePendingAttachments(id);
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
-  const filesOnly = !text.trim() && atts.length > 0;
-  // assistant-ui only sends non-empty text; a message with just files is sent here.
-  const onSubmit = (e: FormEvent) => {
-    if (!filesOnly || running) return;
-    e.preventDefault(); // skips assistant-ui's own submit
+  const hasContent = !!text.trim() || atts.length > 0;
+  // Busy agent (a turn running or about to start): Enter queues, Ctrl+Enter redirects the turn.
+  const busy = isBusy(s);
+  const steer = A.canSteer(s);
+  // Every send goes through here (keys and buttons): assistant-ui's own submit is never used, so
+  // the same text can be queued, steered or sent depending on the agent's state.
+  const submit = (how: 'queue' | 'steer') => {
+    if (!hasContent) return;
+    const t = text.trim();
     drafts.delete(id);
     aui.composer().setText('');
-    void A.send('', pendingAttachments.take(id));
+    void A.submit(t, pendingAttachments.take(id), how);
+    inputRef.current?.focus();
+  };
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault(); // skips assistant-ui's own submit
+    submit('queue');
   };
   const onDragEnter = (e: DragEvent) => {
     if (!hasFiles(e.dataTransfer)) return;
@@ -145,7 +156,16 @@ export function Composer({ s }: { s: SessionState }) {
   const pick = (name: string) => setText(`/${name} `);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (!menuOpen || e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing) return;
+    if (!menuOpen) {
+      // Enter: send (or queue while the agent works). Ctrl+Enter: send now, redirecting the running
+      // turn without cancelling it. Shift+Enter: new line (the textarea's default).
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        submit(e.ctrlKey || e.metaKey ? 'steer' : 'queue');
+      }
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const n = matches.length;
@@ -179,6 +199,7 @@ export function Composer({ s }: { s: SessionState }) {
           <span className="truncate">Sugestão: {truncate(s.suggestion, 160)} (clique para usar)</span>
         </button>
       ) : null}
+      <QueuePanel s={s} />
       <ComposerPrimitive.Root
         onSubmit={onSubmit}
         onDragEnter={onDragEnter}
@@ -223,12 +244,14 @@ export function Composer({ s }: { s: SessionState }) {
           autoFocus
           minRows={2}
           maxRows={13}
-          submitMode="enter"
+          submitMode="none"
           cancelOnEscape={false}
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           onChange={(e) => { const v = e.target.value; if (v) drafts.set(id, v); else drafts.delete(id); if (dismissed && v !== dismissed) setDismissed(null); }}
-          placeholder="Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha, / para comandos)"
+          placeholder={busy
+            ? `O agente está trabalhando… Enter enfileira${steer ? ', Ctrl+Enter envia agora (redireciona sem cancelar)' : ''}, Esc interrompe`
+            : 'Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha, / para comandos)'}
           className="block max-h-[280px] min-h-[44px] w-full resize-none border-none bg-transparent px-1 py-1 leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground"
         />
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -262,22 +285,30 @@ export function Composer({ s }: { s: SessionState }) {
           />
           <span className="flex-1" />
           <ContextMini s={s} />
-          {running ? (
-            <ComposerPrimitive.Cancel asChild>
-              <Button size="xs" variant="destructive" title="Interromper o turno (Esc)">
-                <Square className="fill-current" /> Parar
-              </Button>
-            </ComposerPrimitive.Cancel>
-          ) : filesOnly ? (
-            <Button size="xs" type="submit" title="Enviar os anexos (Enter)">
+          {busy ? (
+            <>
+              {hasContent && (
+                <Button size="xs" variant="secondary" type="submit" title="Enfileirar: vai quando o turno atual terminar (Enter)">
+                  <ListPlus /> Enfileirar
+                </Button>
+              )}
+              {hasContent && steer && (
+                <Button size="xs" type="button" title="Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado (Ctrl+Enter)" onClick={() => submit('steer')}>
+                  <Zap /> Enviar agora
+                </Button>
+              )}
+              {running ? (
+                <ComposerPrimitive.Cancel asChild>
+                  <Button size="xs" variant="destructive" title="Interromper o turno (Esc)">
+                    <Square className="fill-current" /> Parar
+                  </Button>
+                </ComposerPrimitive.Cancel>
+              ) : null}
+            </>
+          ) : (
+            <Button size="xs" type="submit" disabled={!hasContent} title="Enviar (Enter)">
               Enviar <CornerDownLeft />
             </Button>
-          ) : (
-            <ComposerPrimitive.Send asChild>
-              <Button size="xs" title="Enviar (Enter)">
-                Enviar <CornerDownLeft />
-              </Button>
-            </ComposerPrimitive.Send>
           )}
         </div>
       </ComposerPrimitive.Root>

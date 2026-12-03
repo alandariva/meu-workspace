@@ -3,8 +3,9 @@
 import { toast } from 'sonner';
 import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp } from './app-store';
-import { addUserMessage, applyEvent, createSessionState, markUiAnswered, snapshotOf, tickRunningParts } from './session';
-import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, SessionMeta, SessionState, UiItem, WsEvent } from './types';
+import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
+import * as Q from './queue';
+import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProviderId, QueuedMessage, SessionMeta, SessionState, UiItem, UserItem, WsEvent } from './types';
 // Pure JS modules shared with the node tests.
 import { projectFor } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
@@ -109,7 +110,11 @@ function onEvents(batch: WsEvent[]) {
     applyEvent(s, ev);
     pendingTicks.add(ev.sessionId);
     if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status'].includes(ev.kind)) listDirty = true;
-    if (ev.kind === 'turn.end') { scheduleSave(ev.sessionId); refreshMetas(); notifyDone(s, ev); }
+    if (ev.kind === 'turn.end') {
+      scheduleSave(ev.sessionId); refreshMetas();
+      // The next queued message goes out instead of the "turn done" notification.
+      if (s.queue.length && !s.queuePaused) drainSoon(s); else notifyDone(s, ev);
+    }
     if (ev.kind === 'permission' && !document.hasFocus()) notify(`${s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]}: aprovação necessária`, ev.title || ev.toolName);
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
@@ -222,25 +227,147 @@ export async function createSession(opts: Parameters<typeof api.createSession>[0
   return meta;
 }
 
+// Thumbnails stay in the transcript; the main process only needs the paths.
+const filesOf = (attachments: Attachment[]) => attachments.map(({ thumb: _thumb, ...a }) => a);
+
+function noteTitle(s: SessionState, meta: SessionMeta | null | undefined) {
+  if (meta?.title && meta.title !== s.meta.title) { s.meta.title = meta.title; refreshMetas(); }
+}
+
+/** Starts a turn with this message (the agent should be idle; see submit for the busy case). */
 export async function send(text: string, attachments: Attachment[] = []) {
   const s = active();
-  if (!s || (!text.trim() && !attachments.length)) return;
-  addUserMessage(s, text, attachments);
+  if (s) await sendTo(s, text, attachments);
+}
+
+async function sendTo(s: SessionState, text: string, attachments: Attachment[] = [], via?: UserItem['via']): Promise<boolean> {
+  if (!text.trim() && !attachments.length) return false;
+  addUserMessage(s, text, attachments, via);
+  s.awaitingTurn = true; // until the turn starts, Enter queues instead of sending a second prompt
   bumpSessions([s.meta.id]);
   try {
-    // Thumbnails stay in the transcript; the main process only needs the paths.
-    const files = attachments.map(({ thumb: _thumb, ...a }) => a);
-    const meta = await (files.length ? api.send(s.meta.id, text, files) : api.send(s.meta.id, text));
-    if (meta?.title && meta.title !== s.meta.title) { s.meta.title = meta.title; refreshMetas(); }
+    const files = filesOf(attachments);
+    noteTitle(s, await (files.length ? api.send(s.meta.id, text, files) : api.send(s.meta.id, text)));
+    return true;
   } catch (e: any) {
+    s.awaitingTurn = false;
+    if (s.queue.length) s.queuePaused = true;
     applyEvent(s, { sessionId: s.meta.id, kind: 'notice', level: 'error', text: `Falha ao enviar: ${e.message}`, ts: Date.now() });
     bumpSessions([s.meta.id]);
+    return false;
   }
+}
+
+/** Providers that can redirect a running turn natively (Codex: turn/steer). */
+export const STEER_PROVIDERS = new Set<ProviderId>(['codex']);
+export const canSteer = (s: SessionState) => STEER_PROVIDERS.has(s.meta.provider);
+
+/**
+ * The composer's submit. Idle agent: both keys send. Busy agent: 'queue' (Enter) waits for the
+ * turn to end; 'steer' (Ctrl+Enter) goes into the running turn right away, without cancelling it.
+ */
+export async function submit(text: string, attachments: Attachment[], how: 'queue' | 'steer') {
+  const s = active();
+  if (!s || (!text.trim() && !attachments.length)) return;
+  if (!Q.isBusy(s)) { await sendTo(s, text, attachments); return; }
+  if (how === 'steer') { await steerTo(s, text, attachments); return; }
+  Q.enqueue(s, text, attachments);
+  bumpSessions([s.meta.id]);
+  scheduleSave(s.meta.id);
+}
+
+async function steerTo(s: SessionState, text: string, attachments: Attachment[], fromQueue?: QueuedMessage): Promise<boolean> {
+  const label = PROVIDER_SHORT[s.meta.provider] || s.meta.provider;
+  // Back to (or into) the queue — at its head: the user wanted this one before the others.
+  const toQueue = (why: string, level: 'info' | 'error' = 'info') => {
+    Q.requeueFront(s, fromQueue || Q.enqueue(s, text, attachments));
+    bumpSessions([s.meta.id]);
+    scheduleSave(s.meta.id);
+    toast[level](why, { duration: 6000 });
+  };
+  if (!canSteer(s)) {
+    toQueue(`${label} não aceita mensagens no meio de um turno: a mensagem foi para o início da fila e vai quando o turno terminar.`);
+    return false;
+  }
+  if (!s.turn) {
+    // Between turns (the next one is starting): nothing to redirect yet.
+    toQueue('O próximo turno ainda está começando: a mensagem foi para o início da fila.');
+    return false;
+  }
+  const item = addUserMessage(s, text, attachments, 'steer');
+  bumpSessions([s.meta.id]);
+  try {
+    const files = filesOf(attachments);
+    const r = await (files.length ? api.steer(s.meta.id, text, files) : api.steer(s.meta.id, text));
+    noteTitle(s, r.meta);
+    if (r.mode === 'unsupported') {
+      removeUserMessage(s, item);
+      toQueue(`${label} não aceita mensagens no meio de um turno: a mensagem foi para a fila.`);
+      return false;
+    }
+    if (r.mode === 'started') { item.via = fromQueue ? 'queue' : undefined; item.v++; s.version++; } // the turn had ended: a new one started
+    bumpSessions([s.meta.id]);
+    return true;
+  } catch (e: any) {
+    removeUserMessage(s, item);
+    toQueue(`Não foi possível redirecionar o turno (${e.message}). A mensagem foi para a fila.`, 'error');
+    return false;
+  }
+}
+
+/** Sends the next queued message if the agent is idle and the queue is not paused. */
+function drainQueue(s: SessionState) {
+  const m = Q.nextToDrain(s);
+  if (!m) return;
+  bumpSessions([s.meta.id]);
+  scheduleSave(s.meta.id);
+  void sendTo(s, m.text, m.attachments || [], 'queue').then((ok) => {
+    if (!ok) { Q.requeueFront(s, m); s.queuePaused = true; bumpSessions([s.meta.id]); }
+  });
+}
+// After the event batch that ended the turn has been applied.
+const drainSoon = (s: SessionState) => setTimeout(() => drainQueue(s), 0);
+
+// ---- queue panel actions (the session is the active one) ----
+function withQueue(fn: (s: SessionState) => void) {
+  const s = active();
+  if (!s) return;
+  fn(s);
+  bumpSessions([s.meta.id]);
+  scheduleSave(s.meta.id);
+}
+export const removeQueued = (id: string) => withQueue((s) => { Q.removeQueued(s, id); });
+export const moveQueued = (id: string, delta: number) => withQueue((s) => Q.moveQueued(s, id, delta));
+export const moveQueuedTo = (id: string, to: number) => withQueue((s) => Q.moveQueuedTo(s, id, to));
+export const editQueued = (id: string, text: string) => withQueue((s) => Q.editQueued(s, id, text));
+export const clearQueue = () => withQueue((s) => { s.queue = []; s.queuePaused = false; s.version++; });
+export function resumeQueue() {
+  withQueue((s) => { s.queuePaused = false; s.version++; });
+  const s = active();
+  if (s) drainQueue(s);
+}
+
+/**
+ * "Send now" on a queued message: into the running turn (steer) when the agent works, as a new
+ * turn when it is idle. The rest of the queue keeps waiting.
+ */
+export async function sendQueuedNow(id: string) {
+  const s = active();
+  if (!s) return;
+  const m = Q.removeQueued(s, id);
+  if (!m) return;
+  bumpSessions([s.meta.id]);
+  scheduleSave(s.meta.id);
+  if (Q.isBusy(s)) { await steerTo(s, m.text, m.attachments || [], m); return; }
+  if (!(await sendTo(s, m.text, m.attachments || [], 'queue'))) { Q.requeueFront(s, m); s.queuePaused = true; bumpSessions([s.meta.id]); }
 }
 
 export async function interrupt() {
   const s = active();
-  if (s) await api.interrupt(s.meta.id).catch((e) => toast.error(e.message));
+  if (!s) return;
+  // Esc stops the work: queued messages wait for the user instead of starting the next turn.
+  if (s.queue.length && !s.queuePaused) { s.queuePaused = true; s.version++; bumpSessions([s.meta.id]); }
+  await api.interrupt(s.meta.id).catch((e) => toast.error(e.message));
 }
 
 export async function updateSession(patch: Partial<SessionMeta>) {

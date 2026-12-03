@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createSessionState, applyEvent, snapshotOf, addUserMessage } from '../src/renderer/src/store/session.ts';
 import { splitUsage } from '../src/renderer/src/lib/usage.ts';
+import { enqueue, editQueued, isBusy, moveQueued, moveQueuedTo, nextToDrain, removeQueued, requeueFront } from '../src/renderer/src/store/queue.ts';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -212,6 +213,71 @@ check('user message keeps its attachments (and survives a snapshot)', () => {
   assert.ok(!('attachments' in plain), 'no empty attachments field on plain messages');
   const restored = createSessionState(meta('claude'), JSON.parse(JSON.stringify(snapshotOf(s))));
   assert.deepEqual(restored.items[0].attachments, [att]);
+});
+
+check('queue: edit, remove, reorder', () => {
+  const { s } = session('codex');
+  const a = enqueue(s, 'a'); const b = enqueue(s, 'b'); const c = enqueue(s, 'c');
+  moveQueued(s, c.id, -1);
+  assert.deepEqual(s.queue.map((m) => m.text), ['a', 'c', 'b']);
+  moveQueued(s, a.id, -5); // clamped
+  moveQueuedTo(s, a.id, 2);
+  assert.deepEqual(s.queue.map((m) => m.text), ['c', 'b', 'a']);
+  editQueued(s, b.id, 'B!');
+  assert.equal(s.queue[1].text, 'B!');
+  editQueued(s, c.id, '   '); // empty text and no files: removed
+  assert.deepEqual(s.queue.map((m) => m.text), ['B!', 'a']);
+  removeQueued(s, a.id);
+  requeueFront(s, c);
+  assert.deepEqual(s.queue.map((m) => m.text), ['c', 'B!']);
+});
+
+check('queue: drains one message per idle moment, in order', () => {
+  const { s, ev } = session('codex');
+  ev('turn.start', { turnId: 't1' });
+  enqueue(s, 'um'); enqueue(s, 'dois');
+  assert.ok(isBusy(s));
+  assert.equal(nextToDrain(s), null); // the turn is still running
+  ev('turn.end', { turnId: 't1', stopReason: 'completed' });
+  assert.equal(nextToDrain(s)?.text, 'um');
+  s.awaitingTurn = true; // sendTo marks the session busy until the next turn starts
+  assert.equal(nextToDrain(s), null);
+  ev('turn.start', { turnId: 't2' });
+  assert.equal(s.awaitingTurn, false);
+  ev('turn.end', { turnId: 't2' });
+  assert.equal(nextToDrain(s)?.text, 'dois');
+  assert.equal(s.queue.length, 0);
+});
+
+check('queue: an interrupted or failed turn pauses it; snapshot keeps it paused', () => {
+  const { s, ev } = session('codex');
+  ev('turn.start', { turnId: 't1' });
+  enqueue(s, 'depois');
+  ev('turn.end', { turnId: 't1', stopReason: 'interrupted' });
+  assert.equal(s.queuePaused, true);
+  assert.equal(nextToDrain(s), null);
+  s.queuePaused = false;
+  ev('turn.start', { turnId: 't2' });
+  ev('turn.end', { turnId: 't2', isError: true, error: 'x' });
+  assert.equal(s.queuePaused, true);
+  const restored = createSessionState(meta('codex'), JSON.parse(JSON.stringify(snapshotOf(s))));
+  assert.deepEqual(restored.queue.map((m) => m.text), ['depois']);
+  assert.equal(restored.queuePaused, true);
+});
+
+check('steer: the redirect message is marked in the transcript', () => {
+  const { s, ev } = session('codex');
+  ev('turn.start', { turnId: 't1' });
+  ev('block.start', { blockId: 'b1', blockType: 'text' });
+  const u = addUserMessage(s, 'mude', [], 'steer');
+  ev('block.start', { blockId: 'b2', blockType: 'text' });
+  assert.equal(u.via, 'steer');
+  // Output after the redirect goes below it, in a new assistant item of the same turn.
+  assert.deepEqual(s.items.map((i) => i.type), ['assistant', 'user', 'assistant']);
+  ev('turn.end', { turnId: 't1' });
+  // The text cut by the redirect is closed too (no endless typing cursor).
+  assert.ok(s.items[0].parts.every((p) => p.done));
+  assert.ok(s.items[2].stats);
 });
 
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

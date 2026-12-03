@@ -198,7 +198,8 @@ class SessionManager {
     s.write(JSON.stringify({ ts: ev.ts, kind: ev.kind, dir: ev.dir, level: ev.level, source: ev.source, line: ev.line, text: ev.text }) + '\n');
   }
 
-  async send(id, text, attachments) {
+  // Validates a prompt and records it on the session's metadata (title, last activity).
+  prepareMessage(id, text, attachments) {
     text = typeof text === 'string' ? text : '';
     const files = attach.normalize(attachments); // re-read from disk; throws on a missing file
     if (!text.trim() && !files.length) throw new Error('Mensagem vazia.');
@@ -208,10 +209,36 @@ class SessionManager {
       meta.updatedAt = Date.now(); // a message sent is the session's latest event (projects sort by it)
       this.writeMeta(id);
     }
+    return { text, files };
+  }
+
+  async send(id, text, attachments) {
+    const msg = this.prepareMessage(id, text, attachments);
     const p = await this.ensureProvider(id);
-    if (files.length) await p.send(text, files);
-    else await p.send(text);
+    if (msg.files.length) await p.send(msg.text, msg.files);
+    else await p.send(msg.text);
     return this.metas.get(id);
+  }
+
+  /** Whether this session's provider can redirect a running turn (see BaseProvider.steer). */
+  canSteer(id) {
+    const running = this.providers.get(id);
+    const Cls = PROVIDER_CLASSES[running?.meta?.provider || this.metas.get(id)?.provider];
+    return typeof (running ? running.steer : Cls?.prototype.steer) === 'function';
+  }
+
+  /**
+   * Message for the running turn (Ctrl+Enter). Returns { mode, meta }: 'steered' (joined the
+   * running turn), 'started' (no turn was running: sent normally) or 'unsupported' (nothing was
+   * sent: the provider has no native way to do it; the app queues the message instead).
+   */
+  async steer(id, text, attachments) {
+    if (!this.canSteer(id)) return { mode: 'unsupported', meta: this.metas.get(id) };
+    const running = this.providers.get(id);
+    if (!running || !running.busy) return { mode: 'started', meta: await this.send(id, text, attachments) };
+    const msg = this.prepareMessage(id, text, attachments);
+    const r = await running.steer(msg.text, msg.files);
+    return { mode: r?.mode || 'steered', meta: this.metas.get(id) };
   }
 
   /** Pasted bytes (a clipboard image) saved as a file of this session, ready to attach. */

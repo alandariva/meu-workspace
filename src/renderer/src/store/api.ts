@@ -13,6 +13,8 @@ export interface WorkspaceApi {
   loadSession(id: string): Promise<{ meta: SessionMeta; snapshot: any }>;
   startSession(id: string): Promise<boolean>;
   send(id: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
+  /** Message for the running turn (native steer); see SessionManager.steer. */
+  steer(id: string, text: string, attachments?: Attachment[]): Promise<{ mode: 'steered' | 'started' | 'unsupported'; meta: SessionMeta }>;
   interrupt(id: string): Promise<void>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;

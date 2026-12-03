@@ -36,6 +36,9 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     logs: [],
     suggestion: null,
     bgTasks: [],
+    queue: [],
+    queuePaused: false,
+    awaitingTurn: false,
     contextHistory: [],
     turnHistory: [],
     version: 0,
@@ -60,6 +63,9 @@ function restore(s: SessionState, snap: any) {
   s.info = { ...s.info, ...(snap.info || {}) };
   // The CLI that ran them is gone: background tasks still marked running were lost.
   s.bgTasks = (snap.bgTasks || []).map((t: BgTask) => (t.status === 'running' ? { ...t, status: 'lost' } : t));
+  // Messages still queued when the app closed: kept, but they wait for the user to resume.
+  s.queue = Array.isArray(snap.queue) ? snap.queue.filter((m: any) => m && typeof m.id === 'string') : [];
+  s.queuePaused = s.queue.length > 0;
   // Anything that was running when the app closed is finished now.
   for (const it of s.items as any[]) {
     if (it.type === 'ui' && it.status === 'pending') it.status = 'expired';
@@ -85,6 +91,7 @@ export function snapshotOf(s: SessionState) {
     contextHistory: s.contextHistory.slice(-SERIES_CAP),
     turnHistory: s.turnHistory.slice(-SERIES_CAP),
     bgTasks: s.bgTasks,
+    queue: s.queue,
     info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
   };
 }
@@ -253,6 +260,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       return;
     }
     case 'turn.start':
+      s.awaitingTurn = false;
       s.turn = { id: ev.turnId, startedAt: ev.ts, firstTokenAt: null, outChars: 0, thinkingMs: 0, tools: 0 };
       s.turnAcc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
       s.suggestion = null;
@@ -275,6 +283,18 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
         for (const p of a.parts) if (!p.done) { p.done = true; bump(s, p); }
         a.v++;
       }
+      // A message sent into the running turn (steer) splits its output in several assistant
+      // items: close the earlier ones too (a message cut by the redirect never gets its end).
+      if (turn) {
+        for (let i = s.items.length - 1; i >= 0; i--) {
+          const it = s.items[i];
+          if (it.ts < turn.startedAt) break;
+          if (it.type !== 'assistant' || it === a) continue;
+          let open = false;
+          for (const p of it.parts) if (!p.done) { p.done = true; bump(s, p); open = true; }
+          if (open) it.v++;
+        }
+      }
       pushSeries(s.turnHistory, {
         ts: ev.ts, durationMs: a?.stats?.durationMs ?? null,
         input: usage?.input || 0, output: usage?.output || 0, cacheRead: usage?.cacheRead || 0, cacheWrite: usage?.cacheWrite || 0, reasoning: usage?.reasoning || 0,
@@ -285,7 +305,10 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       tl(s, ev, ev.isError ? '✖' : '■', ev.isError ? `Turno com erro: ${ev.error || ''}` : 'Turno concluído', ev.durationMs ?? (turn ? ev.ts - turn.startedAt : undefined));
       s.current = null;
       s.turn = null;
+      s.awaitingTurn = false;
       s.permissions = [];
+      // An interrupted or failed turn holds the queue: the user decides whether to go on.
+      if (s.queue.length && (ev.isError || /interrupt/i.test(String(ev.stopReason || '')))) s.queuePaused = true;
       return;
     }
     case 'block.start': {
@@ -490,7 +513,8 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       tl(s, ev, '📡', `Mensagem ${ev.origin === 'remote' ? 'via Remote Control' : 'externa'}`);
       return;
     case 'exit':
-      if (s.turn) { s.turn = null; s.current = null; }
+      s.awaitingTurn = false;
+      if (s.turn) { s.turn = null; s.current = null; if (s.queue.length) s.queuePaused = true; }
       for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
       return;
     case 'bg.start':
@@ -512,12 +536,22 @@ export function markUiAnswered(s: SessionState, requestId: string, status: UiIte
   s.version++;
 }
 
-export function addUserMessage(s: SessionState, text: string, attachments?: Attachment[]) {
+export function addUserMessage(s: SessionState, text: string, attachments?: Attachment[], via?: UserItem['via']): UserItem {
   s.lastEventAt = Date.now();
   const item: UserItem = { type: 'user', id: nid('u'), text, ts: Date.now(), v: 0 };
   if (attachments?.length) item.attachments = attachments;
+  if (via) item.via = via;
   s.items.push(item);
   s.current = null;
+  s.version++;
+  return item;
+}
+
+/** Takes back a user message the agent never received (e.g. a redirect that failed). */
+export function removeUserMessage(s: SessionState, item: UserItem) {
+  const i = s.items.lastIndexOf(item);
+  if (i < 0) return;
+  s.items.splice(i, 1);
   s.version++;
 }
 

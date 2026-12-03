@@ -118,7 +118,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:action', 'history:list', 'history:import']);
+const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -209,6 +209,7 @@ function registerIpc() {
   handle('session:load', (id) => sessions.load(id));
   handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
+  handle('session:steer', (id, text, files) => sessions.steer(id, text, files));
   handle('session:interrupt', (id) => sessions.interrupt(id));
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));

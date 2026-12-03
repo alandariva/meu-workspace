@@ -98,6 +98,10 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - Avisos inline: compactação de contexto, novas tentativas da API, troca de modelo, erros.
 - Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
 - Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
+- Mensagens durante um turno:
+  - **Fila** (`Enter`): a mensagem espera o turno atual terminar e sai sozinha, uma por turno, na ordem. A fila fica acima da caixa de texto: dá para editar (clique no texto), remover, reordenar (arrastar ou setas) e enviar uma agora. Se o turno for interrompido (`Esc`) ou falhar, a fila pausa até você clicar em "Retomar". Ela é salva com a sessão.
+  - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. Claude, Gemini e agentes de API não têm um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.
+  - Com o agente parado, `Enter` e `Ctrl+Enter` simplesmente enviam.
 - Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
 
 **Inspetor (direita)**
@@ -127,7 +131,9 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 |---|---|
 | `Ctrl+K` | paleta de comandos |
 | `Ctrl+N` | nova sessão |
-| `Enter` / `Shift+Enter` | enviar / nova linha |
+| `Enter` | enviar (enfileirar, se o agente estiver trabalhando) |
+| `Ctrl+Enter` | enviar agora, redirecionando o turno em andamento sem cancelá-lo (Codex) |
+| `Shift+Enter` | nova linha |
 | `/` | comandos do Claude (skills, `/compact`, …) |
 | `Esc` | interromper o turno |
 | `Ctrl+J` | eventos brutos e logs |

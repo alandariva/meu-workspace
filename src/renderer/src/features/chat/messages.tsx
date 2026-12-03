@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react';
 import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
-  Ban, Brain, Check, Copy, Hourglass, Info, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X,
+  Ban, Brain, Check, Copy, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
 } from 'lucide-react';
 import * as A from '@/store/actions';
 import type { NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
@@ -40,6 +40,15 @@ export function UserMessage() {
     <MessagePrimitive.Root className="group/msg mt-[18px] mb-1.5">
       <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
         {who}<span>· {fmtClock(item.ts)}</span>
+        {item.via === 'steer' ? (
+          <span className="inline-flex items-center gap-0.5 text-info" title="Enviada com o turno em andamento (Ctrl+Enter): o agente a recebeu sem que o turno fosse cancelado">
+            <Zap className="size-3" /> no turno em andamento
+          </span>
+        ) : item.via === 'queue' ? (
+          <span className="inline-flex items-center gap-0.5" title="Estava na fila e foi enviada quando o turno anterior terminou">
+            <ListOrdered className="size-3" /> da fila
+          </span>
+        ) : null}
         <CopyMessage />
       </div>
       {item.attachments?.length ? <AttachmentList items={item.attachments} large className="mb-1.5" /> : null}

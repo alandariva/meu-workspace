@@ -683,4 +683,89 @@ test('resolveSpawn passes native executables through', () => {
   assert.deepStrictEqual(resolveSpawn('C:\\x\\claude.exe'), { command: 'C:\\x\\claude.exe', prefixArgs: [] });
 });
 
+console.log('Codex steer (turn/steer)');
+{
+  const mk = () => {
+    const p = new CodexProvider({ ...meta('codex'), nativeId: 'th-s' }, {});
+    p.alive = () => true;
+    const calls = [];
+    p.on('event', () => {});
+    return { p, calls };
+  };
+  (async () => {
+    // Running turn: the message goes into it with turn/steer, never turn/interrupt or turn/start.
+    {
+      const { p, calls } = mk();
+      p.rpc = async (method, params) => { calls.push({ method, params }); return method === 'turn/steer' ? { turnId: 'turn-1' } : {}; };
+      p.onNotification('turn/started', { turn: { id: 'turn-1' } });
+      const r = await p.steer('mude o plano', []);
+      test('codex steer uses turn/steer on the active turn', () => {
+        assert.deepStrictEqual(calls.map((c) => c.method), ['turn/steer']);
+        assert.strictEqual(calls[0].params.expectedTurnId, 'turn-1');
+        assert.strictEqual(calls[0].params.threadId, 'th-s');
+        assert.deepStrictEqual(calls[0].params.input, [{ type: 'text', text: 'mude o plano', text_elements: [] }]);
+        assert.strictEqual(r.mode, 'steered');
+        assert.ok(p.busy);
+      });
+    }
+    // turn/start still in flight: steer waits for the new turn's id instead of the previous one.
+    {
+      const { p, calls } = mk();
+      p.turnId = 'old-turn';
+      let release;
+      p.rpc = (method, params) => {
+        calls.push({ method, params });
+        if (method === 'turn/start') return new Promise((res) => { release = () => res({ turn: { id: 'new-turn' } }); });
+        return Promise.resolve({ turnId: params.expectedTurnId });
+      };
+      const sending = p.send('primeira');
+      const steering = p.steer('segunda');
+      await new Promise(setImmediate);
+      release();
+      await sending;
+      await steering;
+      test('codex steer waits for turn/start and targets the new turn', () => {
+        assert.deepStrictEqual(calls.map((c) => c.method), ['turn/start', 'turn/steer']);
+        assert.strictEqual(calls[1].params.expectedTurnId, 'new-turn');
+      });
+    }
+    // The turn ended while turn/steer was in flight: the message starts a new turn instead.
+    {
+      const { p, calls } = mk();
+      p.onNotification('turn/started', { turn: { id: 'turn-2' } });
+      p.rpc = async (method, params) => {
+        calls.push({ method, params });
+        if (method === 'turn/steer') { p.onNotification('turn/completed', { turn: { id: 'turn-2', status: 'completed' } }); throw new Error('expected turn mismatch'); }
+        return { turn: { id: 'turn-3' } };
+      };
+      p.refreshMcp = async () => {};
+      p.refreshBackgroundTerminals = () => {};
+      const r = await p.steer('tarde demais');
+      test('codex steer falls back to turn/start when the turn already ended', () => {
+        assert.deepStrictEqual(calls.map((c) => c.method), ['turn/steer', 'turn/start']);
+        assert.strictEqual(r.mode, 'started');
+      });
+    }
+    // Not steerable (review / compact): the error reaches the app, which queues the message.
+    {
+      const { p } = mk();
+      p.onNotification('turn/started', { turn: { id: 'turn-4' } });
+      p.rpc = async () => { throw new Error('activeTurnNotSteerable'); };
+      await assert.rejects(p.steer('x'), /activeTurnNotSteerable/);
+      test('codex steer reports a non-steerable turn', () => assert.ok(p.busy));
+    }
+    // Idle: no turn to redirect, a normal turn starts.
+    {
+      const { p, calls } = mk();
+      p.rpc = async (method, params) => { calls.push({ method, params }); return { turn: { id: 't5' } }; };
+      const r = await p.steer('oi');
+      test('codex steer with no running turn starts one', () => {
+        assert.deepStrictEqual(calls.map((c) => c.method), ['turn/start']);
+        assert.strictEqual(r.mode, 'started');
+      });
+    }
+    console.log(`  (steer checks done — ${passed} verificações)`);
+  })().catch((e) => { console.error('  FAIL codex steer', e); process.exitCode = 1; });
+}
+
 console.log(`\n${passed} verificações passaram${process.exitCode ? ', com falhas' : ''}.`);

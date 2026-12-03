@@ -3,7 +3,7 @@
 // the JSON-RPC protocol the Codex IDE extensions use, logged in with ChatGPT.
 //
 // Client -> server requests used: initialize, account/read, account/rateLimits/read,
-//   model/list, thread/start, thread/resume, turn/start, turn/interrupt,
+//   model/list, thread/start, thread/resume, turn/start, turn/steer, turn/interrupt,
 //   windowsSandbox/readiness, windowsSandbox/setupStart, thread/backgroundTerminals/{list,terminate}
 // Server -> client requests answered: command/file-change/permission approvals,
 //   tool user input, MCP elicitation.
@@ -314,14 +314,47 @@ class CodexProvider extends BaseProvider {
     };
     if (this.meta.model && this.meta.model !== 'default') params.model = this.meta.model;
     if (this.meta.effort && this.meta.effort !== 'default') params.effort = this.meta.effort;
+    // Until turn/start answers, `turnId` still names the previous turn: steer() waits on this.
+    const starting = this.rpc('turn/start', params);
+    this.turnStarting = starting;
     try {
-      const res = await this.rpc('turn/start', params);
+      const res = await starting;
       this.turnId = res.turn?.id || this.turnId;
     } catch (e) {
       this.busy = false;
       this.event('notice', { level: 'error', text: `turn/start falhou: ${e.message}` });
       this.event('turn.end', { isError: true, error: e.message });
       this.status('ready', 'Pronto');
+    } finally {
+      if (this.turnStarting === starting) this.turnStarting = null;
+    }
+  }
+
+  // Redirect the running turn with Codex's native turn/steer: the input joins the active turn
+  // (the model sees it at its next step) without interrupting it. `expectedTurnId` makes the
+  // server refuse if that turn already ended; then the message starts a new turn instead.
+  // Returns { mode: 'steered' | 'started' }; throws when the turn can't take input (e.g. a
+  // review or compaction turn: CodexErrorInfo.activeTurnNotSteerable).
+  async steer(text, attachments = []) {
+    if (this.turnStarting) await this.turnStarting.catch(() => {});
+    if (!this.alive() || !this.threadId || !this.busy || !this.turnId) {
+      await this.send(text, attachments);
+      return { mode: 'started' };
+    }
+    const turnId = this.turnId;
+    try {
+      const res = await this.rpc('turn/steer', { threadId: this.threadId, input: userInput(text, attachments), expectedTurnId: turnId });
+      this.log('info', `turn/steer aceito (turno ${res?.turnId || turnId})`);
+      this.status('running', 'Mensagem entregue ao turno em andamento…');
+      return { mode: 'steered', turnId: res?.turnId || turnId };
+    } catch (e) {
+      if (!this.busy) { // the turn finished while the request was in flight
+        this.log('info', `turn/steer recusado (${e.message}); o turno já terminou, iniciando um novo`);
+        await this.send(text, attachments);
+        return { mode: 'started' };
+      }
+      this.log('warn', `turn/steer falhou: ${e.message}`);
+      throw e;
     }
   }
 

@@ -119,7 +119,7 @@ export function useChatRuntime(s: SessionState, refs: ItemRef[]) {
       drafts.delete(sessionId);
       const text = textOf(m);
       const files = pendingAttachments.take(sessionId);
-      if (text || files.length) void A.send(text, files);
+      if (text || files.length) void A.submit(text, files, 'queue');
     },
     onCancel: async () => { await A.interrupt(); },
     unstable_capabilities: { copy: true },
