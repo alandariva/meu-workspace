@@ -1,13 +1,14 @@
 // Prompt box built on assistant-ui's Composer primitives (Root / Input / Send / Cancel) over the
-// session runtime, plus model / effort / permission selectors, the context mini-bar, the
-// follow-up suggestion chip, a cmdk slash-command menu and file attachments (paperclip picker,
+// session runtime, plus one compact bar under the text: attach, the model / effort / permission /
+// tool mode selectors (borderless, icon + short value), the context mini-bar and the send buttons;
+// the follow-up suggestion chip, a cmdk slash-command menu and file attachments (paperclip picker,
 // drag-and-drop onto the box, pasted images).
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { Command, CommandItem, CommandList } from '@/components/ui/command';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { CornerDownLeft, ListPlus, Lightbulb, Lock, Paperclip, Square, TriangleAlert, Zap } from 'lucide-react';
+import { ArrowUp, Brain, ListPlus, Lightbulb, Lock, Paperclip, ShieldAlert, ShieldCheck, Square, TriangleAlert, Wrench, Zap } from 'lucide-react';
 import * as A from '@/store/actions';
 import { useApp } from '@/store/app-store';
 import type { SessionState, ToolModeId } from '@/store/types';
@@ -19,39 +20,60 @@ import { drafts } from './context';
 import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
 import { QueuePanel } from './QueuePanel';
 
-interface Opt { id: string; label: string }
+/** label: the text in the list; short: the text on the bar (defaults to the label). */
+interface Opt { id: string; label: string; short?: string; hint?: string }
 
-function BarSelect({ value, options, onChange, title, className }: { value: string; options: Opt[]; onChange: (v: string) => void; title: string; className?: string }) {
+const PERMISSION_SHORT: Record<string, string> = { ask: 'Perguntar', acceptEdits: 'Aceitar edições', plan: 'Plano', auto: 'Automático', bypass: 'Sem restrições' };
+
+/**
+ * A selector on the bar: no border, an icon that says what it is and the short value. The list
+ * opens upwards under a heading with the full labels. `children` goes after the value.
+ */
+function BarSelect({ value, options, onChange, heading, title, icon, className, children }: {
+  value: string; options: Opt[]; onChange: (v: string) => void; heading: string; title?: string; icon?: ReactNode; className?: string; children?: ReactNode;
+}) {
   const opts = value && !options.some((o) => o.id === value) ? [...options, { id: value, label: value }] : options;
+  const current = opts.find((o) => o.id === value);
   return (
     <Select value={value || undefined} onValueChange={(v) => { if (v !== value) onChange(v); }}>
       <SelectTrigger
         size="sm"
-        title={title}
-        className={cn('h-7 gap-1 border-border bg-surface-2 px-2 py-0 text-xs shadow-none hover:bg-surface-hover data-[size=sm]:h-7 dark:bg-surface-2 dark:hover:bg-surface-hover', className)}
+        title={title || heading}
+        aria-label={heading}
+        className={cn(
+          'h-6 max-w-[220px] gap-1 rounded-md border-transparent bg-transparent px-1.5 py-0 text-xs text-text-2 shadow-none hover:bg-surface-hover hover:text-foreground data-[size=sm]:h-6 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground dark:bg-transparent dark:hover:bg-surface-hover [&_svg]:size-3.5',
+          className,
+        )}
       >
-        <SelectValue />
+        {icon}
+        <SelectValue>{current?.short || current?.label || value}</SelectValue>
+        {children}
       </SelectTrigger>
-      <SelectContent position="popper" side="top" align="start" className="min-w-[10rem]">
-        {opts.map((o) => <SelectItem key={o.id} value={o.id} className="text-xs">{o.label}</SelectItem>)}
+      <SelectContent position="popper" side="top" align="start" className="min-w-[11rem]">
+        <SelectGroup>
+          <SelectLabel className="text-[11px]">{heading}</SelectLabel>
+          {opts.map((o) => <SelectItem key={o.id} value={o.id} title={o.hint} className="text-xs">{o.label}</SelectItem>)}
+        </SelectGroup>
       </SelectContent>
     </Select>
   );
 }
 
 /**
- * Tool Execution Mode: the requested mode (only the ones this agent and model support) and the
- * effective one, observed from the CLI. Notes (overrides, restrictions) are in the tooltip and in
- * the inspector.
+ * Tool Execution Mode: the requested mode (only the ones this agent and model support). The
+ * effective one, observed from the CLI, is shown after it only when it says something the request
+ * does not ("auto → híbrido", or a warning when it differs). Notes (overrides, restrictions) are
+ * in the tooltip and in the inspector.
  */
 function ToolModeSelect({ s }: { s: SessionState }) {
   const tm = s.toolMode;
   const requested: ToolModeId = tm?.requested || s.meta.toolMode || 'auto';
   const supported = tm?.supported?.length ? tm.supported : [{ id: requested }];
-  const opts = supported.map((o) => ({ id: o.id, label: `ferramentas: ${TOOL_MODE_LABEL[o.id]}` }));
-  if (!opts.some((o) => o.id === requested)) opts.push({ id: requested, label: `ferramentas: ${TOOL_MODE_LABEL[requested]} (não suportado)` });
+  const opts: Opt[] = supported.map((o) => ({ id: o.id, label: TOOL_MODE_LABEL[o.id], short: TOOL_MODE_SHORT[o.id], hint: TOOL_MODE_HINT[o.id] }));
+  if (!opts.some((o) => o.id === requested)) opts.push({ id: requested, label: `${TOOL_MODE_LABEL[requested]} (não suportado)`, short: TOOL_MODE_SHORT[requested] });
   const eff = tm?.effective || s.meta.toolModeEffective || null;
-  const attention = !!tm?.overriddenBy || (!!eff && requested !== 'auto' && eff !== requested);
+  const differs = !!eff && eff !== requested;
+  const attention = !!tm?.overriddenBy || (differs && requested !== 'auto');
   const tip = [
     `Modo de execução de ferramentas — pedido: ${TOOL_MODE_LABEL[requested]} (${TOOL_MODE_HINT[requested]})`,
     `Efetivo: ${eff ? TOOL_MODE_LABEL[eff] : 'ainda não observado'}${tm?.effectiveSource ? ` — ${tm.effectiveSource}` : ''}`,
@@ -62,26 +84,32 @@ function ToolModeSelect({ s }: { s: SessionState }) {
     'A preferência é salva por provedor; detalhes e métricas no inspetor.',
   ].filter(Boolean).join('\n');
   return (
-    <span className="flex items-center gap-1" title={tip}>
-      <BarSelect value={requested} options={opts} title={tip} onChange={(v) => { void A.setToolMode(v as ToolModeId); }} />
-      <span className={cn('flex items-center gap-1 text-[11px] whitespace-nowrap', attention ? 'text-warn' : 'text-muted-foreground')}>
-        {tm?.locked ? <Lock className="size-3" /> : attention ? <TriangleAlert className="size-3" /> : null}
-        efetivo: {eff ? TOOL_MODE_SHORT[eff] : '—'}
-      </span>
-    </span>
+    <BarSelect value={requested} options={opts} heading="Execução de ferramentas" title={tip} icon={<Wrench />} onChange={(v) => { void A.setToolMode(v as ToolModeId); }}>
+      {(tm?.locked || attention || differs) && (
+        <span className={cn('flex items-center gap-1 whitespace-nowrap', attention ? 'text-warn' : 'text-muted-foreground')}>
+          {tm?.locked ? <Lock className={attention ? 'text-warn' : undefined} /> : attention ? <TriangleAlert className="text-warn" /> : null}
+          {differs && eff ? `→ ${TOOL_MODE_SHORT[eff]}` : null}
+        </span>
+      )}
+    </BarSelect>
   );
 }
 
+/** Context window use: the percentage, plus tokens and a small bar when the box is wide enough. */
 function ContextMini({ s }: { s: SessionState }) {
   const live = s.contextLive;
   const pct = live?.used != null && live.window ? (live.used / live.window) * 100 : null;
   if (pct == null || !live) return null;
   const color = pct > 85 ? 'var(--err)' : pct > 65 ? 'var(--warn)' : 'var(--info)';
+  const tokens = `${fmtTokens(live.used)} / ${fmtTokens(live.window)}`;
   return (
-    <span className="flex items-center gap-1.5 text-[11.5px] whitespace-nowrap text-muted-foreground" title={`Uso da janela de contexto${live.approximate ? ' (aproximado)' : ''}`}>
-      contexto {fmtTokens(live.used)} / {fmtTokens(live.window)}
-      <span className="h-[5px] w-[70px] overflow-hidden rounded-[3px] bg-surface-3">
-        <i className="block h-full" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
+    <span
+      className="flex h-6 items-center gap-1.5 px-1 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums"
+      title={`Janela de contexto: ${tokens} (${pct.toFixed(0)}%)${live.approximate ? ' — aproximado' : ''}`}
+    >
+      <span className="hidden @[600px]:inline">{tokens}</span>
+      <span className="hidden h-1 w-10 overflow-hidden rounded-full bg-surface-3 @[600px]:block">
+        <i className="block h-full rounded-full" style={{ width: `${Math.min(100, pct)}%`, background: color }} />
       </span>
       {pct.toFixed(0)}%
     </span>
@@ -250,7 +278,7 @@ export function Composer({ s }: { s: SessionState }) {
         onDragLeave={onDragLeave}
         onDrop={onDrop}
         className={cn(
-          'relative mx-auto max-w-[872px] rounded-xl border border-border-strong bg-surface-1 px-2.5 py-2 transition-colors focus-within:border-ring',
+          '@container relative mx-auto max-w-[872px] rounded-xl border border-border-strong bg-surface-1 px-2.5 py-2 transition-colors focus-within:border-ring',
           dragging && 'border-dashed border-info bg-info/5 focus-within:border-info',
         )}
       >
@@ -297,63 +325,71 @@ export function Composer({ s }: { s: SessionState }) {
             : 'Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha, / para comandos)'}
           className="block max-h-[280px] min-h-[44px] w-full resize-none border-none bg-transparent px-1 py-1 leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground"
         />
-        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            title="Anexar arquivos (também dá para arrastar arquivos ou colar imagens com Ctrl+V)"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => { void pickAttachments(id, s.meta.cwd).then(() => inputRef.current?.focus()); }}
-          >
-            <Paperclip />
-          </Button>
-          <BarSelect
-            value={s.meta.model}
-            title="Modelo"
-            options={models.map((m) => ({ id: m.id, label: m.label || m.id }))}
-            onChange={(v) => { void A.updateSession({ model: v }); }}
-          />
-          <BarSelect
-            value={s.meta.effort}
-            title="Esforço de raciocínio"
-            options={efforts.map((e) => ({ id: e, label: e === 'default' ? 'esforço: padrão' : `esforço: ${e}` }))}
-            onChange={(v) => { void A.updateSession({ effort: v }); }}
-          />
-          <BarSelect
-            value={s.meta.permissionMode}
-            title="Modo de permissão"
-            options={PERMISSION_MODES}
-            onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
-          />
-          {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}
-          <span className="flex-1" />
-          <ContextMini s={s} />
-          {busy ? (
-            <>
-              {hasContent && (
-                <Button size="xs" variant="secondary" type="submit" title="Enfileirar: vai quando o turno atual terminar (Enter)">
-                  <ListPlus /> Enfileirar
-                </Button>
-              )}
-              {hasContent && steer && (
-                <Button size="xs" type="button" title="Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado (Ctrl+Enter)" onClick={() => submit('steer')}>
-                  <Zap /> Enviar agora
-                </Button>
-              )}
-              {running ? (
-                <ComposerPrimitive.Cancel asChild>
-                  <Button size="xs" variant="destructive" title="Interromper o turno (Esc)">
-                    <Square className="fill-current" /> Parar
-                  </Button>
-                </ComposerPrimitive.Cancel>
-              ) : null}
-            </>
-          ) : (
-            <Button size="xs" type="submit" disabled={!hasContent} title="Enviar (Enter)">
-              Enviar <CornerDownLeft />
+        {/* Selectors wrap among themselves when the box is narrow; context and send stay on the right. */}
+        <div className="mt-1 flex items-end gap-2">
+          <div className="flex min-h-7 min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Anexar arquivos"
+              title="Anexar arquivos (também dá para arrastar arquivos ou colar imagens com Ctrl+V)"
+              className="text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3.5"
+              onClick={() => { void pickAttachments(id, s.meta.cwd).then(() => inputRef.current?.focus()); }}
+            >
+              <Paperclip />
             </Button>
-          )}
+            <BarSelect
+              value={s.meta.model}
+              heading="Modelo"
+              options={models.map((m) => ({ id: m.id, label: m.label || m.id }))}
+              onChange={(v) => { void A.updateSession({ model: v }); }}
+            />
+            <BarSelect
+              value={s.meta.effort}
+              heading="Esforço de raciocínio"
+              icon={<Brain />}
+              options={efforts.map((e) => ({ id: e, label: e === 'default' ? 'padrão' : e }))}
+              onChange={(v) => { void A.updateSession({ effort: v }); }}
+            />
+            <BarSelect
+              value={s.meta.permissionMode}
+              heading="Modo de permissão"
+              icon={s.meta.permissionMode === 'bypass' ? <ShieldAlert className="text-warn" /> : <ShieldCheck />}
+              className={s.meta.permissionMode === 'bypass' ? 'text-warn hover:text-warn' : undefined}
+              options={PERMISSION_MODES.map((p) => ({ ...p, short: PERMISSION_SHORT[p.id] }))}
+              onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
+            />
+            {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ContextMini s={s} />
+            {busy ? (
+              <>
+                {hasContent && (
+                  <Button size="xs" variant="secondary" type="submit" aria-label="Enfileirar" title="Enfileirar: vai quando o turno atual terminar (Enter)" className="h-7">
+                    <ListPlus /> <span className="hidden @[560px]:inline">Enfileirar</span>
+                  </Button>
+                )}
+                {hasContent && steer && (
+                  <Button size="xs" type="button" aria-label="Enviar agora" title="Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado (Ctrl+Enter)" className="h-7" onClick={() => submit('steer')}>
+                    <Zap /> <span className="hidden @[560px]:inline">Enviar agora</span>
+                  </Button>
+                )}
+                {running ? (
+                  <ComposerPrimitive.Cancel asChild>
+                    <Button size="icon-xs" variant="destructive" aria-label="Parar" title="Interromper o turno (Esc)" className="size-7">
+                      <Square className="fill-current" />
+                    </Button>
+                  </ComposerPrimitive.Cancel>
+                ) : null}
+              </>
+            ) : (
+              <Button size="icon-xs" type="submit" disabled={!hasContent} aria-label="Enviar" title="Enviar (Enter)" className="size-7 [&_svg:not([class*='size-'])]:size-4">
+                <ArrowUp />
+              </Button>
+            )}
+          </div>
         </div>
       </ComposerPrimitive.Root>
     </div>

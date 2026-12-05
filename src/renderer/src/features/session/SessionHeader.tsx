@@ -1,15 +1,22 @@
-// Header of the active session: provider, title (double-click to rename), model · folder,
-// the MCP pill and the session buttons (refresh, Remote Control, raw events, stop CLI).
+// Header of the active session: provider, title (double-click to rename), model · folder, and a
+// short row of controls: background tasks and Remote Control (only while active), the MCP pill,
+// the activity view menu and the "⋯" menu with the session actions (refresh, Remote Control,
+// knowledge base capture, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlignLeft, BookmarkPlus, ListCollapse, ListTree, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
+import { AlignLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { IconButton } from '@/features/sidebar/IconButton';
 import { cn } from '@/lib/utils';
 import { sessionAgentLabel, NO_MCP } from '@/lib/format';
 import { useApp, useTranscriptMode } from '@/store/app-store';
-import { TRANSCRIPT_MODES, type TranscriptMode } from '@/lib/activity';
+import { TRANSCRIPT_MODES, isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
 import { useThrottledActiveSession } from './use-throttled-session';
@@ -29,24 +36,8 @@ function Tip({ tip, children }: { tip: ReactNode; children: ReactNode }) {
   );
 }
 
-/** A header button: icon always, label only when the header is wide enough (container query). */
-function HeaderButton({ icon, label, tip, onClick, className, pressed }: { icon: ReactNode; label: string; tip: ReactNode; onClick: () => void; className?: string; pressed?: boolean }) {
-  return (
-    <Tip tip={tip}>
-      <Button
-        variant="ghost"
-        size="xs"
-        aria-label={label}
-        aria-pressed={pressed}
-        onClick={onClick}
-        className={cn('h-7 shrink-0 gap-1.5 px-2 text-xs text-text-2 hover:text-foreground', className)}
-      >
-        {icon}
-        <span className="hidden @[1000px]:inline">{label}</span>
-      </Button>
-    </Tip>
-  );
-}
+const ICON_BUTTON = 'size-7 rounded-md text-text-2';
+const MENU_ITEM = 'gap-2 text-[12.5px] [&_svg]:size-3.5';
 
 function SessionTitle({ s }: { s: SessionState }) {
   const [editing, setEditing] = useState(false);
@@ -93,34 +84,47 @@ function SessionTitle({ s }: { s: SessionState }) {
   );
 }
 
+/** MCP servers in one number: connected, or connected/active when some are not ready. */
 function McpPill({ s, open }: { s: SessionState; open: boolean }) {
   const list = s.info.mcpServers || [];
   if (!list.length && NO_MCP.has(s.meta.provider)) return null;
   const sum = mcpSummary(list);
   const tone = mcpTone(sum);
-  const part = (n: number, label: string, cls: string) => (n ? <span className={cn('text-[11px]', cls)}>{n} {label}</span> : null);
+  const active = sum.connected + sum.pending + sum.auth + sum.failed;
+  const parts = [
+    sum.connected && `${sum.connected} ${sum.connected === 1 ? 'conectado' : 'conectados'}`,
+    sum.pending && `${sum.pending} conectando`,
+    sum.auth && `${sum.auth} ${sum.auth === 1 ? 'precisa' : 'precisam'} de login`,
+    sum.failed && `${sum.failed} com falha`,
+  ].filter(Boolean);
+  const tip = (
+    <div className="break-normal">
+      <div className="font-medium">Servidores MCP desta sessão</div>
+      <div>{sum.total ? parts.join(' · ') || 'nenhum ativo' : 'verificando…'}</div>
+      <div className="text-muted-foreground">Clique para detalhes</div>
+    </div>
+  );
   return (
-    <Tip tip="Servidores MCP desta sessão (clique para detalhes)">
+    <Tip tip={tip}>
       <Button
         variant="ghost"
         size="xs"
+        aria-label="Servidores MCP"
         aria-pressed={open}
         aria-expanded={open}
         onClick={() => toggleMcp()}
         className={cn(
-          'h-7 shrink-0 gap-1.5 border border-border px-2 text-xs text-text-2 hover:text-foreground',
+          'h-7 shrink-0 gap-1.5 px-2 text-xs text-text-2 hover:text-foreground',
           open && 'bg-surface-3 text-foreground',
-          tone === 'err' && 'border-err/40',
-          tone === 'warn' && 'border-warn/40',
         )}
       >
         <McpStateDot tone={tone} />
         MCP
-        {!sum.total && <span className="text-[11px] text-muted-foreground">verificando…</span>}
-        {part(sum.connected, 'ok', 'text-ok')}
-        {part(sum.pending, 'conectando', 'text-info')}
-        {part(sum.auth, 'login', 'text-warn')}
-        {part(sum.failed, 'falha', 'text-err')}
+        {sum.total ? (
+          <span className={cn('tabular-nums', tone === 'err' ? 'text-err' : tone === 'warn' ? 'text-warn' : tone === 'pending' ? 'text-info' : 'text-muted-foreground')}>
+            {active === sum.connected ? sum.connected : `${sum.connected}/${active}`}
+          </span>
+        ) : <span className="text-muted-foreground">…</span>}
       </Button>
     </Tip>
   );
@@ -129,33 +133,35 @@ function McpPill({ s, open }: { s: SessionState; open: boolean }) {
 const MODE_ICON: Record<TranscriptMode, LucideIcon> = { full: ListTree, compact: ListCollapse, minimal: AlignLeft };
 
 /** How the conversation shows the agent's activity: Completo / Compacto / Minimalista (saved). */
-function ViewModeToggle() {
+function ViewModeMenu() {
   const mode = useTranscriptMode();
+  const Icon = MODE_ICON[mode];
+  const current = TRANSCRIPT_MODES.find((m) => m.id === mode);
   return (
-    <div role="radiogroup" aria-label="Visualização das atividades" className="flex shrink-0 items-center rounded-md border border-border bg-surface-1 p-px">
-      {TRANSCRIPT_MODES.map((m) => {
-        const Icon = MODE_ICON[m.id];
-        const on = m.id === mode;
-        return (
-          <Tip key={m.id} tip={<><b>{m.label}</b><div className="text-muted-foreground">{m.hint}</div></>}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={on}
-              aria-label={`Visualização ${m.label}`}
-              onClick={() => A.setTranscriptMode(m.id)}
-              className={cn(
-                'flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:text-foreground',
-                on && 'bg-surface-3 text-foreground',
-              )}
-            >
-              <Icon className="size-3.5" />
-              <span className="hidden @[1100px]:inline">{m.label}</span>
-            </button>
-          </Tip>
-        );
-      })}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton tip={`Visualização das atividades: ${current?.label || mode}`} className={ICON_BUTTON}>
+          <Icon />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-[310px]">
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Visualização das atividades</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={mode} onValueChange={(v) => { if (isTranscriptMode(v)) A.setTranscriptMode(v); }}>
+          {TRANSCRIPT_MODES.map((m) => {
+            const OptionIcon = MODE_ICON[m.id];
+            return (
+              <DropdownMenuRadioItem key={m.id} value={m.id} className="items-start gap-2 text-[12.5px]">
+                <OptionIcon className="mt-0.5 size-3.5 text-muted-foreground" />
+                <span className="flex min-w-0 flex-col">
+                  <span>{m.label}</span>
+                  <span className="text-[11.5px] leading-snug text-muted-foreground">{m.hint}</span>
+                </span>
+              </DropdownMenuRadioItem>
+            );
+          })}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -171,11 +177,72 @@ function BgPill({ s }: { s: SessionState }) {
   );
   return (
     <Tip tip={tip}>
-      <Button variant="ghost" size="xs" onClick={() => A.showBgTasks()} className="h-7 shrink-0 gap-1.5 border border-info/40 px-2 text-xs text-info hover:text-info">
+      <Button variant="ghost" size="xs" onClick={() => A.showBgTasks()} className="h-7 shrink-0 gap-1.5 px-2 text-xs text-info hover:text-info">
         <Spinner className="size-3" />
         {running.length} em background
       </Button>
     </Tip>
+  );
+}
+
+/** Asks the session itself to write what was worth keeping to the knowledge base. */
+function captureToKb(s: SessionState) {
+  if (s.turn) { toast.message('Espere o turno atual terminar.'); return; }
+  const servers = s.info.mcpServers || [];
+  if (servers.length && !servers.some((x: { name: string }) => x.name === 'kb')) {
+    toast.error('Esta sessão começou sem a base de conhecimento. Use "Parar CLI" e envie de novo para ela carregar as ferramentas kb.', { duration: 8000 });
+    return;
+  }
+  void A.send(CAPTURE_PROMPT);
+}
+
+/** The "⋯" menu: everything that is an action on the session rather than a state to watch. */
+function SessionMenu({ s }: { s: SessionState }) {
+  const m = s.meta;
+  const remoteOn = !!s.remote?.enabled;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton tip="Ações da sessão" className={ICON_BUTTON}>
+          <Ellipsis />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[250px]">
+        <DropdownMenuItem className={MENU_ITEM} onSelect={() => void A.refreshSession(m.id)}>
+          <RefreshCw /> Atualizar contexto e limites
+        </DropdownMenuItem>
+        {m.provider === 'claude' && (
+          <DropdownMenuItem
+            className={MENU_ITEM}
+            title="Disponibiliza esta sessão no Remote Control (claude.ai / app)"
+            onSelect={() => void A.toggleRemote(m.id)}
+          >
+            <RadioTower className={remoteOn ? 'text-ok' : undefined} /> {remoteOn ? 'Desligar Remote Control' : 'Ligar Remote Control'}
+          </DropdownMenuItem>
+        )}
+        {(m.provider === 'claude' || m.provider === 'codex') && (
+          <DropdownMenuItem
+            className={MENU_ITEM}
+            title="Pede a esta sessão que grave na base de conhecimento o que valeu (decisões, armadilhas, procedimentos, pessoas, tarefas). Usa o contexto já em cache: custa pouco."
+            onSelect={() => captureToKb(s)}
+          >
+            <BookmarkPlus /> Registrar na base de conhecimento
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.toggleDrawer('raw')}>
+          <ScrollText /> Eventos brutos
+          <DropdownMenuShortcut className="tracking-normal">Ctrl+J</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className={MENU_ITEM}
+          title={m.provider === 'api' ? 'Encerra o agente desta sessão (interrompe o turno em andamento)' : 'Encerra o processo do CLI desta sessão'}
+          onSelect={() => void A.stopSession(m.id)}
+        >
+          <Power /> {m.provider === 'api' ? 'Parar agente' : 'Parar CLI'}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -187,7 +254,7 @@ export function SessionHeader() {
   const remoteOn = !!s.remote?.enabled;
   const model = s.info.model || m.resolvedModel || m.model;
   return (
-    <div className="@container shrink-0 border-b border-border bg-background">
+    <div className="shrink-0 border-b border-border bg-background">
       <div className="flex min-h-11 items-center gap-2.5 px-4 py-1.5">
         <span className={cn('shrink-0 rounded px-2 py-px text-[11px] font-semibold text-white', PROVIDER_BG[m.provider] || 'bg-surface-3')}>
           {sessionAgentLabel(m)}
@@ -196,54 +263,21 @@ export function SessionHeader() {
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={m.cwd}>
           {model} · {m.cwd}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <BgPill s={s} />
-          <ViewModeToggle />
-          <McpPill s={s} open={mcpOpen} />
-          <HeaderButton
-            icon={<RefreshCw />}
-            label="Atualizar"
-            tip="Atualizar contexto e limites"
-            onClick={() => void A.refreshSession(m.id)}
-          />
-          {m.provider === 'claude' && (
-            <HeaderButton
-              icon={<RadioTower />}
-              label={remoteOn ? 'Remote ligado' : 'Remote'}
-              pressed={remoteOn}
-              tip={remoteOn ? `Remote Control ligado: ${s.remote?.url || '(aguardando link)'}` : 'Disponibilizar esta sessão no Remote Control (claude.ai / app)'}
+          {remoteOn && (
+            <IconButton
+              tip={`Remote Control ligado: ${s.remote?.url || '(aguardando link)'}\nClique para desligar`}
+              aria-pressed
               onClick={() => void A.toggleRemote(m.id)}
-              className={remoteOn ? 'text-ok hover:text-ok' : undefined}
-            />
+              className={cn(ICON_BUTTON, 'text-ok hover:text-ok')}
+            >
+              <RadioTower />
+            </IconButton>
           )}
-          {(m.provider === 'claude' || m.provider === 'codex') && (
-            <HeaderButton
-              icon={<BookmarkPlus />}
-              label="Registrar na base"
-              tip="Pede a esta sessão que grave na base de conhecimento o que valeu (decisões, armadilhas, procedimentos, pessoas, tarefas). Usa o contexto já em cache: custa pouco."
-              onClick={() => {
-                if (s.turn) { toast.message('Espere o turno atual terminar.'); return; }
-                const servers = s.info.mcpServers || [];
-                if (servers.length && !servers.some((x: { name: string }) => x.name === 'kb')) {
-                  toast.error('Esta sessão começou sem a base de conhecimento. Use "Parar CLI" e envie de novo para ela carregar as ferramentas kb.', { duration: 8000 });
-                  return;
-                }
-                void A.send(CAPTURE_PROMPT);
-              }}
-            />
-          )}
-          <HeaderButton
-            icon={<ScrollText />}
-            label="Eventos"
-            tip="Eventos brutos (Ctrl+J)"
-            onClick={() => A.toggleDrawer('raw')}
-          />
-          <HeaderButton
-            icon={<Power />}
-            label={m.provider === 'api' ? 'Parar agente' : 'Parar CLI'}
-            tip={m.provider === 'api' ? 'Encerrar o agente desta sessão (interrompe o turno em andamento)' : 'Encerrar o processo do CLI desta sessão'}
-            onClick={() => void A.stopSession(m.id)}
-          />
+          <McpPill s={s} open={mcpOpen} />
+          <ViewModeMenu />
+          <SessionMenu s={s} />
         </div>
       </div>
     </div>

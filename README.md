@@ -101,7 +101,7 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
 - Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
 - O chat acompanha o fim enquanto o texto chega. Rolar para cima (roda, touchpad, teclado ou barra) solta o acompanhamento; voltar até o fim, ou "Ir para o fim", retoma.
-- Três modos de visualização das atividades, escolhidos no cabeçalho da conversa (ou na paleta, `Ctrl+K` → "Visualização"). A escolha fica salva. O modo só muda o desenho: os eventos continuam todos guardados, e trocar de modo não chama IA.
+- Três modos de visualização das atividades, escolhidos no cabeçalho da conversa (o botão com o ícone do modo atual abre a lista; ou na paleta, `Ctrl+K` → "Visualização"). A escolha fica salva. O modo só muda o desenho: os eventos continuam todos guardados, e trocar de modo não chama IA.
   - **Completo**: cada raciocínio, comando, leitura, edição e ferramenta como um card.
   - **Compacto**: as atividades seguidas entre duas mensagens do agente viram um bloco recolhido. O bloco mostra quantas atividades houve de cada tipo, a duração e o estado (em andamento, aguardando você, erro, interrompido, concluído) e é atualizado ao vivo. Clique para expandir.
   - **Minimalista**: só as mensagens do agente e a linha de status. Atividades internas e avisos informativos ficam ocultos.
@@ -205,7 +205,7 @@ Agentes de API seguem o mesmo seletor: leitura (`Read`, `LS`, `Glob`, `Grep`) se
 
 Tudo nesta seção foi observado nas versões de [Versões validadas](#versões-validadas-dos-clis); com outra versão instalada o app avisa.
 
-Seletor "ferramentas:" na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela, a menos que "Nova sessão" ou um [perfil](#perfis-de-sessão) peça outro modo. Ao lado aparece o modo **efetivo**, observado no próprio CLI. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
+Seletor com o ícone de chave inglesa (🔧) na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela, a menos que "Nova sessão" ou um [perfil](#perfis-de-sessão) peça outro modo. O modo **efetivo**, observado no próprio CLI, aparece ao lado só quando diz algo a mais que o pedido ("auto → híbrido", ou em amarelo quando difere do que foi pedido); ele está sempre no tooltip. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
 
 | Modo | Claude Code | Codex |
 |---|---|---|
@@ -329,7 +329,7 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
 
 ## Servidores MCP da sessão
 
-O cabeçalho de cada sessão tem uma pílula **MCP** com a contagem por estado (ok, conectando, login, falha). Ela é verde quando tudo conectou, amarela quando falta login, azul pulsando enquanto algum servidor conecta e vermelha quando algum falha. Clicar abre o painel com cada servidor:
+O cabeçalho de cada sessão tem uma pílula **MCP** com um número: os servidores conectados, ou conectados/ativos ("6/9") quando algum não está pronto; o tooltip traz a contagem por estado (conectados, conectando, login, falha). Ela é verde quando tudo conectou, amarela quando falta login, azul pulsando enquanto algum servidor conecta e vermelha quando algum falha. Clicar abre o painel com cada servidor:
 - estado: conectado, conectando, precisa login, falhou, desativado ou não iniciado;
 - origem (usuário, projeto, conector do claude.ai, plugin, dinâmico), transporte e número de ferramentas;
 - erro, com o texto completo no tooltip;
@@ -373,14 +373,14 @@ Um vault único de notas Markdown, mantido pelas IAs e por você, compartilhado 
 - **Um só escritor**: tudo passa pelo `KbService` (`src/main/kb/service.js`), com fila, gravação atômica, reindexação e aviso para a interface. Edições feitas fora do app são detectadas.
 - **Histórico no git**: cada mudança vira um commit no vault (agrupado por sessão, ~30 s depois): `kb(ia)`, `kb(humano)` ou `kb(externo)`. Na aba **Atividade** dá para ver o diff e desfazer.
 - **Manutenção pela IA**:
-  - **Registrar na base** (cabeçalho da sessão) pede à própria sessão que grave o que valeu; o contexto já está em cache, então custa pouco.
+  - **Registrar na base de conhecimento** (menu ⋯ do cabeçalho da sessão) pede à própria sessão que grave o que valeu; o contexto já está em cache, então custa pouco.
   - **Organizar com IA** (na nota do diário) abre uma sessão curta do Claude Haiku na pasta do vault, que distribui o diário em tarefas, pessoas, decisões e procedimentos.
 
 ## Remote Control (Claude)
 
 Sessões do Claude abertas por este app **não** aparecem no Remote Control (claude.ai/code e app do Claude no celular) por padrão: no modo SDK quem liga é o app. O CLI informa `remote_control_available` e `remote_control_auto_enable` no `initialize`.
 
-- Ligue por sessão no botão **📡 Remote** do cabeçalho, na seção "Sessão" do inspetor ou marcando a opção ao criar a sessão. O app manda o control request `remote_control` e mostra o link `claude.ai/code/session_…`.
+- Ligue por sessão no menu **⋯** do cabeçalho ("Ligar Remote Control"), na seção "Sessão" do inspetor ou marcando a opção ao criar a sessão. O app manda o control request `remote_control` e mostra o link `claude.ai/code/session_…`. Enquanto está ligado, o ícone 📡 verde fica no cabeçalho (o tooltip traz o link; clicar desliga).
 - Se você tiver `remoteControlAtStartup: true` nas configurações de usuário do Claude Code, o app liga automaticamente em toda sessão do Claude.
 - A escolha fica salva na sessão e é reaplicada quando o CLI reinicia (`--resume`).
 - Mensagens digitadas no celular/claude.ai aparecem no chat como "via Remote Control 📡", e o turno que elas disparam é acompanhado normalmente. Aprovações respondidas remotamente somem da tela do app.
