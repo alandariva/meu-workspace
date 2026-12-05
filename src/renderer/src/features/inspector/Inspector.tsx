@@ -27,6 +27,7 @@ import { TOOL_MODE_PROVIDERS } from '@/lib/toolmode';
 import { WorkEmpty, WorkFooter, WorkPanel } from '@/features/work/WorkPanel';
 import { FilesPanel } from '@/features/files/FilesPanel';
 import { useNow } from './use-now';
+import { outputRate } from '@/store/session';
 
 // ---- Agora ---------------------------------------------------------------------------
 function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
@@ -34,7 +35,7 @@ function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
   const now = useNow(!!s.turn || BUSY_STATES.has(st.state));
   const turn = s.turn;
   const turnMs = turn ? now - turn.startedAt : null;
-  const rate = turn?.firstTokenAt && turn.outChars ? (turn.outChars / 4) / Math.max(0.5, (now - turn.firstTokenAt) / 1000) : null;
+  const rate = outputRate(turn?.burst, now);
   const pending = s.permissions.length;
   const bg = s.bgTasks.filter((t) => t.status === 'running').length;
   return (

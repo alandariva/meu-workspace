@@ -252,6 +252,9 @@ export interface Limits { plan?: string; windows: LimitWindow[]; status?: string
 export interface ContextInfo { total: number; max: number; percent?: number; model?: string; autocompactSource?: string; categories: { id?: string; name: string; tokens: number; kind?: string; deferred?: boolean }[]; details?: any; ts: number }
 export interface Usage { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; costUsd?: number | null; model?: string; contextUsed?: number; contextWindow?: number; modelUsage?: any; ts?: number; [k: string]: any }
 
+/** The text streaming right now: when it started, its last delta, its size. */
+export interface OutputBurst { startedAt: number; lastAt: number; chars: number }
+
 export interface SessionState {
   meta: SessionMeta;
   status: { state: string; detail: string; since: number };
@@ -260,7 +263,7 @@ export interface SessionState {
   blocks: Map<string, TextPart | ThinkingPart>;
   tools: Map<string, ToolPart>;
   current: AssistantItem | null;
-  turn: { id: string; startedAt: number; firstTokenAt: number | null; outChars: number; thinkingMs: number; tools: number } | null;
+  turn: { id: string; startedAt: number; firstTokenAt: number | null; outChars: number; thinkingMs: number; tools: number; burst?: OutputBurst | null } | null;
   usage: { request: Usage | null; lastTurn: Usage | null; session: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; costUsd: number | null; turns: number }; providerSession: Usage | null };
   context: ContextInfo | null;
   contextLive: { used: number; window?: number; ts: number; approximate?: boolean } | null;

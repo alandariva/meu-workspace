@@ -15,6 +15,7 @@ import type { ItemRef } from './runtime';
 import { Spinner } from './ToolCard';
 import { pendingJump, revealJump } from './reveal';
 import { onScrolled, onWheeled, STICK_PX } from '@/lib/stick';
+import { outputRate } from '@/store/session';
 
 const NO_PARTS = new Map<string, Part>();
 
@@ -58,7 +59,7 @@ function LiveStrip({ context }: { context?: ListCtx }) {
   if (!s || !turn) return <div className="h-5" />;
   const now = Date.now();
   const state = s.status.state;
-  const rate = turn.firstTokenAt && turn.outChars ? (turn.outChars / 4) / Math.max(0.5, (now - turn.firstTokenAt) / 1000) : null;
+  const rate = outputRate(turn.burst, now);
   return (
     // One line, always: a strip that wraps with a long detail would push the text up and down.
     <div className="mx-auto flex max-w-[920px] items-center gap-2.5 overflow-hidden px-6 pt-2.5 pb-5 text-xs whitespace-nowrap text-muted-foreground">

@@ -1,7 +1,7 @@
 // Session state built from the normalized event stream (port of the original store.js).
 // Every event mutates the session state and bumps version numbers; components select those
 // numbers to know when to re-render.
-import type { AssistantItem, Attachment, BgTask, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, UserItem, WsEvent } from './types';
+import type { AssistantItem, Attachment, OutputBurst, BgTask, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, UserItem, WsEvent } from './types';
 
 const USAGE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
 
@@ -13,6 +13,22 @@ const BG_DONE_CAP = 30;
 
 let seq = 0;
 const nid = (p: string) => `${p}${++seq}_${Date.now().toString(36)}`;
+
+// Output rate while a turn runs: of the text streaming now, not the turn's average (a long
+// turn spends most of its time in tools, and an average over it reads ~0 tok/s).
+/** Deltas further apart than this start a new burst; with none for this long nothing is streaming. */
+export const BURST_GAP_MS = 2000;
+
+export function addToBurst(burst: OutputBurst | null | undefined, ts: number, chars: number): OutputBurst {
+  if (!burst || ts - burst.lastAt > BURST_GAP_MS) return { startedAt: ts, lastAt: ts, chars };
+  return { startedAt: burst.startedAt, lastAt: ts, chars: burst.chars + chars };
+}
+
+/** ~tokens/s (4 chars a token) of the current burst; null when no text is streaming. */
+export function outputRate(burst: OutputBurst | null | undefined, now: number): number | null {
+  if (!burst || !burst.chars || now - burst.lastAt > BURST_GAP_MS) return null;
+  return burst.chars / 4 / Math.max(0.5, (now - burst.startedAt) / 1000);
+}
 
 export function createSessionState(meta: SessionMeta, snapshot?: any): SessionState {
   const s: SessionState = {
@@ -333,7 +349,10 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       part.text += ev.text || '';
       if (ev.estTokens != null) (part as ThinkingPart).estTokens = ev.estTokens;
       if (s.turn && !s.turn.firstTokenAt && ev.text) s.turn.firstTokenAt = ev.ts;
-      if (s.turn && part.type === 'text') s.turn.outChars += (ev.text || '').length;
+      if (s.turn && part.type === 'text' && ev.text) {
+        s.turn.outChars += ev.text.length;
+        s.turn.burst = addToBurst(s.turn.burst, ev.ts, ev.text.length);
+      }
       bump(s, part);
       if (s.current) s.current.v++;
       return;

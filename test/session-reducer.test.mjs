@@ -1,7 +1,7 @@
 // Session reducer (src/renderer/src/store/session.ts) and token normalizer (lib/usage.ts).
 // Node 24 runs the TypeScript file directly (type stripping). Run: node --no-warnings test/session-reducer.test.mjs
 import assert from 'node:assert/strict';
-import { createSessionState, applyEvent, snapshotOf, addUserMessage } from '../src/renderer/src/store/session.ts';
+import { createSessionState, applyEvent, snapshotOf, addUserMessage, outputRate } from '../src/renderer/src/store/session.ts';
 import { splitUsage } from '../src/renderer/src/lib/usage.ts';
 import { enqueue, editQueued, isBusy, moveQueued, moveQueuedTo, nextToDrain, removeQueued, requeueFront } from '../src/renderer/src/store/queue.ts';
 
@@ -19,6 +19,20 @@ function session(provider) {
 }
 const tokens = (input, output, extra = {}) => ({ input, output, cacheRead: 0, cacheWrite: 0, reasoning: 0, ...extra });
 const pairs = (s) => s.turnHistory.map((t) => [t.input, t.output]);
+
+check('output rate: the text streaming now, gone while tools run', () => {
+  const s = createSessionState(meta('claude'));
+  const ev = (kind, ts, p = {}) => applyEvent(s, { sessionId: 's1', kind, ts, ...p });
+  ev('turn.start', 0, { turnId: 't0' });
+  ev('block.start', 1000, { blockId: 'b1', blockType: 'text' });
+  ev('block.delta', 1000, { blockId: 'b1', text: 'x'.repeat(400) });
+  ev('block.delta', 2000, { blockId: 'b1', text: 'x'.repeat(400) });
+  assert.equal(Math.round(outputRate(s.turn.burst, 2000)), 200); // 200 tokens in 1 s
+  assert.equal(outputRate(s.turn.burst, 10 * 60_000), null); // 10 min of tools later: nothing streaming
+  ev('block.delta', 10 * 60_000, { blockId: 'b1', text: 'x'.repeat(200) });
+  assert.equal(Math.round(outputRate(s.turn.burst, 10 * 60_000 + 500)), 100); // a new burst, not the turn's average
+  assert.equal(s.turn.outChars, 1000);
+});
 
 check('codex: turn usage is the growth of the thread totals', () => {
   const { s, ev } = session('codex');
