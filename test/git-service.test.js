@@ -63,7 +63,8 @@ const byPath = (st) => Object.fromEntries(st.files.map((f) => [f.path, f]));
     assert.deepStrictEqual([f['src/main.js'].status, f['src/main.js'].added, f['src/main.js'].deleted], ['modified', 3, 2]);
     assert.deepStrictEqual([f['src/ação nova.js'].status, f['src/ação nova.js'].from], ['renamed', 'src/old name.js']);
     assert.deepStrictEqual([f['gone.txt'].status, f['gone.txt'].deleted], ['deleted', 4]);
-    assert.deepStrictEqual([f['sub/untracked file.txt'].status, f['sub/untracked file.txt'].added], ['new', 3]);
+    assert.deepStrictEqual([f['sub/untracked file.txt'].status, f['sub/untracked file.txt'].added, f['sub/untracked file.txt'].untracked], ['new', 3, true]);
+    assert.strictEqual(f['src/main.js'].untracked, undefined);
     assert.strictEqual(f['sub/blob.bin'].binary, true);
   });
 

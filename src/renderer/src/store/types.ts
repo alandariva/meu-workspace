@@ -178,7 +178,8 @@ export interface SkillsState {
 // ---- git (src/main/git-service.js): what is not committed, read only ------------------------
 export type GitFileStatus = 'modified' | 'new' | 'deleted' | 'renamed' | 'conflict';
 /** `path` and `from` are relative to the repository root, with '/'. */
-export interface GitFile { path: string; from?: string; status: GitFileStatus; added: number; deleted: number; binary: boolean }
+/** untracked: a new file git does not know yet (not in the index). */
+export interface GitFile { path: string; from?: string; status: GitFileStatus; added: number; deleted: number; binary: boolean; untracked?: boolean }
 export type GitStatus =
   | { repo: false }
   | { repo: true; root: string; prefix: string; worktree: { name: string; main: string } | null; branch: string | null; detached: boolean; unborn: boolean; files: GitFile[]; omitted: number };

@@ -87,6 +87,8 @@ contextBridge.exposeInMainWorld('api', {
   gitStatus: (cwd) => call('git:status', cwd),
   gitDiff: (cwd, file, from) => call('git:diff', cwd, file, from),
   gitWorktreeInfo: (cwd) => call('git:worktreeInfo', cwd),
+  gitDiscard: (cwd, opts) => call('git:discard', cwd, opts),
+  gitUndoDiscard: (cwd, stash) => call('git:undoDiscard', cwd, stash),
   listDir: (dir) => call('fs:list', dir),
   readFile: (file) => call('fs:read', file),
   writeFile: (file, content) => call('fs:write', file, content),

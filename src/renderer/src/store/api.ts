@@ -90,6 +90,10 @@ export interface WorkspaceApi {
   /** Last commit and working tree contents of one file (`from`: its old name, if renamed). */
   gitDiff(cwd: string, file: string, from?: string): Promise<GitDiff>;
   gitWorktreeInfo(cwd: string): Promise<GitWorktreeInfo>;
+  /** "Descartar alterações": back to the last commit, the changes kept in git's stash (stash: null = nothing to discard). */
+  gitDiscard(cwd: string, opts: { wholeRepo?: boolean; untracked?: boolean }): Promise<{ root: string; stash: string | null }>;
+  /** "Desfazer" of a discard: the stash goes back to the folder. */
+  gitUndoDiscard(cwd: string, stash: string): Promise<{ root: string }>;
   listDir(dir: string): Promise<{ name: string; path: string; dir: boolean; heavy: boolean; hidden: boolean }[]>;
   readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
   writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;

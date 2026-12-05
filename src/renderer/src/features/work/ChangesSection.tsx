@@ -1,13 +1,19 @@
-// "Alterações": what git reports as not committed, grouped by folder (lib/changes.ts). Read only:
-// a click opens the diff tab; hovering a file offers open / copy path / cite in the chat.
+// "Alterações": what git reports as not committed, grouped by folder (lib/changes.ts). A click
+// opens the diff tab; hovering a file offers open / copy path / cite in the chat. "Descartar
+// alterações" puts them in git's stash (src/main/git-discard.js), with "Desfazer" in the toast.
 import { memo, useMemo, useState, type ReactNode } from 'react';
-import { Check, ChevronDown, ChevronRight, Copy, File, FileCode2, FileDiff, FileImage, FileJson, FileText, FolderGit2, GitBranch, MessageSquarePlus, RefreshCw, SquareArrowOutUpRight, TriangleAlert } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, File, FileCode2, FileDiff, FileImage, FileJson, FileText, FolderGit2, GitBranch, Loader2, MessageSquarePlus, RefreshCw, SquareArrowOutUpRight, TriangleAlert, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { fmtInt } from '@/lib/format';
 import { absPath, buildChanges, citePath, sizeBar, type ChangeFile, type ChangeView } from '@/lib/changes';
 import { refreshGit, setWholeRepo, useGit, useGitFolder } from '@/store/git';
 import * as A from '@/store/actions';
+import { api } from '@/store/api';
+import { sessions, setApp, useApp } from '@/store/app-store';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { GitFileStatus, GitStatus } from '@/store/types';
 import { Note, Section, useCollapse } from '@/features/inspector/Section';
 import { IconAction } from '@/features/inspector/RefreshButton';
@@ -181,6 +187,153 @@ function Summary({ status, view }: { status: Repo; view: ChangeView }) {
   );
 }
 
+// ------------------------------------------------------------------ "Descartar alterações"
+const MAX_LISTED = 300;
+const normPath = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const nFiles = (n: number) => `${fmtInt(n)} ${n === 1 ? 'arquivo' : 'arquivos'}`;
+
+/** Files written or removed on disk: open editors (without unsaved edits), the file tree and git read again. */
+function filesChanged(paths: string[]) {
+  const now = Date.now();
+  setApp((st) => ({
+    externalChanges: [...st.externalChanges.filter((c) => now - c.at < 10000), ...paths.map((path) => ({ path, at: now }))],
+    fileTreeTick: st.fileTreeTick + 1,
+    gitTick: st.gitTick + 1,
+  }));
+}
+
+async function undoDiscard(cwd: string, stash: string, paths: string[]) {
+  try {
+    await api.gitUndoDiscard(cwd, stash);
+    toast.success('Alterações de volta');
+  } catch (e: any) {
+    toast.error('Não foi possível trazer as alterações de volta', { description: e?.message || String(e), duration: 15000 });
+  } finally {
+    filesChanged(paths);
+  }
+}
+
+/** Sessions whose agent is working inside the repository: it could go on changing the files. */
+function workingIn(root: string) {
+  const r = normPath(root);
+  return [...sessions.values()]
+    .filter((s) => (s.turn || s.awaitingTurn) && (normPath(s.meta.cwd) === r || normPath(s.meta.cwd).startsWith(`${r}/`)))
+    .map((s) => s.meta.title || 'Uma sessão');
+}
+
+function DiscardList({ files, dim }: { files: ChangeFile[]; dim?: boolean }) {
+  return (
+    <div className={cn('flex flex-col rounded-md border border-border bg-surface-1 py-1', dim && 'opacity-50')}>
+      {files.slice(0, MAX_LISTED).map((f) => {
+        const tag = STATUS_TAG[f.status];
+        return (
+          <div key={f.path} className="flex items-center gap-1.5 px-2 py-px text-xs" title={f.from ? `${f.from} → ${f.path}` : f.path}>
+            <span className={cn('min-w-0 flex-1 truncate font-mono text-[11.5px]', f.status === 'deleted' && 'line-through')}>{f.path}</span>
+            {tag && <span className={cn('shrink-0 rounded px-1 text-[10px] leading-4', tag.cls)}>{tag.label}</span>}
+            {f.binary ? <span className="shrink-0 text-[11px] text-faint">binário</span> : <Counts added={f.added} deleted={f.deleted} />}
+          </div>
+        );
+      })}
+      {files.length > MAX_LISTED && <div className="px-2 pt-0.5 text-[11px] text-muted-foreground">e mais {fmtInt(files.length - MAX_LISTED)}</div>}
+    </div>
+  );
+}
+
+function Alert({ tone, children }: { tone: 'warn' | 'err'; children: ReactNode }) {
+  return (
+    <div className={cn('flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs', tone === 'err' ? 'border-err/40 bg-err/10 text-err' : 'border-warn/40 bg-warn/10 text-warn')}>
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0 break-words">{children}</span>
+    </div>
+  );
+}
+
+/**
+ * What goes back to the last commit (the files in scope: the session's folder, or the whole
+ * repository when it is shown) and what stays. Nothing is lost: the changes go to git's stash.
+ */
+function DiscardDialog({ cwd, status, view, wholeRepo, onClose }: { cwd: string; status: Repo; view: ChangeView; wholeRepo: boolean; onClose: () => void }) {
+  const [withNew, setWithNew] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirtyFiles = useApp((st) => st.dirtyFiles);
+  const tracked = view.order.filter((f) => !f.untracked);
+  const fresh = view.order.filter((f) => f.untracked);
+  const chosen = withNew ? view.order : tracked;
+  const folder = !wholeRepo && status.prefix ? status.prefix : '';
+  const blocked = status.unborn ? 'O repositório ainda não tem nenhum commit: não há para onde voltar.'
+    : status.files.some((f) => f.status === 'conflict') ? 'Há arquivos em conflito. Resolva o conflito ou cancele o merge (git merge --abort) antes de descartar.' : null;
+  const working = useMemo(() => workingIn(status.root), [status.root]);
+  const paths = chosen.flatMap((f) => [f.path, ...(f.from ? [f.from] : [])]).map((p) => absPath(status.root, p));
+  const targets = new Set(paths.map(normPath));
+  const unsaved = dirtyFiles.filter((p) => targets.has(normPath(p)));
+
+  async function run() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.gitDiscard(cwd, { wholeRepo, untracked: withNew });
+      filesChanged(paths);
+      void refreshGit(cwd);
+      onClose();
+      const stash = r.stash;
+      if (!stash) { toast.info('Nada para descartar', { description: 'O git não encontrou alterações.' }); return; }
+      toast.success('Alterações descartadas', {
+        description: `${nFiles(chosen.length)} ${chosen.length === 1 ? 'voltou' : 'voltaram'} ao último commit. As alterações ficaram guardadas no stash do git.`,
+        action: { label: 'Desfazer', onClick: () => { void undoDiscard(cwd, stash, paths); } },
+        duration: 15000,
+      });
+    } catch (e: any) {
+      setError(e?.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      <DialogContent className="flex max-h-[calc(100vh-48px)] flex-col gap-4 p-5 text-[13px] sm:max-w-[560px]">
+        <DialogHeader>
+          <DialogTitle className="text-base">Descartar alterações</DialogTitle>
+          <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+            {folder ? <>Os arquivos da pasta <span className="font-mono text-foreground">{folder}</span> voltam</> : 'Os arquivos do repositório voltam'} ao último commit
+            {status.branch ? <> de <span className="font-medium text-foreground">{status.branch}</span></> : null}. Nada se perde: as alterações vão para o stash do git, e "Desfazer" (ou <span className="font-mono">git stash pop</span>) as traz de volta.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1">
+          {blocked && <Alert tone="err">{blocked}</Alert>}
+          {working.length > 0 && <Alert tone="warn">{working.join(', ')} {working.length === 1 ? 'está' : 'estão'} trabalhando neste repositório. Interrompa antes: o agente pode continuar mudando os arquivos.</Alert>}
+          {unsaved.length > 0 && <Alert tone="warn">{nFiles(unsaved.length)} com alterações não salvas no editor: o editor mantém o texto, e salvar grava por cima do arquivo descartado.</Alert>}
+          {tracked.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-xs text-text-2">Voltam ao último commit ({fmtInt(tracked.length)})</div>
+              <DiscardList files={tracked} />
+            </div>
+          )}
+          {fresh.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-text-2">
+                <Checkbox checked={withNew} disabled={busy} onCheckedChange={(v) => setWithNew(v === true)} />
+                Descartar também os arquivos novos ({fmtInt(fresh.length)})
+              </label>
+              <DiscardList files={fresh} dim={!withNew} />
+              {!withNew && <Note>Os arquivos novos ficam na pasta como estão.</Note>}
+            </div>
+          )}
+          {status.omitted > 0 && <Note>O git tem mais {fmtInt(status.omitted)} alterações que não aparecem na lista; as que estiverem {folder ? 'nesta pasta' : 'no repositório'} também são descartadas.</Note>}
+          {error && <div className="rounded-md border border-err/40 bg-err/10 px-2.5 py-2 text-xs break-words whitespace-pre-line text-err">{error}</div>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" className="text-[12.5px]" disabled={busy} onClick={onClose}>Cancelar</Button>
+          <Button variant="destructive" size="sm" className="text-[12.5px]" disabled={!!blocked || busy || !chosen.length} onClick={() => void run()}>
+            {busy ? <Loader2 className="animate-spin" /> : <Undo2 />} {busy ? 'Descartando…' : `Descartar ${nFiles(chosen.length)}`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function Changes({ cwd, status, error, loading }: { cwd: string; status: Repo; error: string | null; loading: boolean }) {
   const wholeRepo = useGit((st) => !!st.wholeRepo[cwd]);
   const view = useMemo(() => buildChanges(status, wholeRepo), [status, wholeRepo]);
@@ -189,6 +342,7 @@ function Changes({ cwd, status, error, loading }: { cwd: string; status: Repo; e
   const { conflicts, groups, generated } = view;
   const open = !useCollapse().collapsed.has('changes');
   const clean = !view.order.length;
+  const [discarding, setDiscarding] = useState(false);
 
   const refresh = <IconAction label="Ler o git de novo" onClick={() => void refreshGit(cwd)}><RefreshCw className={cn(loading && 'animate-spin')} /></IconAction>;
   const branch = <RefChip status={status} />;
@@ -210,9 +364,12 @@ function Changes({ cwd, status, error, loading }: { cwd: string; status: Repo; e
     );
   }
 
+  const discard = <IconAction label="Descartar alterações…" onClick={() => setDiscarding(true)}><Undo2 /></IconAction>;
+
   return (
-    // Closed, the branch moves from the header to the summary, which has room for it.
-    <Section id="changes" title="Alterações" actions={<>{open && branch}{refresh}</>} summary={<Summary status={status} view={view} />}>
+    <>
+    {/* Closed, the branch moves from the header to the summary, which has room for it. */}
+    <Section id="changes" title="Alterações" actions={<>{open && branch}{discard}{refresh}</>} summary={<Summary status={status} view={view} />}>
       {error && <div className="mb-1.5 text-xs break-words text-err">{error}</div>}
       <div className="mb-1.5"><TotalsLine view={view} /></div>
       {scope && <div className="mb-1.5">{scope}</div>}
@@ -243,6 +400,8 @@ function Changes({ cwd, status, error, loading }: { cwd: string; status: Repo; e
       </div>
       {status.omitted > 0 && <Note className="mt-1.5">{fmtInt(status.omitted)} arquivos a mais não listados.</Note>}
     </Section>
+    {discarding && <DiscardDialog cwd={cwd} status={status} view={view} wholeRepo={wholeRepo} onClose={() => setDiscarding(false)} />}
+    </>
   );
 }
 

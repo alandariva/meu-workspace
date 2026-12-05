@@ -166,8 +166,7 @@ async function status(cwd) {
     f.added = n ? n.added : 0;
     f.deleted = n ? n.deleted : 0;
     f.binary = !!n?.binary;
-    if (f.untracked && toCount.length < MAX_COUNTED) toCount.push(f);
-    delete f.untracked;
+    if (f.untracked && toCount.length < MAX_COUNTED) toCount.push(f); // untracked stays: not in the index
   }
   for (let i = 0; i < toCount.length; i += 16) await Promise.all(toCount.slice(i, i + 16).map((f) => countNew(root, f)));
   return { repo: true, root, prefix, worktree, branch: parsed.branch, detached: parsed.detached, unborn: parsed.unborn, files, omitted: all.length - files.length };

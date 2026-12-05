@@ -131,7 +131,7 @@ Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não
 - **Estado**: o que o agente está fazendo, há quanto tempo, e o botão de interromper. Embaixo, uma linha para cada problema: servidor MCP que falhou ou CLI em versão não validada.
 - **Precisa de você**: *outras* sessões esperando aprovação ou resposta, com erro, ou que terminaram sem você ver (vale enquanto o app está aberto). Um clique leva até lá. Sem sessão aberta, lista todas.
 - **Plano**: os passos do agente (TodoWrite do Claude, plano do Codex) e o progresso.
-- **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. Fora de um repositório git o bloco não aparece.
+- **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. **Descartar alterações** (↶ no cabeçalho do bloco) volta os arquivos ao último commit: o diálogo lista o que volta e, à parte, os arquivos novos (dá para mantê-los), e avisa se um agente está trabalhando no repositório ou se algum desses arquivos tem alterações não salvas no editor. Nada se perde: as alterações vão para o stash do git, e o toast traz **"Desfazer"** (depois, `git stash pop`). Numa subpasta vale só para ela, a menos que o repositório todo esteja à mostra. Fora de um repositório git o bloco não aparece.
   - Lido ao abrir a sessão, ao fim de cada turno, quando a janela volta ao foco e no botão ⟳. Não há observador de arquivos.
   - **Somente leitura**: o app não altera o índice, os arquivos nem o histórico, e tudo é local (não gasta tokens). O git mostra tudo que está pendente na pasta, não só o que a sessão atual fez.
   - Clicar num arquivo abre a aba **Diff** no centro (último commit → pasta de trabalho), lado a lado ou unificada, com setas para o arquivo anterior e o próximo. Os finais de linha são comparados como LF.
@@ -427,6 +427,7 @@ src/main/
   fs-service.js        explorador/editor
   git-service.js       alterações não commitadas e diff por arquivo (somente leitura)
   git-worktree.js      worktrees das sessões: criar ao lado do repositório, remover
+  git-discard.js       "Descartar alterações": volta ao último commit guardando as alterações no stash do git; desfazer
   ui-bridge.js         ponte HTTP local entre o servidor MCP workspace_ui e a janela
   projects.js          projetos (pasta → sessões)
   project-move.js      renomear/mover a pasta de um projeto (plano + execução)
@@ -482,6 +483,8 @@ test/
   session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
   git-service.test.js  leitura do git em repositórios temporários: estados, contagens, diff, índice intocado
   git-worktree.test.js worktrees em repositórios temporários: validação, criação, branch existente, remoção
+  git-discard.test.js  descartar e desfazer em repositórios temporários: tudo volta (o que estava staged continua staged),
+                       só a subpasta, arquivos novos mantidos, stash do próprio usuário intocado, conflitos
   changes.test.mjs     agrupamento e ordem das alterações no painel
   stick.test.mjs       quando o chat acompanha o fim e quando fica onde o usuário rolou
   profiles.test.mjs    perfis de sessão e o modo das ferramentas de uma sessão nova

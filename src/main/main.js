@@ -12,6 +12,7 @@ const { claudeConfigDir } = require('./history/claude-history');
 const fsService = require('./fs-service');
 const gitService = require('./git-service');
 const gitWorktree = require('./git-worktree');
+const gitDiscard = require('./git-discard');
 const attachments = require('./attachments');
 const { UiBridge } = require('./ui-bridge');
 const { ProjectStore, remapPath, contains } = require('./projects');
@@ -170,7 +171,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
+const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'git:discard', 'git:undoDiscard', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -352,6 +353,9 @@ function registerIpc() {
   handle('git:status', (cwd) => gitService.status(cwd));
   handle('git:diff', (cwd, file, from) => gitService.diff(cwd, file, from));
   handle('git:worktreeInfo', (cwd) => gitWorktree.info(cwd));
+  // "Descartar alterações": the changes go to git's stash, "Desfazer" brings them back (git-discard.js).
+  handle('git:discard', (cwd, opts) => gitDiscard.discard(cwd, opts || {}));
+  handle('git:undoDiscard', (cwd, stash) => gitDiscard.undoDiscard(cwd, stash));
   handle('fs:list', (dir) => fsService.list(dir));
   handle('fs:read', (file) => fsService.read(file));
   handle('fs:write', (file, content) => fsService.write(file, content));
