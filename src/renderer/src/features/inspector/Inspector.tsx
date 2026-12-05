@@ -28,6 +28,7 @@ import { WorkEmpty, WorkFooter, WorkPanel } from '@/features/work/WorkPanel';
 import { FilesPanel } from '@/features/files/FilesPanel';
 import { useNow } from './use-now';
 import { outputRate } from '@/store/session';
+import { shortcutLabel } from '@/features/shortcuts/keymap';
 
 // ---- Agora ---------------------------------------------------------------------------
 function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
@@ -297,7 +298,7 @@ export function Inspector() {
           {tab === 'work' ? (s ? <WorkPanel key={s.meta.id} s={s} /> : <WorkEmpty />) : s ? <SessionInspector s={s} /> : (
             <>
               <Section id="state" title="Estado">
-                <Note>Nenhuma sessão aberta. Crie uma com Ctrl+N.</Note>
+                <Note>Nenhuma sessão aberta. Crie uma {shortcutLabel('session.new') ? `com ${shortcutLabel('session.new')}` : 'com “Nova sessão”'}.</Note>
               </Section>
               <ProvidersCard providers={providers} />
             </>

@@ -5,7 +5,8 @@ import { PROVIDER_META } from '@/lib/format';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { Button } from '@/components/ui/button';
-import { Kbd } from '@/components/ui/kbd';
+import { ShortcutKeys } from '@/features/shortcuts/ShortcutKeys';
+import { useShortcutKeys } from '@/features/shortcuts/keymap';
 import { PROVIDERS, ProviderDot } from './shared';
 import type { CliId, ProviderInfo } from '@/store/types';
 
@@ -33,6 +34,8 @@ function ProviderCard({ id, p }: { id: CliId; p: ProviderInfo | undefined }) {
 export function Welcome() {
   const providers = useApp((s) => s.providers);
   const apiAgents = useApp((s) => s.apiAgents);
+  const newKeys = useShortcutKeys('session.new');
+  const paletteKeys = useShortcutKeys('palette.toggle');
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto mt-[8vh] max-w-[720px] px-6 pb-10 text-text-2">
@@ -63,11 +66,13 @@ export function Welcome() {
         <div className="mt-5 flex flex-wrap items-center gap-2">
           <Button onClick={() => A.addProjectFromFolder()}><FolderOpen /> Abrir pasta como projeto</Button>
           <Button variant="outline" onClick={() => A.openNewSession()}><Plus /> Nova sessão</Button>
-          <span className="text-muted-foreground">ou <Kbd>Ctrl+N</Kbd></span>
+          {newKeys.length > 0 && <span className="inline-flex items-center gap-1.5 text-muted-foreground">ou <ShortcutKeys id="session.new" /></span>}
         </div>
-        <p className="mt-4 text-xs text-muted-foreground">
-          <Kbd>Ctrl+K</Kbd> abre a paleta de comandos: sessões, projetos, arquivos abertos e ações.
-        </p>
+        {paletteKeys.length > 0 && (
+          <p className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+            <ShortcutKeys id="palette.toggle" /> abre a paleta de comandos: sessões, projetos, arquivos abertos e ações.
+          </p>
+        )}
       </div>
     </div>
   );

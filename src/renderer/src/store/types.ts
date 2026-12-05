@@ -3,6 +3,7 @@
 // parts). Components re-render by selecting those numbers — see store/app-store.ts.
 
 import type { ThemePreference } from '@/theme/preference';
+import type { MessageStyle } from '@/lib/message-style';
 
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api';
 /** The official CLIs (subscriptions); 'api' sessions use an API agent instead. */
@@ -365,5 +366,7 @@ export interface Settings {
   toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider
   theme?: ThemePreference; // light, dark (default) or the operating system's (theme/)
   sessionProfiles?: SessionProfile[]; // "Nova sessão" profiles (lib/profiles.ts)
+  messageStyle?: MessageStyle; // how the user's own messages look (lib/message-style.ts)
+  keybindings?: Record<string, string[]>; // shortcuts changed by the user, by command id (lib/keybindings.ts)
   [k: string]: any;
 }

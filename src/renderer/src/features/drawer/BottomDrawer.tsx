@@ -14,6 +14,7 @@ import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
 import { loadTerminalRuntime, shellName, useTerms, type TermMeta } from '@/features/terminal/term-store';
 import { TasksPanel, useTasksBadge } from '@/features/tasks/TasksPanel';
+import { withShortcut } from '@/features/shortcuts/keymap';
 
 const TerminalPanel = lazy(() => import('@/features/terminal/TerminalPanel'));
 
@@ -343,7 +344,7 @@ export function BottomDrawer() {
             </Button>
           </>
         )}
-        <Button variant="ghost" size="icon-xs" className="ml-0.5 shrink-0" title="Fechar (Ctrl+J)" onClick={() => A.toggleDrawer()}>
+        <Button variant="ghost" size="icon-xs" className="ml-0.5 shrink-0" title={withShortcut('Fechar', 'drawer.toggle')} onClick={() => A.toggleDrawer()}>
           <ChevronDown />
         </Button>
       </div>
@@ -374,7 +375,7 @@ export function DrawerBar() {
         <TabButton key={t.id} {...t} count={counts[t.id]} active={false} onClick={() => A.toggleDrawer(t.id)} extra={t.id === 'tasks' ? <TasksTabExtra busy={badge.running} updates={badge.updates} /> : null} />
       ))}
       <div className="flex-1" />
-      <Button variant="ghost" size="icon-xs" title="Abrir (Ctrl+J)" onClick={() => A.toggleDrawer()}>
+      <Button variant="ghost" size="icon-xs" title={withShortcut('Abrir', 'drawer.toggle')} onClick={() => A.toggleDrawer()}>
         <ChevronUp />
       </Button>
     </div>

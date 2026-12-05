@@ -9,6 +9,7 @@ import * as A from '@/store/actions';
 import { cssColor } from '@/theme/color';
 import { getTheme, subscribeTheme } from '@/theme/theme';
 import { patchTerm, useTerms, type TermMeta } from './term-store';
+import { isTerminalPassthrough, matches } from '@/features/shortcuts/keymap';
 
 interface Inst {
   key: string;
@@ -104,11 +105,10 @@ if (import.meta.hot) {
 }
 
 // ------------------------------------------------------------------ keyboard / clipboard
-// App shortcuts that keep working while a terminal has focus (everything else goes to the shell,
-// including Escape, Ctrl+B/N/W/I which the app would otherwise take).
-const APP_KEYS = new Set(['j', '`', "'", 'k']);
-// Ctrl+Shift+F (search every conversation) too: plain Ctrl+F stays with the shell.
-const isAppShortcut = (e: KeyboardEvent) => (e.ctrlKey || e.metaKey) && !e.altKey && (APP_KEYS.has(e.key.toLowerCase()) || (e.shiftKey && e.key.toLowerCase() === 'f'));
+// App shortcuts that keep working while a terminal has focus are the commands marked inTerminal in
+// lib/keybindings.ts (palette, drawer, terminal, search everywhere); everything else goes to the
+// shell, including Escape and Ctrl+B/N/W/I which the app would otherwise take.
+const isAppShortcut = isTerminalPassthrough;
 
 async function copySelection(term: Terminal) {
   const text = term.getSelection();
@@ -146,7 +146,7 @@ export function newTerminal(cwd?: string | null): string {
     if (e.type !== 'keydown') return true;
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
-    if (mod && e.shiftKey && k === 'c') { e.preventDefault(); copySelection(term); return false; }
+    if (matches('terminal.copy', e)) { e.preventDefault(); copySelection(term); return false; }
     if (mod && !e.shiftKey && k === 'c' && term.hasSelection()) { e.preventDefault(); copySelection(term).then(() => term.clearSelection()); return false; }
     if (mod && k === 'v') return false; // the browser's paste event reaches xterm's textarea
     if (isAppShortcut(e)) return false;

@@ -7,11 +7,15 @@
 import { create } from 'zustand';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { themePreference, type ThemePreference } from '@/theme/preference';
+import { messageStyle, type MessageStyle } from '@/lib/message-style';
+import { resolveBindings, type Bindings } from '@/lib/keybindings';
 import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, SkillsState, Unseen, UpdatesState } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
 export type DrawerTab = 'raw' | 'logs' | 'terminal' | 'tasks';
+
+export type SettingsSection = 'appearance' | 'conversation' | 'shortcuts';
 
 export interface ConfirmRequest { title: string; text: string; okLabel: string; danger?: boolean; resolve: (ok: boolean) => void }
 
@@ -71,6 +75,8 @@ export interface AppState {
   skills: SkillsState | null;     // skills manager (src/main/skills-manager.js)
   /** "Skills" dialog and its tab. */
   skillsDialog: null | { tab: 'installed' | 'search' | 'library' };
+  /** "Configurações" window and the section it shows. */
+  settingsDialog: null | { section: SettingsSection };
 }
 
 export const useApp = create<AppState>(() => ({
@@ -119,6 +125,7 @@ export const useApp = create<AppState>(() => ({
   updates: null,
   skills: null,
   skillsDialog: null,
+  settingsDialog: null,
 }));
 
 export const getApp = () => useApp.getState();
@@ -155,6 +162,24 @@ export function useTranscriptMode(): TranscriptMode {
 /** The theme the user picked (saved in the settings), not the resolved one: see theme/theme.ts. */
 export function useThemePreference(): ThemePreference {
   return useApp((st) => themePreference(st.settings.theme));
+}
+
+/** How the user's own messages look in the transcript (saved in the settings). */
+export function useMessageStyle(): MessageStyle {
+  return useApp((st) => messageStyle(st.settings.messageStyle));
+}
+
+// Resolved once per change of settings.keybindings (the same object until the user edits a shortcut).
+let bindingsCache: { from: unknown; value: Bindings } = { from: Symbol('none'), value: resolveBindings(undefined) };
+/** Every command's chords: the user's changes over the defaults (lib/keybindings.ts). */
+export function currentBindings(): Bindings {
+  const from = getApp().settings.keybindings;
+  if (bindingsCache.from !== from) bindingsCache = { from, value: resolveBindings(from) };
+  return bindingsCache.value;
+}
+export function useBindings(): Bindings {
+  useApp((st) => st.settings.keybindings);
+  return currentBindings();
 }
 
 /** The right panel's tab (saved in the settings). */

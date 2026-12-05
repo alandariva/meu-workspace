@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react';
 import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
-  Ban, Brain, Check, Copy, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
+  Ban, Brain, Check, Copy, UserRound, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
 } from 'lucide-react';
 import * as A from '@/store/actions';
 import type { NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
@@ -16,7 +16,8 @@ import { ASSISTANT_PARTS, USER_PARTS } from './parts';
 import { UiSurface } from './a2ui';
 import { AttachmentList } from './attachments';
 import { GroupedParts, hasMinimalContent } from './ActivityView';
-import { sessions, useApp, useTranscriptMode } from '@/store/app-store';
+import { sessions, useApp, useMessageStyle, useTranscriptMode } from '@/store/app-store';
+import { USER_MESSAGE_LOOK } from './user-message-look';
 
 function CopyMessage() {
   const copied = useAuiState((s) => s.message.isCopied);
@@ -33,17 +34,19 @@ function CopyMessage() {
 
 export function UserMessage() {
   const ctx = useItemCtx();
+  const look = USER_MESSAGE_LOOK[useMessageStyle()];
   if (!ctx || ctx.item.type !== 'user') return null;
   const item = ctx.item as UserItem;
   const who = item.origin === 'remote'
     ? <span className="inline-flex items-center gap-1">Você, via Remote Control <RadioTower className="size-3 text-ok" /></span>
     : item.origin ? 'Mensagem externa' : 'Você';
   return (
-    <MessagePrimitive.Root className="group/msg mt-[18px] mb-1.5">
-      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        {who}<span>· {fmtClock(item.ts)}</span>
+    <MessagePrimitive.Root className={cn('group/msg mt-[18px] mb-1.5', look.root)}>
+      <div className={cn('mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground', look.header)}>
+        {look.showIcon && <UserRound className="size-3 text-primary" aria-hidden />}
+        <span className={look.who}>{who}</span><span>· {fmtClock(item.ts)}</span>
         {item.via === 'steer' ? (
-          <span className="inline-flex items-center gap-0.5 text-info" title="Enviada com o turno em andamento (Ctrl+Enter): o agente a recebeu sem que o turno fosse cancelado">
+          <span className="inline-flex items-center gap-0.5 text-info" title="Enviada com o turno em andamento (Enviar agora): o agente a recebeu sem que o turno fosse cancelado">
             <Zap className="size-3" /> no turno em andamento
           </span>
         ) : item.via === 'queue' ? (
@@ -53,9 +56,9 @@ export function UserMessage() {
         ) : null}
         <CopyMessage />
       </div>
-      {item.attachments?.length ? <AttachmentList items={item.attachments} large className="mb-1.5" /> : null}
+      {item.attachments?.length ? <AttachmentList items={item.attachments} large className={cn('mb-1.5', look.attachments)} /> : null}
       {item.text || !item.attachments?.length ? (
-        <div className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-2.5 break-words whitespace-pre-wrap">
+        <div className={cn('px-3.5 py-2.5 break-words whitespace-pre-wrap', look.body)}>
           <MessagePrimitive.Parts components={USER_PARTS} />
         </div>
       ) : null}

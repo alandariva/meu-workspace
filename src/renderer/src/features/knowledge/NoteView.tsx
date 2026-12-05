@@ -9,6 +9,7 @@ import { FILE_MANAGER } from '@/lib/format';
 import { api } from '@/store/api';
 import * as A from '@/store/actions';
 import type { KbNote } from '@/store/types';
+import { withShortcut } from '@/features/shortcuts/keymap';
 import { KbMarkdown } from './KbMarkdown';
 import { noteBySlug, openNote, organizeDiary, refreshKb, setEditing, splitNote, TYPE_META, unlink, useKb } from './kb-store';
 
@@ -112,7 +113,7 @@ export function NoteView({ path }: { path: string }) {
         {editing ? (
           <>
             <Button size="xs" variant="ghost" onClick={() => void leave()}><Eye /> Visualizar</Button>
-            <Button size="xs" onClick={() => void save()} disabled={!dirty} title="Salvar (Ctrl+S)"><Save /> Salvar</Button>
+            <Button size="xs" onClick={() => void save()} disabled={!dirty} title={withShortcut('Salvar', 'editor.save')}><Save /> Salvar</Button>
           </>
         ) : (
           <Button size="xs" variant="ghost" onClick={() => setEditing(true)}><Pencil /> Editar</Button>

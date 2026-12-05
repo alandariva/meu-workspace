@@ -8,7 +8,8 @@ import { ArrowDown } from 'lucide-react';
 import { useActiveSession, useApp, useClock } from '@/store/app-store';
 import type { Item, Part, SessionState } from '@/store/types';
 import { fmtMs, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
-import { Kbd } from '@/components/ui/kbd';
+import { ShortcutKeys } from '@/features/shortcuts/ShortcutKeys';
+import { useShortcutKeys } from '@/features/shortcuts/keymap';
 import { ItemCtx, partKey } from './context';
 import { MESSAGE_COMPONENTS } from './messages';
 import type { ItemRef } from './runtime';
@@ -51,6 +52,19 @@ const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: 
 interface ListCtx { follow: () => void }
 
 /** Spinner, state, elapsed time, detail and output rate while a turn runs. */
+/** "Esc para interromper", with the user's chord (nothing when the command has none). */
+function InterruptHint() {
+  const keys = useShortcutKeys('turn.interrupt');
+  if (!keys.length) return null;
+  return <span className="ml-auto inline-flex shrink-0 items-center gap-1"><ShortcutKeys id="turn.interrupt" /> para interromper</span>;
+}
+
+function RawEventsHint() {
+  const keys = useShortcutKeys('drawer.toggle');
+  if (!keys.length) return null;
+  return <> <ShortcutKeys id="drawer.toggle" className="align-middle" /> abre os eventos brutos do protocolo.</>;
+}
+
 function LiveStrip({ context }: { context?: ListCtx }) {
   const s = useActiveSession();
   useClock();
@@ -68,7 +82,7 @@ function LiveStrip({ context }: { context?: ListCtx }) {
       <span className="shrink-0 tabular-nums">{fmtMs(now - turn.startedAt)}</span>
       {s.status.detail ? <span className="min-w-0 truncate" title={s.status.detail}>{truncate(s.status.detail, 120)}</span> : null}
       {rate ? <span className="shrink-0">~{rate.toFixed(0)} tok/s</span> : null}
-      <span className="ml-auto shrink-0"><Kbd>Esc</Kbd> para interromper</span>
+      <InterruptHint />
     </div>
   );
 }
@@ -220,7 +234,7 @@ export function EmptySession({ s }: { s: SessionState }) {
         </p>
         <p className="my-2 text-muted-foreground">
           Tudo o que o agente fizer aparece aqui ao vivo: o raciocínio, cada ferramenta com entrada e saída, e as estatísticas do turno.
-          O painel à direita mostra o andamento, as alterações do git e os limites (tokens e o resto na aba Detalhes); <Kbd>Ctrl</Kbd>+<Kbd>J</Kbd> abre os eventos brutos do protocolo.
+          O painel à direita mostra o andamento, as alterações do git e os limites (tokens e o resto na aba Detalhes).<RawEventsHint />
         </p>
       </div>
     </div>

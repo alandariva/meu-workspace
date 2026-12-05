@@ -12,6 +12,7 @@ import { getApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { monaco, useMonacoTheme } from './monaco-setup';
 import { LANGUAGE_LABEL, languageFor } from './languages';
+import { matches, useWithShortcut } from '@/features/shortcuts/keymap';
 
 type TextEntry = {
   kind: 'text'; path: string; uri: string; model: monaco.editor.ITextModel; saved: number; dirty: boolean;
@@ -255,6 +256,7 @@ function ImageView({ entry }: { entry: ImageEntry }) {
 
 export default function MonacoPane({ path }: { path: string }) {
   const theme = useMonacoTheme();
+  const saveTitle = useWithShortcut('Salvar', 'editor.save');
   useRegistry();
   const tabs = useApp((s) => s.tabs);
   const entry = entries.get(path);
@@ -296,7 +298,8 @@ export default function MonacoPane({ path }: { path: string }) {
 
   const onMount = useCallback((ed: monaco.editor.IStandaloneCodeEditor) => {
     currentEditor = ed;
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current());
+    // editor.save (Ctrl+S by default) runs before Monaco's own keybindings, so the user's chord wins.
+    ed.onKeyDown((ev) => { if (matches('editor.save', ev.browserEvent)) { ev.preventDefault(); ev.stopPropagation(); saveRef.current(); } });
     const upd = () => {
       const pos = ed.getPosition();
       const sel = ed.getSelection();
@@ -315,7 +318,7 @@ export default function MonacoPane({ path }: { path: string }) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !e.defaultPrevented) { e.preventDefault(); saveRef.current(); }
+    if (!e.defaultPrevented && matches('editor.save', e)) { e.preventDefault(); saveRef.current(); }
   };
 
   const lang = entry?.kind === 'text' ? entry.model.getLanguageId() : null;
@@ -346,7 +349,7 @@ export default function MonacoPane({ path }: { path: string }) {
           <ExternalLink /> Abrir fora
         </Button>
         {entry?.kind === 'text' && (
-          <Button size="xs" className={cn(!dirty && 'opacity-80')} onClick={() => saveRef.current()} title="Salvar (Ctrl+S)">
+          <Button size="xs" className={cn(!dirty && 'opacity-80')} onClick={() => saveRef.current()} title={saveTitle}>
             <Save /> Salvar
           </Button>
         )}

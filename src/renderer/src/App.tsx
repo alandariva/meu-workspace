@@ -1,11 +1,10 @@
 // App shell: resizable panels (sidebar | center + bottom drawer | inspector), global
-// shortcuts, dialogs, command palette and toasts. Each area lives in src/features/*.
+// shortcuts (features/shortcuts), dialogs, command palette and toasts. Each area lives in src/features/*.
 import { useEffect } from 'react';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useApp, useActiveProject, useActiveSession } from '@/store/app-store';
-import * as A from '@/store/actions';
 import { Sidebar } from '@/features/sidebar/Sidebar';
 import { Inspector } from '@/features/inspector/Inspector';
 import { ChatView } from '@/features/chat/ChatView';
@@ -17,9 +16,10 @@ import { EditorView } from '@/features/editor/EditorView';
 import { DiffTab } from '@/features/diff/DiffTab';
 import { BottomDrawer, DrawerBar } from '@/features/drawer/BottomDrawer';
 import { Dialogs } from '@/features/dialogs/Dialogs';
+import { SettingsDialog } from '@/features/settings/SettingsDialog';
+import { useGlobalShortcuts } from '@/features/shortcuts/global-shortcuts';
 import { CommandPalette } from '@/features/command/CommandPalette';
 import { SearchDialog } from '@/features/search/SearchDialog';
-import { openSearch, useSearch } from '@/features/search/search-store';
 import { TabBar } from '@/features/layout/TabBar';
 import { KnowledgeView } from '@/features/knowledge/KnowledgeView';
 import { installKbListener } from '@/features/knowledge/kb-store';
@@ -76,38 +76,11 @@ function CenterArea() {
   );
 }
 
-function useShortcuts() {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      const k = e.key.toLowerCase();
-      const st = useApp.getState();
-      if (mod && k === 'k') { e.preventDefault(); A.setCommandOpen(!st.commandOpen); }
-      else if (mod && e.shiftKey && k === 'f') {
-        e.preventDefault();
-        if (st.searchOpen && useSearch.getState().within === 'all') A.setSearchOpen(false); else openSearch('all');
-      } else if (mod && !e.shiftKey && !e.altKey && k === 'f' && st.activeTab === 'chat' && (st.activeId || st.activeProjectId)) {
-        // Only on the chat tab: in an open file, Ctrl+F stays with the editor.
-        e.preventDefault();
-        openSearch(st.activeId ? 'conversation' : 'project');
-      }
-      else if (mod && k === 'n') { e.preventDefault(); A.openNewSession(); }
-      else if (mod && k === 'j') { e.preventDefault(); A.toggleDrawer(); }
-      else if (mod && (k === '`' || k === "'")) { e.preventDefault(); A.toggleDrawer('terminal'); }
-      else if (mod && k === 'b') { e.preventDefault(); A.togglePanel('sidebar'); }
-      else if (mod && !e.shiftKey && k === 'i') { e.preventDefault(); A.togglePanel('inspector'); }
-      else if (mod && k === 'w' && st.activeTab !== 'chat') { e.preventDefault(); A.closeTab(st.activeTab); }
-      else if (e.key === 'Escape' && !document.querySelector('[role="dialog"],[role="alertdialog"]') && A.active()?.turn && st.activeTab === 'chat') { e.preventDefault(); A.interrupt(); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-}
 
 export function App() {
   const panels = useApp((s) => s.panels);
   const drawerOpen = useApp((s) => s.drawer.open);
-  useShortcuts();
+  useGlobalShortcuts();
   useEffect(() => { installKbListener(); }, []);
   return (
     <TooltipProvider delayDuration={300}>
@@ -150,6 +123,7 @@ export function App() {
         </Group>
       </div>
       <Dialogs />
+      <SettingsDialog />
       <CommandPalette />
       <SearchDialog />
       <Toaster position="bottom-right" richColors closeButton />

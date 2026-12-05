@@ -9,6 +9,7 @@ import type { QueuedMessage, SessionState } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { Pill } from './pills';
+import { withShortcut } from '@/features/shortcuts/keymap';
 
 function EditBox({ m, onDone }: { m: QueuedMessage; onDone: () => void }) {
   const [value, setValue] = useState(m.text);
@@ -52,7 +53,7 @@ export function QueuePanel({ s }: { s: SessionState }) {
   const sendNowTitle = !busy
     ? 'Enviar agora (inicia um turno com esta mensagem)'
     : steer
-      ? 'Enviar agora para o turno em andamento — redireciona sem cancelar (Ctrl+Enter)'
+      ? withShortcut('Enviar agora para o turno em andamento — redireciona sem cancelar', 'composer.steer')
       : 'Este provedor não aceita mensagens no meio de um turno: a mensagem vai quando o turno terminar';
 
   const onDragStart = (e: DragEvent, m: QueuedMessage, i: number) => {

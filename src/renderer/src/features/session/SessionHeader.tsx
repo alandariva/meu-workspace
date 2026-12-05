@@ -24,6 +24,7 @@ import { mcpSummary, mcpTone, toggleMcp } from './mcp';
 import { McpStateDot } from './StateDot';
 import { Spinner } from '@/features/chat/pills';
 import { CAPTURE_PROMPT } from '@/features/knowledge/kb-store';
+import { shortcutLabel } from '@/features/shortcuts/keymap';
 
 const PROVIDER_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini' };
 
@@ -231,7 +232,7 @@ function SessionMenu({ s }: { s: SessionState }) {
         )}
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.toggleDrawer('raw')}>
           <ScrollText /> Eventos brutos
-          <DropdownMenuShortcut className="tracking-normal">Ctrl+J</DropdownMenuShortcut>
+          <DropdownMenuShortcut className="tracking-normal">{shortcutLabel('drawer.toggle')}</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem

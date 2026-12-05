@@ -5,12 +5,14 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Sparkles, Library, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
+import { Keyboard, Settings, ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Sparkles, Library, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { homeOf, projectFor } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
-import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useThemePreference, useTranscriptMode } from '@/store/app-store';
+import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useBindings, useMessageStyle, useThemePreference, useTranscriptMode } from '@/store/app-store';
+import { MESSAGE_STYLES } from '@/lib/message-style';
+import { shortcutLabel } from '@/features/shortcuts/keymap';
 import { TRANSCRIPT_MODES } from '@/lib/activity';
 import { THEME_OPTIONS } from '@/theme/preference';
 import { THEME_ICONS } from '@/features/theme/icons';
@@ -78,6 +80,9 @@ function useEntries(): Entry[] {
     return [...metas].sort((a, b) => at(b.id, b.updatedAt) - at(a.id, a.updatedAt));
   }, [metas]);
 
+  useBindings(); // shortcut labels follow the user's changes
+  const messageStyleNow = useMessageStyle();
+  const sc = (id: string) => shortcutLabel(id) || undefined;
   const s = session;
   const prov = s?.meta.provider;
   const out: Entry[] = [];
@@ -85,7 +90,7 @@ function useEntries(): Entry[] {
     out.push({ id: `act:${id}`, group: 'actions', label, words, run, shortcut, body: body || <>{icon}{label}</> });
 
   // ---- actions
-  act('new', 'Nova sessão', <Plus />, () => A.openNewSession(), ['criar', 'new session'], 'Ctrl+N');
+  act('new', 'Nova sessão', <Plus />, () => A.openNewSession(), ['criar', 'new session'], sc('session.new'));
   for (const id of PROVIDERS) {
     act(`new-${id}`, `Nova sessão ${PROVIDER_META[id].short}`, null,
       () => A.openNewSession(proj ? { provider: id, cwd: proj.path } : { provider: id }),
@@ -108,9 +113,9 @@ function useEntries(): Entry[] {
       <><ProviderDot provider={p.provider} className="mx-[3px]" />Nova sessão: {p.name}<span className="min-w-0 truncate text-muted-foreground">{who} · {describeProfile(p)}</span></>);
   }
   act('profiles', 'Perfis de sessão', <SlidersHorizontal />, () => A.openProfiles(), ['perfil', 'modelo', 'esforço', 'permissões', 'code mode', 'padrão', 'configurar']);
-  if (session) act('search-here', 'Buscar nesta conversa', <Search />, () => openSearch('conversation'), ['pesquisar', 'procurar', 'localizar', 'find'], 'Ctrl+F');
+  if (session) act('search-here', 'Buscar nesta conversa', <Search />, () => openSearch('conversation'), ['pesquisar', 'procurar', 'localizar', 'find'], sc('search.here'));
   if (proj) act('search-project', `Buscar no projeto ${proj.name}`, <Search />, () => openSearch('project'), ['pesquisar', 'procurar', 'conversas']);
-  act('search', 'Buscar em todas as conversas', <Search />, () => openSearch(), ['pesquisar', 'procurar', 'historico', 'mensagens', 'comandos', 'erro'], 'Ctrl+Shift+F');
+  act('search', 'Buscar em todas as conversas', <Search />, () => openSearch(), ['pesquisar', 'procurar', 'historico', 'mensagens', 'comandos', 'erro'], sc('search.all'));
   act('api-agents', 'Agentes de API', <Bot />, () => setApp({ apiAgentDialog: { mode: 'list' } }), ['openai', 'anthropic', 'ollama', 'chave', 'api key', 'adicionar agente']);
   act('skills', 'Skills dos agentes', <Sparkles />, () => openSkills('installed'), ['skills.sh', 'instalar skill', 'claude codex gemini', 'remover skill', 'atualizar skill']);
   act('skills-search', 'Buscar e instalar skills', <Search />, () => openSkills('search'), ['skills.sh', 'catálogo', 'instalar skill']);
@@ -119,11 +124,11 @@ function useEntries(): Entry[] {
   act('open-folder', 'Abrir pasta como projeto', <FolderPlus />, () => A.addProjectFromFolder(), ['adicionar projeto', 'folder']);
   act('sort', `Ordenar projetos ${sortMode === 'activity' ? 'por nome' : 'por atividade recente'}`, sortMode === 'activity' ? <ArrowDownAZ /> : <Clock />,
     () => A.setProjectSort(sortMode === 'activity' ? 'name' : 'activity'));
-  act('sidebar', `${panels.sidebar ? 'Esconder' : 'Mostrar'} barra lateral`, <PanelLeft />, () => A.togglePanel('sidebar'), ['alternar', 'sidebar'], 'Ctrl+B');
-  act('inspector', `${panels.inspector ? 'Esconder' : 'Mostrar'} inspetor`, <PanelRight />, () => A.togglePanel('inspector'), ['alternar', 'inspector'], 'Ctrl+I');
-  act('raw', 'Eventos brutos', <ListTree />, () => A.toggleDrawer('raw'), ['gaveta', 'protocolo', 'raw events'], 'Ctrl+J');
+  act('sidebar', `${panels.sidebar ? 'Esconder' : 'Mostrar'} barra lateral`, <PanelLeft />, () => A.togglePanel('sidebar'), ['alternar', 'sidebar'], sc('layout.sidebar'));
+  act('inspector', `${panels.inspector ? 'Esconder' : 'Mostrar'} inspetor`, <PanelRight />, () => A.togglePanel('inspector'), ['alternar', 'inspector'], sc('layout.inspector'));
+  act('raw', 'Eventos brutos', <ListTree />, () => A.toggleDrawer('raw'), ['gaveta', 'protocolo', 'raw events'], sc('drawer.toggle'));
   act('logs', 'Logs', <ScrollText />, () => A.toggleDrawer('logs'), ['gaveta', 'registro']);
-  act('terminal', 'Terminal', <SquareTerminal />, () => A.toggleDrawer('terminal'), ['shell', 'console', 'gaveta'], 'Ctrl+`');
+  act('terminal', 'Terminal', <SquareTerminal />, () => A.toggleDrawer('terminal'), ['shell', 'console', 'gaveta'], sc('drawer.terminal'));
   act('kb', 'Base de conhecimento', <BookOpen />, () => openKb(), ['notas', 'obsidian', 'conhecimento', 'kb', 'vault']);
   act('kb-today', 'Diário de hoje', <CalendarDays />, () => openDiary(), ['diario', 'nota do dia', 'daily', 'base de conhecimento']);
   act('kb-tasks', 'Tarefas da base', <CircleCheck />, () => openKb('tasks', null), ['pendencias', 'todo', 'a fazer', 'base de conhecimento']);
@@ -131,6 +136,12 @@ function useEntries(): Entry[] {
     if (o.id === theme) continue;
     const Icon = THEME_ICONS[o.id];
     act(`theme-${o.id}`, `Tema: ${o.label}`, <Icon />, () => A.setThemePreference(o.id), ['aparencia', 'modo claro', 'modo escuro', 'theme', 'cores', o.hint]);
+  }
+  act('settings', 'Configurações', <Settings />, () => A.openSettings('appearance'), ['preferências', 'opções', 'aparência', 'settings', 'preferences'], sc('settings.open'));
+  act('settings-shortcuts', 'Atalhos de teclado', <Keyboard />, () => A.openSettings('shortcuts'), ['teclas', 'keybindings', 'configurar atalhos', 'shortcuts', 'configurações']);
+  for (const m of MESSAGE_STYLES) {
+    if (m.id === messageStyleNow) continue;
+    act(`message-style-${m.id}`, `Suas mensagens: ${m.label}`, <MessageSquare />, () => A.setMessageStyle(m.id), ['estilo', 'aparência', 'balão', 'destaque', 'visualização', m.hint]);
   }
   act('detect', 'Verificar CLIs de novo', <RefreshCw />, () => A.detectProviders(true), ['detectar', 'claude codex gemini']);
   act('updates', 'Verificar atualizações dos CLIs', <ArrowUpCircle />, () => T.checkUpdates(true), ['nova versão', 'update', 'atualizar', 'claude codex gemini']);
@@ -152,7 +163,7 @@ function useEntries(): Entry[] {
       act(`view-${m.id}`, `Visualização: ${m.label}`, <Eye />, () => A.setTranscriptMode(m.id), ['modo', 'atividades', 'ferramentas', 'agrupar', 'esconder', m.hint]);
     }
     act('stop', 'Parar CLI desta sessão', <Power />, () => A.stopSession(), ['encerrar processo', 'stop']);
-    if (s.turn) act('interrupt', 'Interromper turno', <Square />, () => A.interrupt(), ['cancelar', 'parar resposta', 'esc'], 'Esc');
+    if (s.turn) act('interrupt', 'Interromper turno', <Square />, () => A.interrupt(), ['cancelar', 'parar resposta', 'esc'], sc('turn.interrupt'));
   }
 
   // ---- sessions
@@ -263,7 +274,7 @@ function PaletteBody({ run }: { run: (fn: () => unknown) => void }) {
           <CommandItem value="search-everywhere" onSelect={() => run(() => searchFor(search.trim()))} className="gap-2.5 py-1.5 text-[12.5px] [&_svg]:size-3.5">
             <Search />
             <span className="min-w-0 truncate">Buscar “{search.trim()}” no conteúdo das conversas</span>
-            <CommandShortcut className="text-[11px] tracking-normal">Ctrl+Shift+F</CommandShortcut>
+            <CommandShortcut className="text-[11px] tracking-normal">{shortcutLabel('search.all')}</CommandShortcut>
           </CommandItem>
         )}
       </CommandList>

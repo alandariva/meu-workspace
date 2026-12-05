@@ -2,7 +2,7 @@
 // these; none of them talk to window.api directly for anything stateful.
 import { toast } from 'sonner';
 import { api } from './api';
-import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab } from './app-store';
+import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab, type SettingsSection } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
@@ -13,6 +13,8 @@ import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { drafts } from '@/lib/drafts';
 import { readProfiles } from '@/lib/profiles';
 import { themePreference, type ThemePreference } from '@/theme/preference';
+import { messageStyle, type MessageStyle } from '@/lib/message-style';
+import { toOverrides, type Bindings } from '@/lib/keybindings';
 
 export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
 
@@ -688,6 +690,28 @@ export function setThemePreference(theme: ThemePreference) {
   if (themePreference(getApp().settings.theme) === theme) return;
   setApp((st) => ({ settings: { ...st.settings, theme } }));
   api.setSettings({ theme }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
+}
+
+export function setMessageStyle(style: MessageStyle) {
+  if (messageStyle(getApp().settings.messageStyle) === style) return;
+  setApp((st) => ({ settings: { ...st.settings, messageStyle: style } }));
+  api.setSettings({ messageStyle: style }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
+}
+
+/** Saves every command's shortcuts (only what differs from the defaults is stored). */
+export function setKeybindings(bindings: Bindings) {
+  const keybindings = toOverrides(bindings);
+  setApp((st) => ({ settings: { ...st.settings, keybindings } }));
+  api.setSettings({ keybindings }).catch((e) => toast.error(`Não foi possível salvar os atalhos: ${e.message}`));
+}
+
+/** Opens "Configurações" (on a section), or brings the open one to that section. */
+export function openSettings(section: SettingsSection = getApp().settingsDialog?.section || 'appearance') {
+  setApp({ settingsDialog: { section }, commandOpen: false });
+}
+
+export function closeSettings() {
+  setApp({ settingsDialog: null });
 }
 
 export function setProjectSort(mode: 'activity' | 'name') {

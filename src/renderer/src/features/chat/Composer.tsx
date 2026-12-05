@@ -19,6 +19,7 @@ import { isBusy } from '@/store/queue';
 import { drafts } from './context';
 import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
 import { QueuePanel } from './QueuePanel';
+import { matches as isShortcut, useShortcutLabel } from '@/features/shortcuts/keymap';
 
 /** label: the text in the list; short: the text on the bar (defaults to the label). */
 interface Opt { id: string; label: string; short?: string; hint?: string }
@@ -152,9 +153,19 @@ export function Composer({ s }: { s: SessionState }) {
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0);
   const hasContent = !!text.trim() || atts.length > 0;
-  // Busy agent (a turn running or about to start): Enter queues, Ctrl+Enter redirects the turn.
+  // Busy agent (a turn running or about to start): composer.send queues, composer.steer redirects the turn.
   const busy = isBusy(s);
   const steer = A.canSteer(s);
+  const sendKey = useShortcutLabel('composer.send');
+  const steerKey = useShortcutLabel('composer.steer');
+  const stopKey = useShortcutLabel('turn.interrupt');
+  const placeholder = busy
+    ? `O agente está trabalhando… ${[
+      sendKey && `${sendKey} enfileira`,
+      steer && steerKey && `${steerKey} envia agora (redireciona sem cancelar)`,
+      stopKey && `${stopKey} interrompe`,
+    ].filter(Boolean).join(', ')}`
+    : `Escreva uma mensagem… (${sendKey ? `${sendKey} envia, ` : ''}Shift+Enter quebra linha, / para comandos)`;
   // Every send goes through here (keys and buttons): assistant-ui's own submit is never used, so
   // the same text can be queued, steered or sent depending on the agent's state.
   const submit = (how: 'queue' | 'steer') => {
@@ -229,12 +240,11 @@ export function Composer({ s }: { s: SessionState }) {
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     if (!menuOpen) {
-      // Enter: send (or queue while the agent works). Ctrl+Enter: send now, redirecting the running
-      // turn without cancelling it. Shift+Enter: new line (the textarea's default).
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        submit(e.ctrlKey || e.metaKey ? 'steer' : 'queue');
-      }
+      // composer.send (Enter): send, or queue while the agent works. composer.steer (Ctrl+Enter):
+      // send now, redirecting the running turn without cancelling it. Any other key, Shift+Enter
+      // included, is the textarea's (a new line). Both are configurable (lib/keybindings.ts).
+      if (isShortcut('composer.steer', e)) { e.preventDefault(); submit('steer'); }
+      else if (isShortcut('composer.send', e)) { e.preventDefault(); submit('queue'); }
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -320,9 +330,7 @@ export function Composer({ s }: { s: SessionState }) {
           onKeyDown={onKeyDown}
           onPaste={onPaste}
           onChange={(e) => { const v = e.target.value; if (v) drafts.set(id, v); else drafts.delete(id); if (dismissed && v !== dismissed) setDismissed(null); }}
-          placeholder={busy
-            ? `O agente está trabalhando… Enter enfileira${steer ? ', Ctrl+Enter envia agora (redireciona sem cancelar)' : ''}, Esc interrompe`
-            : 'Escreva uma mensagem… (Enter envia, Shift+Enter quebra linha, / para comandos)'}
+          placeholder={placeholder}
           className="block max-h-[280px] min-h-[44px] w-full resize-none border-none bg-transparent px-1 py-1 leading-[1.5] text-foreground outline-none placeholder:text-muted-foreground"
         />
         {/* Selectors wrap among themselves when the box is narrow; context and send stay on the right. */}
@@ -372,7 +380,7 @@ export function Composer({ s }: { s: SessionState }) {
                   </Button>
                 )}
                 {hasContent && steer && (
-                  <Button size="xs" type="button" aria-label="Enviar agora" title="Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado (Ctrl+Enter)" className="h-7" onClick={() => submit('steer')}>
+                  <Button size="xs" type="button" aria-label="Enviar agora" title={`Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado${steerKey ? ` (${steerKey})` : ''}`} className="h-7" onClick={() => submit('steer')}>
                     <Zap /> <span className="hidden @[560px]:inline">Enviar agora</span>
                   </Button>
                 )}

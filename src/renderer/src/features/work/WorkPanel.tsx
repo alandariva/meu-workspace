@@ -15,6 +15,7 @@ import { BgTaskList, bgStatus, StatusIcon } from '@/features/session/BgTasks';
 import { mcpSummary } from '@/features/session/mcp';
 import { PlanSection } from './PlanSection';
 import { ChangesSection } from './ChangesSection';
+import { shortcutLabel } from '@/features/shortcuts/keymap';
 
 function StateLineImpl({ s }: { s: SessionState; v: number }) {
   const st = s.status;
@@ -183,5 +184,5 @@ export function WorkPanel({ s }: { s: SessionState }) {
 
 /** No session open (what needs the user across sessions is in the sidebar, "Atividade"). */
 export function WorkEmpty() {
-  return <div className="px-3.5 py-2.5"><Note>Nenhuma sessão aberta. Crie uma com Ctrl+N.</Note></div>;
+  return <div className="px-3.5 py-2.5"><Note>Nenhuma sessão aberta. Crie uma {shortcutLabel('session.new') ? `com ${shortcutLabel('session.new')}` : 'com “Nova sessão”'}.</Note></div>;
 }
