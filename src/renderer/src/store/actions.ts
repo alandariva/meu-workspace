@@ -113,7 +113,8 @@ export function onEvents(batch: WsEvent[]) {
     if (!s) continue;
     applyEvent(s, ev);
     pendingTicks.add(ev.sessionId);
-    if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status', 'ui.request', 'ui.cancel'].includes(ev.kind)) listDirty = true;
+    // the sidebar re-sorts on news (isNews, in applyEvent) and refreshes its marks and dots
+    if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status', 'ui.request', 'ui.cancel', 'user.external'].includes(ev.kind)) listDirty = true;
     if (ev.kind === 'turn.start') setUnseen(ev.sessionId, null);
     if (ev.kind === 'status' && ev.state === 'error') markUnseen(s, { kind: 'error', ts: ev.ts, detail: ev.detail });
     if (ev.kind === 'turn.end') {
@@ -149,7 +150,7 @@ function onToolFinished(s: SessionState, ev: WsEvent) {
   }
 }
 
-// "Precisa de você": what happened in sessions other than the one on screen.
+// Unread news ("Atividade", project tree): what happened in sessions other than the one on screen.
 function setUnseen(id: string, value: Unseen | null) {
   setApp((st) => {
     if (!value && !st.unseen[id]) return {};

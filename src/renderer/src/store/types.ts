@@ -192,7 +192,7 @@ export type GitWorktreeInfo =
 export interface GitDiff { path: string; absPath: string; exists: boolean; original: string; modified: string; eolOnly?: boolean; unavailable?: 'binary' | 'tooLarge' | 'directory' }
 
 // ---- right panel ----------------------------------------------------------------------------
-export type InspectorTab = 'work' | 'details';
+export type InspectorTab = 'work' | 'files' | 'details';
 /** A session that finished (or failed) while the user was looking elsewhere. */
 export interface Unseen { kind: 'done' | 'error'; ts: number; detail?: string }
 
@@ -357,7 +357,7 @@ export interface Settings {
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;
   transcriptMode?: 'full' | 'compact' | 'minimal'; // how the chat shows the agent's activity
-  inspectorTab?: InspectorTab; // right panel: 'work' (default) or 'details'
+  inspectorTab?: InspectorTab; // right panel: 'work' (default), 'files' or 'details'
   diffLayout?: 'split' | 'unified'; // the diff tab
   toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider
   theme?: ThemePreference; // light, dark (default) or the operating system's (theme/)

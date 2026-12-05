@@ -13,7 +13,6 @@ import { useNow } from '@/features/inspector/use-now';
 import { StateDot } from '@/features/session/StateDot';
 import { BgTaskList, bgStatus, StatusIcon } from '@/features/session/BgTasks';
 import { mcpSummary } from '@/features/session/mcp';
-import { NeedsYou } from './NeedsYou';
 import { PlanSection } from './PlanSection';
 import { ChangesSection } from './ChangesSection';
 
@@ -175,7 +174,6 @@ export function WorkPanel({ s }: { s: SessionState }) {
     <>
       <StateLine s={s} v={v} />
       <Warnings s={s} />
-      <NeedsYou />
       <PlanSection s={s} v={v} />
       <ChangesSection cwd={s.meta.cwd} />
       <Background s={s} v={v} />
@@ -183,12 +181,7 @@ export function WorkPanel({ s }: { s: SessionState }) {
   );
 }
 
-/** No session open: what needs the user across all of them. */
+/** No session open (what needs the user across sessions is in the sidebar, "Atividade"). */
 export function WorkEmpty() {
-  return (
-    <>
-      <NeedsYou showEmpty />
-      <div className="px-3.5 py-2.5"><Note>Nenhuma sessão aberta. Crie uma com Ctrl+N.</Note></div>
-    </>
-  );
+  return <div className="px-3.5 py-2.5"><Note>Nenhuma sessão aberta. Crie uma com Ctrl+N.</Note></div>;
 }

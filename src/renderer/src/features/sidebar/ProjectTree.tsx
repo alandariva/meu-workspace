@@ -2,6 +2,8 @@
 // thin guide line), then the sessions outside any project as their own group at the bottom.
 // Each group shows the sessions of the last 24 h (at least the 3 most recent, plus the open one and
 // any at work); the rest sits behind a "+" row. Archived sessions are left out (project page).
+// Sessions that need the user or have unread news stand out (row, mark, counters on the header),
+// and while the mouse is over the tree (or its menu is open) nothing reorders under the pointer.
 // One shared context menu serves every row (rows record what was right-clicked).
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Archive, ArchiveRestore, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
@@ -15,10 +17,14 @@ import * as A from '@/store/actions';
 import type { Project, SessionMeta } from '@/store/types';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { PROV_BG, StateDot, useNow } from '@/features/project/shared';
+import { ATTN_LOOK, AttentionIcon, AttentionPills, countsOf, useAttention, useHoverHold, type Attention } from '@/features/session/attention';
 
 type Target = { kind: 'project'; project: Project } | { kind: 'session'; meta: SessionMeta };
 
-const recency = (m: SessionMeta) => Math.max(m.updatedAt || 0, sessions.get(m.id)?.lastEventAt || 0);
+const liveRecency = (m: SessionMeta) => Math.max(m.updatedAt || 0, sessions.get(m.id)?.lastEventAt || 0);
+
+/** Sort keys taken when the tree went on hold: rows keep their places until it is released. */
+interface Held { now: number; rec: Map<string, number>; act: Map<string, number>; keep: Set<string> }
 
 /** 'waiting' | a busy state | null (idle sessions show no dot in the tree). */
 function liveDot(id: string): string | null {
@@ -66,49 +72,53 @@ const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 foc
 
 interface SessionRowProps {
   id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
-  dot: string | null; state: string; active: boolean; archived: boolean;
+  dot: string | null; state: string; active: boolean; archived: boolean; attn: Attention | null;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
+  const look = attn ? ATTN_LOOK[attn.kind] : null;
   return (
     <div
       role="button"
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
+      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
       onClick={open}
       onKeyDown={onKeyActivate(open)}
       onContextMenu={() => onMenu(id)}
-      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2 hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
+      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
     >
-      {/* the active session lights up its piece of the guide line */}
-      {active && <span aria-hidden className="absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full bg-info" />}
+      {/* the active session (or one that wants the user) lights up its piece of the guide line */}
+      {(active || look) && <span aria-hidden className={cn('absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full', look ? look.bar : 'bg-info')} />}
       <div className="min-w-0 flex-1">
-        <div className={cn('truncate text-[12.5px] leading-[1.4]', active ? 'text-foreground' : 'text-text-2')}>{title}</div>
+        <div className={cn('truncate text-[12.5px] leading-[1.4]', attn ? 'font-semibold text-foreground' : active ? 'text-foreground' : 'text-text-2')}>{title}</div>
         <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[1.35] text-faint">
           <span className={cn('size-1.5 shrink-0 rounded-full', PROV_BG[provider] || 'bg-faint')} />
           <span className="shrink-0">{prov}</span>
-          {time && <span className="shrink-0">· {time}</span>}
+          {attn
+            ? <span className={cn('min-w-0 shrink-0 truncate font-medium', look!.text)}>· {attn.text}</span>
+            : time && <span className="shrink-0">· {time}</span>}
           {sub && <span className="min-w-0 truncate">· ↳ {sub}</span>}
           {branch && <span className="min-w-0 truncate text-info/80">· ⎇ {branch}</span>}
           {archived && <span className="shrink-0">· arquivada</span>}
         </div>
       </div>
-      {dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
+      {attn ? <AttentionIcon kind={attn.kind} /> : dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
     </div>
   );
 });
 
 /** Shared shape of a group header (project or "Sem projeto"). */
 function GroupHeader({
-  open, onToggle, onActivate, onMenu, icon, label, after, count, busy, title, active, current, actions, muted,
+  open, onToggle, onActivate, onMenu, icon, label, after, count, busy, needs = 0, unread = 0, title, active, current, actions, muted,
 }: {
   open: boolean; onToggle: () => void; onActivate: () => void; onMenu?: () => void;
   icon: ReactNode; label: ReactNode; after?: ReactNode; count: number; busy: 'waiting' | 'running' | null;
+  needs?: number; unread?: number;
   title: string; active?: boolean; current?: boolean; actions?: ReactNode; muted?: boolean;
 }) {
   return (
@@ -148,7 +158,9 @@ function GroupHeader({
         <span className={cn('min-w-0 truncate', muted ? 'font-medium' : 'font-semibold')}>{label}</span>
         {after}
       </span>
-      {busy && <StateDot state={busy} title={busy === 'waiting' ? 'Sessão aguardando você' : 'Sessão trabalhando'} />}
+      <AttentionPills needs={needs} unread={unread} />
+      {/* the yellow counter already says someone waits */}
+      {busy && !(busy === 'waiting' && needs) && <StateDot state={busy} title={busy === 'waiting' ? 'Sessão aguardando você' : 'Sessão trabalhando'} />}
       <span className={cn('min-w-4 shrink-0 text-center text-[11px] text-faint tabular-nums', actions && 'group-focus-within/head:hidden group-hover/head:hidden')}>{count}</span>
       {actions && <span className="hidden shrink-0 items-center group-focus-within/head:flex group-hover/head:flex">{actions}</span>}
     </div>
@@ -176,11 +188,11 @@ function MoreRow({ open, count, onClick }: { open: boolean; count: number; onCli
 
 interface ProjectHeadProps {
   project: Project; open: boolean; count: number; archived: number; busy: 'waiting' | 'running' | null;
-  lastAt: number; active: boolean; current: boolean;
+  needs: number; unread: number; lastAt: number; active: boolean; current: boolean;
   onMenu: (id: string) => void;
 }
 
-const ProjectHead = memo(function ProjectHead({ project: p, open, count, archived, busy, lastAt, active, current, onMenu }: ProjectHeadProps) {
+const ProjectHead = memo(function ProjectHead({ project: p, open, count, archived, busy, needs, unread, lastAt, active, current, onMenu }: ProjectHeadProps) {
   const Icon = open ? FolderOpen : Folder;
   const n = `${count} ${count === 1 ? 'sessão' : 'sessões'}${archived ? ` (+${archived} ${archived === 1 ? 'arquivada' : 'arquivadas'})` : ''}`;
   return (
@@ -194,6 +206,8 @@ const ProjectHead = memo(function ProjectHead({ project: p, open, count, archive
       after={p.pinned && <Pin aria-label="Fixado" className="size-3 shrink-0 rotate-45 text-info/80" />}
       count={count}
       busy={busy}
+      needs={needs}
+      unread={unread}
       title={`${p.name}${p.pinned ? ' (fixado)' : ''} · ${n}\n${p.path}${lastAt ? `\nÚltima atividade: ${new Date(lastAt).toLocaleString('pt-BR')} (${fmtRelative(lastAt)})` : ''}`}
       active={active}
       current={current}
@@ -254,21 +268,40 @@ export function ProjectTree() {
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   }), []);
-  // Relative times refresh every 30 s; while a session runs, re-sort by live activity every ~10 s.
+  // Relative times refresh every 30 s. The order changes only on news (session.ts isNews), which
+  // bumps listTick: opening a session or a reply streaming in does not move anything.
   const now = useNow(30000);
-  const liveTick = useApp((s) => Math.floor(s.clock / 20));
+  const attn = useAttention();
+
+  // On hold (mouse over the tree, or its menu open) the sort keys and the set of rows shown are
+  // the ones of that moment; marks, dots and times stay live, and removals still apply.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { hold, bind } = useHoverHold(menuOpen);
+  const held = useRef<Held | null>(null);
+  if (!hold) held.current = null;
+  else if (!held.current) {
+    held.current = {
+      now,
+      rec: new Map(metas.map((m) => [m.id, liveRecency(m)])),
+      act: projectActivity(projects, metas, sessions),
+      keep: new Set(metas.filter((m) => m.id === activeId || liveDot(m.id) || attn[m.id]).map((m) => m.id)),
+    };
+  }
+  const fz = held.current;
+  // Sessions that appear while on hold go to the end of their group (and stay visible).
+  const order = useCallback((m: SessionMeta) => (fz ? fz.rec.get(m.id) ?? -1 : liveRecency(m)), [fz]);
 
   const tree = useMemo(() => {
-    const activity = projectActivity(projects, metas, sessions);
+    const activity = fz ? fz.act : projectActivity(projects, metas, sessions);
     const sorted = sortProjects(projects, sortMode, activity);
     const { byProject, orphans } = groupSessions(projects, metas);
     // Inside a project the most recently active session comes first (live events included).
-    for (const list of byProject.values()) list.sort((a, b) => recency(b) - recency(a));
-    orphans.sort((a, b) => recency(b) - recency(a));
+    for (const list of byProject.values()) list.sort((a, b) => order(b) - order(a));
+    orphans.sort((a, b) => order(b) - order(a));
     return { activity, sorted, byProject, orphans };
-    // listTick / now / liveTick: the mutable session states changed (or time passed).
+    // listTick / now: the mutable session states changed (or time passed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, metas, sortMode, listTick, now, liveTick]);
+  }, [projects, metas, sortMode, listTick, now, fz, order]);
 
   // Context menu target: rows record it on right-click; the shared trigger opens only for rows.
   const pending = useRef<Target | null>(null);
@@ -302,11 +335,12 @@ export function ProjectTree() {
         cwd={m.cwd}
         sub={project ? relativeTo(project.path, homeOf(m)) : ''}
         branch={m.worktree?.branch}
-        time={fmtRelative(recency(m))}
+        time={fmtRelative(liveRecency(m))}
         dot={liveDot(m.id)}
         state={st?.status?.state || 'idle'}
         active={m.id === activeId}
         archived={!!m.archivedAt}
+        attn={attn[m.id] || null}
         onMenu={onSessionMenu}
       />
     );
@@ -314,7 +348,10 @@ export function ProjectTree() {
 
   /** A group's rows: the recent sessions (or all of them), then its "+". */
   const groupRows = (key: string, list: SessionMeta[], project: Project | null) => {
-    const { shown, hidden } = recentSplit(list, { now, recency, keep: (m) => m.id === activeId || !!liveDot(m.id) });
+    const keep = (m: SessionMeta) => (fz
+      ? fz.keep.has(m.id) || !fz.rec.has(m.id)
+      : m.id === activeId || !!liveDot(m.id) || !!attn[m.id]);
+    const { shown, hidden } = recentSplit(list, { now: fz ? fz.now : now, recency: order, keep });
     const all = showAll.has(key);
     return (
       <>
@@ -328,9 +365,9 @@ export function ProjectTree() {
   const orphans = tree.orphans;
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={setMenuOpen}>
       <ContextMenuTrigger asChild onContextMenu={onTriggerMenu}>
-        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" aria-label="Projetos e sessões" onKeyDown={onTreeKeys}>
+        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2" aria-label="Projetos e sessões" onKeyDown={onTreeKeys} {...bind}>
           {empty && (
             <div className="px-3 py-2 text-xs text-muted-foreground">Nenhum projeto ainda. Use <Plus className="inline size-3" /> para abrir uma pasta como projeto.</div>
           )}
@@ -340,6 +377,7 @@ export function ProjectTree() {
             const list = every.filter((m) => !m.archivedAt || m.id === activeId);
             const archived = every.filter((m) => m.archivedAt).length;
             const open = expanded.includes(p.id);
+            const marks = countsOf(every.map((m) => m.id), attn);
             return (
               <div key={p.id} data-tree-group="" className={cn('mb-1', open && 'mb-2.5')}>
                 <ProjectHead
@@ -348,6 +386,8 @@ export function ProjectTree() {
                   count={every.length - archived}
                   archived={archived}
                   busy={groupBusy(list)}
+                  needs={marks.needs}
+                  unread={marks.unread}
                   lastAt={tree.activity.get(p.id) || 0}
                   active={p.id === activeProjectId && !activeId}
                   current={p.id === activeProjectId}
@@ -378,6 +418,7 @@ export function ProjectTree() {
                 label="Sem projeto"
                 count={orphans.length}
                 busy={groupBusy(orphans)}
+                {...countsOf(orphans.map((m) => m.id), attn)}
                 title="Sessões cuja pasta não pertence a nenhum projeto (clique direito numa sessão para criar um projeto com a pasta dela)"
                 muted
               />

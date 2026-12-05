@@ -336,4 +336,32 @@ check('toolmode event is kept on the session', () => {
   assert.equal(s.toolMode.effective, 'code_only');
 });
 
+check('opening a session is not news: CLI start-up events leave lastEventAt alone', () => {
+  const { s, ev } = session('claude');
+  ev('info', { version: '2.1.337', nativeId: 'n1' });
+  ev('notice', { level: 'warn', text: 'Claude Code: aviso de inicialização' });
+  ev('status', { state: 'ready' });
+  ev('mcp', { servers: [] });
+  ev('usage', { scope: 'session', ...tokens(100, 10) });
+  assert.equal(s.lastEventAt, undefined);
+});
+
+check('news: a turn, an approval, a question or an error moves the session up; streaming does not', () => {
+  const { s, ev } = session('claude');
+  ev('turn.start', { turnId: 't1' });
+  const started = s.lastEventAt;
+  assert.ok(started > 0);
+  ev('block.start', { blockId: 'b1', blockType: 'text' });
+  ev('tool.start', { toolId: 'x1', name: 'Read' });
+  ev('tool.end', { toolId: 'x1' });
+  assert.equal(s.lastEventAt, started, 'a reply streaming in is not news');
+  ev('permission', { requestId: 'p1', toolName: 'Bash' });
+  assert.ok(s.lastEventAt > started);
+  const asked = s.lastEventAt;
+  ev('ui.request', { requestId: 'u1', wait: false });
+  assert.equal(s.lastEventAt, asked, 'a display-only interface is not a question');
+  ev('status', { state: 'error', detail: 'x' });
+  assert.ok(s.lastEventAt > asked);
+});
+
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

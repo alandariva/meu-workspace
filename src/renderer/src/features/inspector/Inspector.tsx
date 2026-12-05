@@ -1,5 +1,6 @@
-// Right-hand panel, two tabs: "Trabalho" (features/work: what matters while working) and
-// "Detalhes" (here: everything that is happening in the session, live, plus usage charts).
+// Right-hand panel, the open session or project: "Trabalho" (features/work: what matters while
+// working), "Arquivos" (features/files: the folder's explorer) and "Detalhes" (here: everything that
+// is happening in the session, live, plus usage charts).
 //
 // Session objects are mutable: the panel re-renders at most ~4×/s (useThrottledSession)
 // and heavy sections are memoized on cheap change keys (version, series lengths).
@@ -23,8 +24,8 @@ import { SessionSection, StartupSection } from './SessionSection';
 import { TimelineSection } from './TimelineSection';
 import { ToolModeSection } from './ToolModeSection';
 import { TOOL_MODE_PROVIDERS } from '@/lib/toolmode';
-import { useNeedsCount } from '@/features/work/NeedsYou';
 import { WorkEmpty, WorkFooter, WorkPanel } from '@/features/work/WorkPanel';
+import { FilesPanel } from '@/features/files/FilesPanel';
 import { useNow } from './use-now';
 
 // ---- Agora ---------------------------------------------------------------------------
@@ -240,10 +241,9 @@ function SessionInspector({ s }: { s: SessionState }) {
   );
 }
 
-const TABS: [InspectorTab, string][] = [['work', 'Trabalho'], ['details', 'Detalhes']];
+const TABS: [InspectorTab, string][] = [['work', 'Trabalho'], ['files', 'Arquivos'], ['details', 'Detalhes']];
 
 function PanelTabs({ tab }: { tab: InspectorTab }) {
-  const needs = useNeedsCount();
   return (
     <div role="tablist" aria-label="Painel direito" className="flex h-9 shrink-0 border-b border-border">
       {TABS.map(([id, label]) => (
@@ -256,7 +256,6 @@ function PanelTabs({ tab }: { tab: InspectorTab }) {
           className={cn('flex items-center gap-1.5 px-3.5 text-[12.5px] text-muted-foreground hover:bg-surface-2 hover:text-foreground', tab === id && 'text-foreground shadow-[inset_0_-2px_0_var(--info)]')}
         >
           {label}
-          {id === 'work' && tab !== 'work' && needs > 0 && <span className="rounded-full bg-warn/20 px-1.5 text-[10.5px] text-warn tabular-nums" title="sessões que precisam de você">{needs}</span>}
         </button>
       ))}
     </div>
@@ -291,7 +290,9 @@ export function Inspector() {
     <CollapseContext.Provider value={ctx}>
       <aside aria-label="Painel direito" className="flex h-full min-h-0 flex-col bg-surface-1">
         <PanelTabs tab={tab} />
-        <div ref={body} key={tab} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        {/* Always mounted (hidden on the other tabs): the open folders survive a tab switch. */}
+        <div className={cn('min-h-0 flex-1', tab !== 'files' && 'hidden')}><FilesPanel /></div>
+        {tab !== 'files' && <div ref={body} key={tab} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           {tab === 'work' ? (s ? <WorkPanel key={s.meta.id} s={s} /> : <WorkEmpty />) : s ? <SessionInspector s={s} /> : (
             <>
               <Section id="state" title="Estado">
@@ -300,7 +301,7 @@ export function Inspector() {
               <ProvidersCard providers={providers} />
             </>
           )}
-        </div>
+        </div>}
         {tab === 'work' && s && <WorkFooter s={s} v={s.version} />}
       </aside>
     </CollapseContext.Provider>

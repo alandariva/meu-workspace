@@ -224,12 +224,20 @@ function bump(s: SessionState, part: Part) {
   if (part.parent && s.tools.has(part.parent)) s.tools.get(part.parent)!.v++;
 }
 
-// Events that count as session activity (projects can be sorted by the latest one).
-const ACTIVITY = new Set(['turn.start', 'turn.end', 'block.start', 'block.end', 'tool.start', 'tool.end', 'permission', 'notice', 'ui.request', 'user.external']);
+/**
+ * News of a session (lastEventAt): what moves it up in the sidebar, in "Atividade" and in the project
+ * order. A message sent, a turn that starts or ends, an approval or a question, an error. Starting
+ * the CLI is not news (its notices, MCP and usage reports come when a session is merely opened),
+ * and neither is a reply streaming in: a working session stays put until it ends or asks for something.
+ */
+export function isNews(ev: WsEvent) {
+  return ev.kind === 'turn.start' || ev.kind === 'turn.end' || ev.kind === 'permission' || ev.kind === 'user.external'
+    || (ev.kind === 'ui.request' && ev.wait !== false) || (ev.kind === 'status' && ev.state === 'error');
+}
 
 export function applyEvent(s: SessionState, ev: WsEvent) {
   s.version++;
-  if (ACTIVITY.has(ev.kind)) s.lastEventAt = ev.ts || Date.now();
+  if (isNews(ev)) s.lastEventAt = ev.ts || Date.now();
   switch (ev.kind) {
     case 'raw':
       s.raw.push(ev as any);

@@ -1,5 +1,6 @@
 // File explorer of the current folder (active session cwd, else the active project): a lazy
-// tree loaded with window.api.listDir, virtualized so huge folders stay cheap.
+// tree loaded with window.api.listDir, virtualized so huge folders stay cheap. Lives in the
+// right panel's "Arquivos" tab (FilesPanel).
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import {

@@ -125,11 +125,10 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - **Local e sem IA:** o índice é um SQLite FTS5 em `search-index.sqlite`, montado numa thread separada. Nada é enviado a modelo algum, e os dados dos CLIs só são lidos. Ele é atualizado quando a busca é aberta: a primeira vez lê todo o histórico (os resultados vão aparecendo), as seguintes só o que mudou. Pode ser apagado com o app fechado; é reconstruído.
 - Limites: textos muito longos são indexados só pelo começo e pelo fim (saídas acima de 16 mil caracteres, por exemplo). Numa sessão já importada vale o que está no chat do app, então o trecho antigo que ficou fora da importação não aparece. Sessões do Gemini criadas fora do app não são lidas.
 
-**Painel da direita** (`Ctrl+I` esconde; a aba escolhida fica salva)
+**Painel da direita** (`Ctrl+I` esconde; a aba escolhida fica salva): tudo que é da sessão ou do projeto aberto. A barra lateral, à esquerda, é o workspace inteiro (projetos e **Atividade**).
 
 Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não aparece.
 - **Estado**: o que o agente está fazendo, há quanto tempo, e o botão de interromper. Embaixo, uma linha para cada problema: servidor MCP que falhou ou CLI em versão não validada.
-- **Precisa de você**: *outras* sessões esperando aprovação ou resposta, com erro, ou que terminaram sem você ver (vale enquanto o app está aberto). Um clique leva até lá. Sem sessão aberta, lista todas.
 - **Plano**: os passos do agente (TodoWrite do Claude, plano do Codex) e o progresso.
 - **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. **Descartar alterações** (↶ no cabeçalho do bloco) volta os arquivos ao último commit: o diálogo lista o que volta e, à parte, os arquivos novos (dá para mantê-los), e avisa se um agente está trabalhando no repositório ou se algum desses arquivos tem alterações não salvas no editor. Nada se perde: as alterações vão para o stash do git, e o toast traz **"Desfazer"** (depois, `git stash pop`). Numa subpasta vale só para ela, a menos que o repositório todo esteja à mostra. Fora de um repositório git o bloco não aparece.
   - Lido ao abrir a sessão, ao fim de cada turno, quando a janela volta ao foco e no botão ⟳. Não há observador de arquivos.
@@ -137,6 +136,8 @@ Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não
   - Clicar num arquivo abre a aba **Diff** no centro (último commit → pasta de trabalho), lado a lado ou unificada, com setas para o arquivo anterior e o próximo. Os finais de linha são comparados como LF.
 - **Rodando**: tarefas em background, com ver saída e parar; as encerradas ficam a um clique. Recolhido, o bloco mostra quantas estão em cada situação e as que estão rodando, com o tempo (sem nenhuma rodando, a última que encerrou).
 - **Rodapé**: contexto e limites da assinatura em barras (amarelas a partir de 70%, vermelhas a partir de 90%), com o tempo até reiniciar. Um clique abre a seção em Detalhes.
+
+Aba **Arquivos**: o explorador da pasta da sessão aberta (ou do projeto selecionado), com o caminho `projeto/subpasta` no topo, atualizar e abrir no Explorer. As pastas abertas continuam abertas ao trocar de aba.
 
 Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - **Agora**: estado atual (pensando, escrevendo, usando ferramenta, aguardando você…) com cronômetro.
@@ -156,7 +157,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - **Tarefas**: o que o próprio app executa fora das sessões, como a verificação e a instalação de atualizações dos CLIs. Cada tarefa mostra estado, cronômetro, saída ao vivo e, quando dá, um botão parar. Com a gaveta fechada, a aba mostra um indicador girando enquanto algo roda e quantas atualizações estão disponíveis. Veja [Atualizações dos CLIs](#atualizações-dos-clis).
 
 **IDE**
-- Explorador de arquivos da pasta da sessão, editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
+- Explorador de arquivos da pasta da sessão (aba **Arquivos** do painel da direita), editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
 - Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
 - **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
 
@@ -298,11 +299,12 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
 
 - **Abrir um projeto:** clique no ＋ ao lado de "Projetos" na barra lateral, ou em "Abrir pasta como projeto" na tela inicial, e escolha a pasta.
 - **Ordenação:** o botão 🕒 / A↓ ao lado de "Projetos" alterna entre:
-  - **atividade recente** (padrão): o projeto com o evento mais recente de qualquer sessão vem primeiro. Contam mensagem enviada, início ou fim de turno, resposta, ferramenta, pedido de aprovação, aviso e formulário do agente; cada projeto mostra há quanto tempo foi;
+  - **atividade recente** (padrão): o projeto com a novidade mais recente de qualquer sessão vem primeiro. Contam mensagem enviada, início ou fim de turno, pedido de aprovação, pergunta do agente e erro. Abrir uma sessão não conta (os avisos que o CLI manda ao iniciar ficam de fora), e a resposta chegando também não: uma sessão trabalhando só sobe quando começa, termina ou pede algo. Cada projeto mostra há quanto tempo foi;
   - **nome**.
 
-  Projetos fixados ficam sempre no topo, e a escolha fica salva. Dentro de cada projeto, as sessões também aparecem da mais recente para a mais antiga.
-- **Barra lateral:** os projetos aparecem com as sessões aninhadas. Cada projeto mostra as sessões com atividade nas últimas 24 h; se forem menos de 3, as 3 mais recentes. A sessão aberta e as que estão trabalhando ou esperando você aparecem sempre. As outras ficam atrás da linha **＋ N sessões mais antigas**, que as mostra (e "mostrar só as recentes" recolhe de novo); o grupo "Sem projeto" segue a mesma regra. Sessões em subpastas mostram o caminho relativo (por exemplo, `↳ src/api`). O ponto indica sessão trabalhando (azul) ou esperando você (amarelo). O ＋ de cada projeto cria uma sessão nele. Pelo botão direito dá para abrir a página, criar sessão, abrir no Explorer, fixar no topo ou remover.
+  Projetos fixados ficam sempre no topo, e a escolha fica salva. Dentro de cada projeto, as sessões também aparecem da mais recente para a mais antiga, pela mesma regra (a mesma da **Atividade**).
+- **Barra lateral:** os projetos aparecem com as sessões aninhadas. Cada projeto mostra as sessões com atividade nas últimas 24 h; se forem menos de 3, as 3 mais recentes. A sessão aberta e as que estão trabalhando ou esperando você aparecem sempre. As outras ficam atrás da linha **＋ N sessões mais antigas**, que as mostra (e "mostrar só as recentes" recolhe de novo); o grupo "Sem projeto" segue a mesma regra. Sessões em subpastas mostram o caminho relativo (por exemplo, `↳ src/api`). O ponto indica sessão trabalhando (azul). Uma sessão que **precisa de você** (aprovação ou resposta) fica com fundo amarelo, título em negrito, ✋ e o que falta ("aprovar comando"); uma que terminou ou deu erro sem você ver fica **não lida** (fundo azul ou vermelho e a marca à direita). O cabeçalho de cada projeto soma as duas coisas (✋ amarelo e ● azul), mesmo recolhido. Enquanto o mouse está sobre a árvore, ou o menu de uma linha está aberto, nada muda de lugar: a reordenação por atividade espera o mouse sair, para o clique não cair numa linha que acabou de se mover. O ＋ de cada projeto cria uma sessão nele. Pelo botão direito dá para abrir a página, criar sessão, abrir no Explorer, fixar no topo ou remover.
+- **Atividade** (embaixo da barra lateral, no espaço redimensionável abaixo dos projetos): as 10 sessões com novidade mais recente, de todos os projetos. Novidade é início ou fim de turno, pedido de aprovação, pergunta do agente ou erro (o texto chegando durante a resposta não conta). As que precisam de você ou não foram lidas ficam destacadas como na árvore, e o cabeçalho mostra "N precisam de você" e quantas não foram lidas. A marca some ao abrir a sessão, e a sessão continua na lista. A seção está sempre lá (nada aparece de repente empurrando o resto) e, com o mouse sobre ela, as linhas não mudam de lugar: novidades entram no fim até o mouse sair. As marcas valem enquanto o app está aberto.
 - **Página do projeto:** abre ao clicar no nome do projeto. Mostra nome (duplo clique renomeia) e caminho, botões de nova sessão por CLI (desativados se o CLI não estiver instalado ou logado), números (sessões, por CLI, turnos, custo equivalente de API, última atividade), a lista de sessões com busca e a seção **Arquivadas**.
 - **Arquivar uma sessão:** pelo botão direito na sessão, na barra lateral, ou em **Arquivar** ao passar o mouse na lista da página do projeto. A sessão sai da barra lateral e vai para a seção **Arquivadas** da página do projeto (o botão **Mostrar** abre a lista), de onde dá para abrir ou **desarquivar**. Enviar uma mensagem numa sessão arquivada a desarquiva. Nada é apagado: a conversa e o histórico continuam. Sessões sem projeto não são arquivadas, porque não teriam onde aparecer.
 - **Nova sessão:** já vem com a pasta do projeto atual. O diálogo tem um seletor de projeto. Se a pasta escolhida não pertencer a nenhum projeto, uma opção (marcada por padrão) cria o projeto para ela.
@@ -461,11 +463,11 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
   src/
     App.tsx            painéis redimensionáveis, atalhos, diálogos, paleta de comandos, toasts
     store/             types.ts, session.ts (eventos → estado), app-store.ts (Zustand), actions.ts, api.ts
-    features/          chat, sidebar, project, session, inspector (aba Detalhes), work (aba Trabalho), diff, editor, drawer, tasks, terminal, dialogs, command, search, layout, theme (seletor)
+    features/          chat, sidebar (projetos e Atividade), project, session, inspector (aba Detalhes), work (aba Trabalho), files (aba Arquivos), diff, editor, drawer, tasks, terminal, dialogs, command, search, layout, theme (seletor)
     theme/             temas: tokens.css (cores), preference.ts, theme.ts (tema ativo), color.ts (cores para Monaco e xterm)
     components/ui/     componentes shadcn/ui
     a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
-    lib/               formatação, projetos e ordenação, perfis de sessão, acompanhar o fim do chat (stick)
+    lib/               formatação, projetos e ordenação, marcas de atenção e lista de Atividade, perfis de sessão, acompanhar o fim do chat (stick)
 test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
   api-provider.test.js agentes de API contra servidores falsos da Anthropic e da OpenAI, ferramentas e chaves

@@ -1,11 +1,10 @@
-// Left sidebar: brand + CLI status pills, "Nova sessão", the project tree and the file explorer
-// (projects and files split vertically; the split is resizable and remembered).
-import { useRef } from 'react';
+// Left sidebar, the whole workspace: brand + CLI status pills, "Nova sessão", the project tree and
+// "Atividade" (latest news across projects), split vertically; the split is resizable and remembered.
+// What belongs to the open session or project (work, files, details) is on the right panel.
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { ArrowUp, BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw, Search } from 'lucide-react';
+import { ArrowUp, BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { FILE_MANAGER, PROVIDER_META } from '@/lib/format';
-import { projectFor, relativeTo } from '@/lib/projects.js';
+import { PROVIDER_META } from '@/lib/format';
 import { api } from '@/store/api';
 import { getApp, setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
@@ -18,7 +17,7 @@ import { ThemeMenu } from '@/features/theme/ThemeMenu';
 import { openSkills } from '@/store/skills';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
-import { FileExplorer, selectCurrentFolder, type FileExplorerHandle } from './FileExplorer';
+import { ActivityHeader, ActivityList } from './ActivityList';
 
 function ProviderPills() {
   const providers = useApp((s) => s.providers);
@@ -135,46 +134,8 @@ function ProjectsHeader() {
   );
 }
 
-const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
-
-/** "Arquivos · <project>/<subfolder>" so it is clear which folder the explorer shows. */
-function FilesHeader({ explorer }: { explorer: React.MutableRefObject<FileExplorerHandle | null> }) {
-  const folder = useApp(selectCurrentFolder);
-  const projects = useApp((s) => s.projects);
-  const proj = folder ? projectFor(folder, projects) : null;
-  const sub = proj && folder ? relativeTo(proj.path, folder) : '';
-  const label = folder ? (proj ? `${proj.name}${sub ? `/${sub}` : ''}` : baseName(folder)) : '';
-  const title = (
-    <span className="flex min-w-0 items-center gap-2">
-      <span className="shrink-0">Arquivos</span>
-      {folder && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="flex min-w-0 items-center gap-1 font-normal tracking-normal text-text-2 normal-case">
-              <FolderOpen className="size-3.5 shrink-0 text-warn/70" />
-              <span className="truncate text-[12px]">{label}</span>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" className="max-w-[340px] break-all">{folder}</TooltipContent>
-        </Tooltip>
-      )}
-    </span>
-  );
-  return (
-    <SectionTitle title={title}>
-      <IconButton tip="Atualizar" disabled={!folder} onClick={() => explorer.current?.refresh()}>
-        <RefreshCw />
-      </IconButton>
-      <IconButton tip={folder ? `Abrir no ${FILE_MANAGER}\n${folder}` :`Abrir no ${FILE_MANAGER}`} disabled={!folder} onClick={() => { const p = A.currentFolder(); if (p) api.openPath(p); }}>
-        <ExternalLink />
-      </IconButton>
-    </SectionTitle>
-  );
-}
-
 export function Sidebar() {
-  const explorer = useRef<FileExplorerHandle | null>(null);
-  const layout = useDefaultLayout({ id: 'mw-sidebar-split' });
+  const layout = useDefaultLayout({ id: 'mw-sidebar-activity' });
   return (
     <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-foreground">
       <div className="shrink-0 px-3 pt-3 pb-2.5">
@@ -212,24 +173,22 @@ export function Sidebar() {
       </div>
       <Group
         orientation="vertical"
-        id="mw-sidebar-split"
+        id="mw-sidebar-activity"
         className="min-h-0 flex-1"
         defaultLayout={layout.defaultLayout}
         onLayoutChanged={layout.onLayoutChanged}
       >
-        <Panel id="sb-projects" defaultSize="50%" minSize="60px">
+        <Panel id="sb-projects" defaultSize="66%" minSize="60px">
           <div className="flex h-full min-h-0 flex-col">
             <ProjectsHeader />
             <ProjectTree />
           </div>
         </Panel>
         <Separator className="relative h-px bg-border transition-colors after:absolute after:inset-x-0 after:-top-1 after:-bottom-1 hover:bg-primary/60 data-[separator=active]:bg-primary" />
-        <Panel id="sb-files" minSize="60px">
+        <Panel id="sb-activity" minSize="60px">
           <div className="flex h-full min-h-0 flex-col pt-1">
-            <FilesHeader explorer={explorer} />
-            <div className="flex min-h-0 flex-1 flex-col pb-2">
-              <FileExplorer handleRef={explorer} />
-            </div>
+            <ActivityHeader />
+            <ActivityList />
           </div>
         </Panel>
       </Group>

@@ -153,7 +153,8 @@ export function useThemePreference(): ThemePreference {
 
 /** The right panel's tab (saved in the settings). */
 export function useInspectorTab(): InspectorTab {
-  return useApp((st) => (st.settings.inspectorTab === 'details' ? 'details' : 'work'));
+  const t = useApp((st) => st.settings.inspectorTab);
+  return t === 'details' || t === 'files' ? t : 'work';
 }
 
 /** Re-renders every 500 ms while a session runs (for elapsed timers). */
