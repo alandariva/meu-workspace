@@ -7,7 +7,7 @@ import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeU
 import * as Q from './queue';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
 // Pure JS modules shared with the node tests.
-import { homeOf, projectFor, remapPath } from '@/lib/projects.js';
+import { homeOf, inFolder, projectFor, remapPath } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { drafts } from '@/lib/drafts';
@@ -850,6 +850,57 @@ export function revealInFiles(path: string) {
   if (!getApp().panels.inspector) togglePanel('inspector');
   setInspectorTab('files');
   setApp((st) => ({ fileReveal: { path, nonce: (st.fileReveal?.nonce || 0) + 1 } }));
+}
+
+/** "Novo arquivo" dialog for this folder (the folder shown in "Arquivos" when none is given). */
+export function newFile(dir?: string | null) {
+  const d = dir || currentFolder();
+  if (d) setApp({ newFile: { dir: d } });
+}
+
+/** Creates the file, shows it in "Arquivos" and opens it in the editor. */
+export async function createFile(dir: string, name: string): Promise<string> {
+  const { path } = await api.createFile(dir, name);
+  setApp((st) => ({ fileTreeTick: st.fileTreeTick + 1 }));
+  revealInFiles(path);
+  openFile(path);
+  return path;
+}
+
+/** Moves a file or folder to the trash after confirming; its open editor tabs are closed. */
+export async function deleteEntry(path: string, dir: boolean): Promise<boolean> {
+  const st = getApp();
+  const name = path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+  const under = (p: string) => inFolder(path, p);
+  const dirty = st.dirtyFiles.filter(under);
+  const projects = dir ? st.projects.filter((p) => under(p.path)) : [];
+  let contents = '';
+  if (dir) {
+    const c = await api.countEntries(path).catch(() => null);
+    const n = (k: number, one: string, many: string) => `${k}${c?.truncated ? '+' : ''} ${k === 1 ? one : many}`;
+    if (c) contents = c.files + c.dirs ? `Ela contém ${n(c.files, 'arquivo', 'arquivos')} e ${n(c.dirs, 'subpasta', 'subpastas')}.` : 'A pasta está vazia.';
+  }
+  const notes = [
+    `${dir ? 'A pasta e tudo o que ela contém vão' : 'O arquivo vai'} para a Lixeira, de onde pode ser restaurado.`,
+    contents,
+    dirty.length ? `Alterações não salvas serão perdidas: ${dirty.map((d) => d.split(/[\\/]/).pop()).join(', ')}.` : '',
+    projects.length ? `Pasta de projeto do app: ${projects.map((p) => p.name).join(', ')}.` : '',
+  ].filter(Boolean).join('\n\n');
+  if (!(await confirm(`Excluir ${dir ? 'pasta' : 'arquivo'} "${name}"?`, notes, 'Mover para a Lixeira'))) return false;
+  try {
+    await api.trash(path);
+  } catch (e: any) {
+    toast.error(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+    return false;
+  }
+  setApp((s) => {
+    const tabs = s.tabs.filter((t) => !under(t));
+    const activeTab = tabs.includes(s.activeTab) || s.activeTab === 'chat' || s.activeTab === 'kb' || s.activeTab === 'diff'
+      ? s.activeTab : tabs[tabs.length - 1] || (s.kbOpen ? 'kb' : 'chat');
+    return { tabs, activeTab, dirtyFiles: s.dirtyFiles.filter((d) => !under(d)), fileTreeTick: s.fileTreeTick + 1 };
+  });
+  toast.success(`${dir ? 'Pasta' : 'Arquivo'} "${name}" movido para a Lixeira.`);
+  return true;
 }
 
 export function switchTab(tab: string) { setApp({ activeTab: tab }); }

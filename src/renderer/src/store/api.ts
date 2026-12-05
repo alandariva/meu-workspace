@@ -98,6 +98,12 @@ export interface WorkspaceApi {
   readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
   writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;
   stat(file: string): Promise<{ path: string; size: number; mtime: number; dir: boolean }>;
+  /** New empty file in dir (name may hold subfolders); fails if something is already there. */
+  createFile(dir: string, name: string): Promise<{ path: string }>;
+  /** Moves a file or folder to the system trash. */
+  trash(p: string): Promise<{ path: string; dir: boolean }>;
+  /** Files and subfolders inside a folder, at any depth (truncated: stopped counting). */
+  countEntries(dir: string): Promise<{ files: number; dirs: number; truncated: boolean }>;
   /** An image's bytes for the viewer (data null: too large). */
   readImage(file: string): Promise<{ path: string; size: number; mtime: number; mime: string; data: Uint8Array | null; tooLarge?: boolean }>;
   /** A path written in the chat (absolute or relative to base) that exists; null otherwise. */

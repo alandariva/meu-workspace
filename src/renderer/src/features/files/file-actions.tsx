@@ -3,11 +3,11 @@
 // link once the disk confirms it exists.
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Copy, ExternalLink, FileCode2, FileImage, FolderOpen, FolderTree, LocateFixed } from 'lucide-react';
+import { Copy, ExternalLink, FileCode2, FileImage, FilePlus2, FolderOpen, FolderTree, LocateFixed, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
 import { splitLocation } from '@/lib/file-refs.js';
-import { inFolder } from '@/lib/projects.js';
+import { folderKey, inFolder } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { sessions, useApp, type AppState } from '@/store/app-store';
 import * as A from '@/store/actions';
@@ -41,11 +41,13 @@ export function showInFileManager(p: string, dir: boolean) {
 }
 
 const itemCls = 'text-[12.5px] py-1';
+const parentDir = (p: string) => p.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || p;
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 
 /** Menu entries for one file or folder (inTree: already in the "Arquivos" tree). */
 export function FileMenuItems({ path, dir, line, inTree }: { path: string; dir: boolean; line?: number | null; inTree?: boolean }) {
   const root = useApp(selectCurrentFolder);
+  const isRoot = !!root && folderKey(root) === folderKey(path); // the folder shown in "Arquivos" itself
   return (
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground" title={path}>{basename(path)}</ContextMenuLabel>
@@ -55,6 +57,7 @@ export function FileMenuItems({ path, dir, line, inTree }: { path: string; dir: 
         </ContextMenuItem>
       )}
       {!inTree && <ContextMenuItem className={itemCls} onSelect={() => A.revealInFiles(path)}><LocateFixed />Mostrar em Arquivos</ContextMenuItem>}
+      {inTree && <ContextMenuItem className={itemCls} onSelect={() => A.newFile(dir ? path : parentDir(path))}><FilePlus2 />Novo arquivo…</ContextMenuItem>}
       <ContextMenuSeparator />
       <ContextMenuItem className={itemCls} onSelect={() => copyText(relativePath(path, root), 'Caminho relativo')}><Copy />Copiar caminho relativo</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => copyText(path, 'Caminho absoluto')}><Copy />Copiar caminho absoluto</ContextMenuItem>
@@ -63,6 +66,14 @@ export function FileMenuItems({ path, dir, line, inTree }: { path: string; dir: 
         {dir ? <><FolderOpen />Abrir pasta no {FILE_MANAGER}</> : <><FolderTree />Mostrar na pasta ({FILE_MANAGER})</>}
       </ContextMenuItem>
       {!dir && <ContextMenuItem className={itemCls} onSelect={() => openWithDefaultApp(path)}><ExternalLink />Abrir com o programa padrão</ContextMenuItem>}
+      {inTree && !isRoot && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem className={itemCls} variant="destructive" onSelect={() => { void A.deleteEntry(path, dir); }}>
+            <Trash2 />{dir ? 'Excluir pasta…' : 'Excluir arquivo…'}
+          </ContextMenuItem>
+        </>
+      )}
     </>
   );
 }

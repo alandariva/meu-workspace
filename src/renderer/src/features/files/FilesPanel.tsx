@@ -1,7 +1,7 @@
 // Right panel, "Arquivos" tab: the folder being shown (project/subfolder of the open session,
-// or the selected project) with refresh / open in the file manager, then the explorer.
+// or the selected project) with new file / refresh / open in the file manager, then the explorer.
 import { useRef } from 'react';
-import { ExternalLink, FolderOpen, RefreshCw } from 'lucide-react';
+import { ExternalLink, FilePlus2, FolderOpen, RefreshCw } from 'lucide-react';
 import { FILE_MANAGER } from '@/lib/format';
 import { projectFor, relativeTo } from '@/lib/projects.js';
 import { api } from '@/store/api';
@@ -34,6 +34,9 @@ function FilesHeader({ explorer }: { explorer: React.MutableRefObject<FileExplor
         </Tooltip>
       ) : <span className="flex-1 text-[12px] text-muted-foreground">Nenhuma pasta</span>}
       <span className="flex shrink-0 items-center gap-0.5">
+        <IconButton tip="Novo arquivo" disabled={!folder} onClick={() => A.newFile(folder)}>
+          <FilePlus2 />
+        </IconButton>
         <IconButton tip="Atualizar" disabled={!folder} onClick={() => explorer.current?.refresh()}>
           <RefreshCw />
         </IconButton>

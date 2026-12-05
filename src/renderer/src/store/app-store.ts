@@ -65,6 +65,8 @@ export interface AppState {
   confirm: ConfirmRequest | null;
   /** "Renomear ou mover pasta" dialog for this project. */
   moveProject: null | { id: string };
+  /** "Novo arquivo" dialog: the folder the file goes in. */
+  newFile: null | { dir: string };
   ticks: Record<string, number>;  // per-session change counter
   listTick: number;               // sidebar / project page relevant changes
   fileTreeTick: number;           // the agent changed files
@@ -116,6 +118,7 @@ export const useApp = create<AppState>(() => ({
   apiAgentDialog: null,
   confirm: null,
   moveProject: null,
+  newFile: null,
   ticks: {},
   listTick: 0,
   fileTreeTick: 0,

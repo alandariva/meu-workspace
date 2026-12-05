@@ -72,4 +72,73 @@ async function stat(file) {
   return { path: file, size: st.size, mtime: st.mtimeMs, dir: st.isDirectory() };
 }
 
-module.exports = { list, read, readImage, locate, write, stat };
+/**
+ * A new empty file inside `dir`. `name` may hold subfolders ("src/util.ts"), created as needed,
+ * but must stay inside `dir`; an existing file or folder is never overwritten.
+ */
+async function createFile(dir, name) {
+  if (typeof dir !== 'string' || !dir) throw new Error('Pasta inválida');
+  const n = typeof name === 'string' ? name.trim() : '';
+  if (!n) throw new Error('Informe o nome do arquivo');
+  if (/[\\/]$/.test(n)) throw new Error('O nome termina com uma barra: informe também o nome do arquivo');
+  if (path.isAbsolute(n)) throw new Error('Use um nome relativo à pasta, não um caminho completo');
+  const parts = n.split(/[\\/]+/);
+  if (parts.some((p) => p === '.' || p === '..')) throw new Error('O nome não pode ter "." ou ".." como parte do caminho');
+  if (process.platform === 'win32') {
+    const bad = parts.find((p) => /[<>:"|?*\x00-\x1f]/.test(p) || /[. ]$/.test(p) || /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(p));
+    if (bad !== undefined) throw new Error(`Nome não permitido no Windows: "${bad}"`);
+  } else if (n.includes('\0')) throw new Error('Nome inválido');
+  const base = path.resolve(dir);
+  const full = path.resolve(base, ...parts);
+  const rel = path.relative(base, full);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('O arquivo precisa ficar dentro da pasta');
+  const st = await fs.promises.stat(base).catch(() => null);
+  if (!st || !st.isDirectory()) throw new Error(`Pasta não encontrada: ${base}`);
+  await fs.promises.mkdir(path.dirname(full), { recursive: true });
+  try {
+    await fs.promises.writeFile(full, '', { encoding: 'utf8', flag: 'wx' });
+  } catch (e) {
+    if (e && e.code === 'EEXIST') throw new Error(`Já existe um arquivo ou pasta com esse nome: ${rel}`);
+    if (e && (e.code === 'ENOTDIR' || e.code === 'EISDIR')) throw new Error(`Uma parte do caminho já existe e não é uma pasta: ${rel}`);
+    throw e;
+  }
+  return { path: full };
+}
+
+/**
+ * Moves a file or folder to the system trash with `trashItem` (Electron's shell.trashItem), so the
+ * deletion can be undone there. Never a filesystem root.
+ */
+async function trash(p, trashItem) {
+  if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('Caminho inválido');
+  const full = path.resolve(p);
+  if (path.dirname(full) === full) throw new Error('Não é possível excluir a raiz de uma unidade');
+  const st = await fs.promises.lstat(full).catch(() => null);
+  if (!st) throw new Error(`Não encontrado: ${full}`);
+  try {
+    await trashItem(full);
+  } catch (e) {
+    throw new Error(`Não foi possível mover para a Lixeira: ${(e && e.message) || e}`);
+  }
+  return { path: full, dir: st.isDirectory() };
+}
+
+/** What a folder holds, for the delete confirmation; stops counting at `limit` entries. */
+async function countEntries(dir, limit = 20000) {
+  let files = 0;
+  let dirs = 0;
+  let truncated = false;
+  const queue = [dir];
+  while (queue.length) {
+    const d = queue.shift();
+    let entries;
+    try { entries = await fs.promises.readdir(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (files + dirs >= limit) { truncated = true; return { files, dirs, truncated }; }
+      if (e.isDirectory()) { dirs++; queue.push(path.join(d, e.name)); } else files++;
+    }
+  }
+  return { files, dirs, truncated };
+}
+
+module.exports = { list, read, readImage, locate, write, stat, createFile, trash, countEntries };
