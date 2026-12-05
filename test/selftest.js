@@ -730,6 +730,44 @@ test('resolveSpawn passes native executables through', () => {
   assert.deepStrictEqual(resolveSpawn('C:\\x\\claude.exe'), { command: 'C:\\x\\claude.exe', prefixArgs: [] });
 });
 
+console.log('Claude steer (stdin durante o turno)');
+{
+  const mk = () => {
+    const p = new ClaudeProvider({ ...meta('claude'), nativeId: 'sess-1' }, {});
+    const lines = [];
+    const ev = [];
+    p.alive = () => true;
+    p.proc = {};
+    p.writeLine = (_proc, obj) => { lines.push(obj); };
+    p.startPrepWatch = () => {};
+    p.on('event', (e) => ev.push(e));
+    return { p, lines, ev };
+  };
+  (async () => {
+    {
+      const { p, lines, ev } = mk();
+      await p.send('primeira');
+      const r = await p.steer('mude o plano', []);
+      test('claude steer writes a user message into the running turn', () => {
+        assert.strictEqual(r.mode, 'steered');
+        assert.strictEqual(lines.length, 2);
+        assert.deepStrictEqual(lines[1], { type: 'user', message: { role: 'user', content: 'mude o plano' }, parent_tool_use_id: null, session_id: 'sess-1' });
+        assert.strictEqual(kinds(ev, 'turn.start').length, 1); // no new turn, no interrupt
+        assert.ok(p.busy);
+      });
+    }
+    {
+      const { p, lines, ev } = mk();
+      const r = await p.steer('oi');
+      test('claude steer with no running turn starts one', () => {
+        assert.strictEqual(r.mode, 'started');
+        assert.strictEqual(lines.length, 1);
+        assert.strictEqual(kinds(ev, 'turn.start').length, 1);
+      });
+    }
+  })().catch((e) => { console.error('  FAIL claude steer', e); process.exitCode = 1; });
+}
+
 console.log('Codex steer (turn/steer)');
 {
   const mk = () => {

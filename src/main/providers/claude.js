@@ -304,9 +304,30 @@ class ClaudeProvider extends BaseProvider {
     this.turnStartedAt = Date.now();
     this.event('turn.start', { turnId: this.turnId });
     this.status('running', 'Enviando mensagem…');
+    this.writeUser(content, shown);
+    this.startPrepWatch();
+  }
+
+  writeUser(content, shown) {
     const msg = (c) => ({ type: 'user', message: { role: 'user', content: c }, parent_tool_use_id: null, session_id: this.meta.nativeId || '' });
     this.writeLine(this.proc, msg(content), shown && msg(shown));
-    this.startPrepWatch();
+  }
+
+  // Redirect the running turn: a user message written on stdin while a turn runs is held by the
+  // CLI and handed to the model with the next tool result, in the same turn (one `result`, no
+  // interruption). With no tool call left in the turn, the CLI runs it as a turn of its own right
+  // after (it then shows up as a turn we did not start, see message_start).
+  // Returns { mode: 'steered' | 'started' }.
+  async steer(text, attachments = []) {
+    if (!this.alive() || !this.busy) {
+      await this.send(text, attachments);
+      return { mode: 'started' };
+    }
+    const { content, shown } = this.userContent(text, attachments);
+    this.writeUser(content, shown);
+    this.log('info', 'mensagem escrita no stdin durante o turno: o CLI a entrega com o próximo resultado de ferramenta');
+    this.status('running', 'Mensagem entregue: o agente a lê no próximo passo…');
+    return { mode: 'steered' };
   }
 
   // Prompt content: plain text, or (with attachments) image/PDF blocks in base64 plus a text block

@@ -325,8 +325,11 @@ async function sendTo(s: SessionState, text: string, attachments: Attachment[] =
   }
 }
 
-/** Providers that can redirect a running turn natively (Codex: turn/steer). */
-export const STEER_PROVIDERS = new Set<ProviderId>(['codex']);
+/**
+ * Providers that can redirect a running turn natively (Codex: turn/steer; Claude: a user message
+ * on stdin, which the CLI delivers with the next tool result).
+ */
+export const STEER_PROVIDERS = new Set<ProviderId>(['codex', 'claude']);
 export const canSteer = (s: SessionState) => STEER_PROVIDERS.has(s.meta.provider);
 
 /**

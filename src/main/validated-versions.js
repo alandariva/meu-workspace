@@ -20,6 +20,7 @@ const VALIDATED = {
     validatedAt: '2026-12-04',
     covers: [
       'Protocolo: claude -p --input-format/--output-format stream-json, --include-partial-messages, control requests do SDK (initialize, interrupt, set_model, set_permission_mode, get_context_usage, get_usage, stop_task, mcp_status, remote_control), --permission-prompt-tool stdio (permitir e negar), --thinking-display summarized, --effort aplicado ao retomar, --fork-session',
+      'Mensagem de usuário escrita no stdin com um turno em andamento: o CLI a entrega ao modelo junto com o próximo resultado de ferramenta, no mesmo turno (um só result, sem interromper); base do "Enviar agora" (conferido na 2.1.337)',
       'Remote Control: remote_control liga e desliga a sessão (session_url, bridge_session_id); system/bridge_state ready → connected',
       'Janela de contexto: get_context_usage pode dar maxTokens 400 mil (autocompactSource "experiment", limite de autocompactar em liberação gradual) enquanto result.modelUsage.contextWindow diz 1 milhão (o app mostra o do get_context_usage, relido após set_model); modelUsage é cumulativo por processo',
       'Mensagens do CLI: system/notification (key "code-mode-opt-in": por que a sessão não usa Code Mode) e system/informational (nível warning) aparecem como avisos na conversa',
