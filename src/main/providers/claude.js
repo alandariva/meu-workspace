@@ -21,6 +21,7 @@ const TM = require('../tool-modes/claude');
 const { VALIDATED } = require('../validated-versions');
 const toolModes = require('../tool-modes');
 const { findTranscriptFile } = require('../history/claude-history');
+const { looksLikeLimit, resetFromText } = require('../limit-reset');
 
 const clip = (t, n) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}… [${(t.length - n).toLocaleString('pt-BR')} caracteres omitidos]` : t);
 
@@ -1037,6 +1038,12 @@ class ClaudeProvider extends BaseProvider {
 
   onAssistant(m) {
     const msg = m.message || {};
+    // The CLI answers a request refused by the subscription limit with an assistant message
+    // (error: 'rate_limit') whose text says when the limit resets.
+    if (!m.parent_tool_use_id) {
+      const text = (msg.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+      if (m.error === 'rate_limit' || looksLikeLimit(text)) this.turnLimit = { text, flagged: m.error === 'rate_limit' };
+    }
     const msgId = msg.id;
     const st = this.msg(msgId);
     const parentToolId = m.parent_tool_use_id || null;
@@ -1146,6 +1153,7 @@ class ClaudeProvider extends BaseProvider {
     });
     this.event('turn.end', {
       turnId: this.turnId,
+      limitReached: this.limitReachedOf(m),
       durationMs: m.duration_ms, apiMs: m.duration_api_ms, ttftMs: m.ttft_ms,
       costUsd: cost, numTurns: m.num_turns, stopReason: m.stop_reason || m.terminal_reason,
       isError: !!m.is_error, error: m.is_error ? (m.result || m.subtype || m.api_error_status) : null,
@@ -1156,6 +1164,7 @@ class ClaudeProvider extends BaseProvider {
       requestPhases: m.time_to_request_phases_ms || null,
     });
     this.lastPrepMs = undefined;
+    this.turnLimit = null;
     this.stopPrepWatch();
     this.pollMcp().catch(() => {});
     if (m.is_error) this.event('notice', { level: 'error', text: `Turno terminou com erro: ${m.subtype}${m.result ? ' — ' + m.result : ''}` });
@@ -1197,8 +1206,23 @@ class ClaudeProvider extends BaseProvider {
     else this.log('info', text, 'claude');
   }
 
+  /** turn.end's limitReached: the turn was refused by the subscription limit (null otherwise). */
+  limitReachedOf(m) {
+    const text = this.turnLimit?.text || (typeof m.result === 'string' ? m.result : '');
+    const rejected = this.limitRejected && Date.now() - this.limitRejected.at < 15 * 60e3 ? this.limitRejected : null;
+    const byText = looksLikeLimit(text);
+    if (!byText && !(this.turnLimit?.flagged && rejected) && !(m.is_error && rejected)) return null;
+    const resetsAt = (rejected && rejected.resetsAt) || resetFromText(text) || null;
+    return { resetsAt, kind: rejected?.type || null, text: String(text || '').slice(0, 300) };
+  }
+
   onRateLimit(m) {
     const info = m.rate_limit_info || {};
+    if (info.status === 'rejected') {
+      const w = info.rateLimitType && info.unifiedWindows?.[info.rateLimitType];
+      const at = info.resetsAt || w?.resetsAt;
+      this.limitRejected = { resetsAt: at ? at * 1000 : null, type: info.rateLimitType || null, at: Date.now() };
+    } else if (info.status) this.limitRejected = null;
     const windows = [];
     const uw = info.unifiedWindows || {};
     const names = { five_hour: 'Sessão (5 h)', seven_day: 'Semanal', seven_day_opus: 'Semanal (Opus)', seven_day_sonnet: 'Semanal (Sonnet)' };

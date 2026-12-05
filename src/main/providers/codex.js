@@ -12,6 +12,7 @@ const { BaseProvider, toolKind } = require('./base');
 const attach = require('../attachments');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
+const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
 const BACKGROUND_POLL_MS = 2000;
 
 // UI permission mode -> Codex approval policy + sandbox.
@@ -778,9 +779,12 @@ class CodexProvider extends BaseProvider {
         this.busy = false;
         for (const cell of [...this.tm.cells.values()]) this.closeCell(cell, { first: t.status === 'interrupted' ? 'Interrompida com o turno.' : '', interrupted: t.status === 'interrupted' });
         if (!this.tm.rawEvents) this.readRolloutToolMode(false);
+        const limitHit = t.status === 'failed' && (codexIsUsageLimit(t.error?.codexErrorInfo) || this.turnLimitHit);
+        this.turnLimitHit = false;
         this.event('turn.end', {
           turnId: t.id, durationMs: t.durationMs, stopReason: t.status,
           isError: t.status === 'failed', error: t.error?.message || null,
+          limitReached: limitHit ? { resetsAt: codexResetAt(this.rateLimits), kind: this.rateLimits?.rateLimitReachedType || null, text: String(t.error?.message || '').slice(0, 300) } : null,
         });
         if (t.status === 'interrupted') this.event('notice', { level: 'warn', text: 'Turno interrompido.' });
         if (t.error) this.event('notice', { level: 'error', text: `Erro: ${t.error.message}${t.error.additionalDetails ? ' — ' + t.error.additionalDetails : ''}` });
@@ -904,6 +908,7 @@ class CodexProvider extends BaseProvider {
         this.event('notice', { level: 'warn', text: `Modelo redirecionado: ${p.fromModel} → ${p.toModel} (${JSON.stringify(p.reason)})` });
         return;
       case 'error':
+        if (!p.willRetry && codexIsUsageLimit(p.error?.codexErrorInfo)) this.turnLimitHit = true;
         this.event('notice', { level: p.willRetry ? 'warn' : 'error', text: `${p.willRetry ? 'Erro (vai tentar de novo)' : 'Erro'}: ${p.error?.message || JSON.stringify(p)}` });
         return;
       case 'warning':

@@ -256,6 +256,8 @@ export interface Usage { input?: number; output?: number; cacheRead?: number; ca
 /** The text streaming right now: when it started, its last delta, its size. */
 export interface OutputBurst { startedAt: number; lastAt: number; chars: number }
 
+export interface LimitWait { resetsAt: number | null; since: number; text: string; kind: string | null }
+
 export interface SessionState {
   meta: SessionMeta;
   status: { state: string; detail: string; since: number };
@@ -282,6 +284,11 @@ export interface SessionState {
   toolMode: ToolModeState | null;
   queuePaused: boolean;     // set by an interruption / failed turn: the queue waits for the user
   awaitingTurn: boolean;    // a message was sent and its turn has not started yet
+  /** "Continuar quando o limite reiniciar" for this session (off by default); see store/limit-resume.ts. */
+  autoResume: boolean;
+  /** The last turn was refused by the subscription usage limit: waiting for it to reset. */
+  limitWait: LimitWait | null;
+  limitResumes: number;     // automatic continuations in a row that hit the limit again
   remote?: { available?: boolean; autoEnable?: boolean; enabled?: boolean; state?: string; url?: string | null; bridgeSessionId?: string | null; ts?: number };
   startup?: { phases: Record<string, number>; readyMs?: number; mcpWaitMs?: number; prepMs?: number; pendingAtStart?: string[] };
   // series for charts

@@ -30,6 +30,28 @@ export function outputRate(burst: OutputBurst | null | undefined, now: number): 
   return burst.chars / 4 / Math.max(0.5, (now - burst.startedAt) / 1000);
 }
 
+/** The latest reset among the windows that are full (the provider did not say which one). */
+function resetFromWindows(s: SessionState): number | null {
+  const ws = (s.limits?.windows || []).filter((w) => w.resetsAt && (w.usedPercent || 0) >= 100);
+  return ws.length ? Math.max(...ws.map((w) => w.resetsAt as number)) : null;
+}
+
+/** turn.end: the subscription limit (store/limit-resume.ts) — start (or update) the wait when the limit refused the turn; any other end clears it. */
+export function noteTurnEnd(s: SessionState, ev: WsEvent) {
+  const lr = ev.limitReached;
+  if (!lr) {
+    s.limitWait = null;
+    s.limitResumes = 0;
+    return;
+  }
+  s.limitWait = {
+    resetsAt: typeof lr.resetsAt === 'number' && lr.resetsAt > 0 ? lr.resetsAt : resetFromWindows(s),
+    since: ev.ts,
+    text: String(lr.text || ''),
+    kind: lr.kind || null,
+  };
+}
+
 export function createSessionState(meta: SessionMeta, snapshot?: any): SessionState {
   const s: SessionState = {
     meta,
@@ -56,6 +78,9 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     toolMode: null,
     queuePaused: false,
     awaitingTurn: false,
+    autoResume: false,
+    limitWait: null,
+    limitResumes: 0,
     contextHistory: [],
     turnHistory: [],
     version: 0,
@@ -83,6 +108,9 @@ function restore(s: SessionState, snap: any) {
   // Messages still queued when the app closed: kept, but they wait for the user to resume.
   s.queue = Array.isArray(snap.queue) ? snap.queue.filter((m: any) => m && typeof m.id === 'string') : [];
   s.queuePaused = s.queue.length > 0;
+  s.autoResume = snap.autoResume === true;
+  s.limitWait = snap.limitWait && typeof snap.limitWait.since === 'number' ? snap.limitWait : null;
+  s.limitResumes = typeof snap.limitResumes === 'number' ? snap.limitResumes : 0;
   // Anything that was running when the app closed is finished now.
   for (const it of s.items as any[]) {
     if (it.type === 'ui' && it.status === 'pending') it.status = 'expired';
@@ -109,6 +137,9 @@ export function snapshotOf(s: SessionState) {
     turnHistory: s.turnHistory.slice(-SERIES_CAP),
     bgTasks: s.bgTasks,
     queue: s.queue,
+    autoResume: s.autoResume,
+    limitWait: s.limitWait,
+    limitResumes: s.limitResumes,
     info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
   };
 }
@@ -334,6 +365,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       s.permissions = [];
       // An interrupted or failed turn holds the queue: the user decides whether to go on.
       if (s.queue.length && (ev.isError || /interrupt/i.test(String(ev.stopReason || '')))) s.queuePaused = true;
+      noteTurnEnd(s, ev);
       return;
     }
     case 'block.start': {

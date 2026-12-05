@@ -19,6 +19,7 @@ import { isBusy } from '@/store/queue';
 import { drafts } from './context';
 import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
 import { QueuePanel } from './QueuePanel';
+import { LimitBanner } from './LimitBanner';
 import { matches as isShortcut, useShortcutLabel } from '@/features/shortcuts/keymap';
 
 /** label: the text in the list; short: the text on the bar (defaults to the label). */
@@ -280,6 +281,7 @@ export function Composer({ s }: { s: SessionState }) {
           <span className="truncate">Sugestão: {truncate(s.suggestion, 160)} (clique para usar)</span>
         </button>
       ) : null}
+      <LimitBanner s={s} />
       <QueuePanel s={s} />
       <ComposerPrimitive.Root
         onSubmit={onSubmit}

@@ -5,6 +5,7 @@ import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab, type SettingsSection } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
+import { MAX_AUTO_RESUMES, RESUME_TEXT, resumeDueAt, shouldResume } from './limit-resume';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
 // Pure JS modules shared with the node tests.
 import { homeOf, inFolder, projectFor, remapPath } from '@/lib/projects.js';
@@ -51,6 +52,7 @@ export async function init() {
   else if (metas.length) await selectSession(metas[0].id);
   setInterval(tick, 500);
   setInterval(autosave, 20000);
+  setInterval(checkLimitResumes, 15000);
   window.addEventListener('beforeunload', () => { for (const id of sessions.keys()) saveNow(id); });
 }
 
@@ -123,6 +125,7 @@ export function onEvents(batch: WsEvent[]) {
       scheduleSave(ev.sessionId); refreshMetas();
       setApp((st) => ({ gitTick: st.gitTick + 1 }));
       // The next queued message goes out instead of the "turn done" notification.
+      if (ev.limitReached) noteLimitReached(s);
       if (s.queue.length && !s.queuePaused) drainSoon(s);
       else { notifyDone(s, ev); markUnseen(s, ev.isError ? { kind: 'error', ts: ev.ts, detail: ev.error || '' } : { kind: 'done', ts: ev.ts }); }
     }
@@ -386,6 +389,65 @@ async function steerTo(s: SessionState, text: string, attachments: Attachment[],
     toQueue(`Não foi possível redirecionar o turno (${e.message}). A mensagem foi para a fila.`, 'error');
     return false;
   }
+}
+
+// ---- "Continuar quando o limite reiniciar" (per session, off by default; store/limit-resume.ts) ----
+const hhmm = (ts: number) => new Date(ts).toLocaleString('pt-BR', ts - Date.now() > 20 * 3600e3
+  ? { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
+  : { hour: '2-digit', minute: '2-digit' });
+
+/** A turn was refused by the subscription limit: say when the session goes on by itself. */
+function noteLimitReached(s: SessionState) {
+  const w = s.limitWait;
+  if (!w || !s.autoResume) return;
+  if (s.limitResumes >= MAX_AUTO_RESUMES) {
+    applyEvent(s, { sessionId: s.meta.id, kind: 'notice', level: 'warn', ts: Date.now(), text: `O limite continuou atingido depois de ${MAX_AUTO_RESUMES} tentativas automáticas: a sessão espera você continuar.` });
+    return;
+  }
+  const at = resumeDueAt(w, s.limitResumes);
+  applyEvent(s, { sessionId: s.meta.id, kind: 'notice', level: 'info', ts: Date.now(), text: `Limite da assinatura atingido. A sessão continua sozinha às ${hhmm(at)}${w.resetsAt ? '' : ' (horário de reinício desconhecido: nova tentativa)'}.` });
+}
+
+/** Sends the "go on" message: the limit reset (auto) or the user asked for it now. */
+export async function resumeAfterLimit(id: string, manual = false) {
+  const s = sessions.get(id);
+  if (!s || Q.isBusy(s)) return;
+  s.limitWait = null;
+  if (!manual) s.limitResumes++;
+  s.queuePaused = false; // queued messages follow the continuation, one per turn as usual
+  s.version++;
+  bumpSessions([id]);
+  scheduleSave(id);
+  if (!manual) toast.info(`Limite reiniciado: continuando "${s.meta.title}".`);
+  await sendTo(s, RESUME_TEXT);
+}
+
+function checkLimitResumes() {
+  const now = Date.now();
+  for (const s of sessions.values()) if (shouldResume(s, now)) void resumeAfterLimit(s.meta.id);
+}
+
+/** The session's "Continuar quando o limite reiniciar" option. */
+export function setAutoResume(id: string, on: boolean) {
+  const s = sessions.get(id);
+  if (!s || s.autoResume === on) return;
+  s.autoResume = on;
+  if (on) s.limitResumes = 0;
+  s.version++;
+  bumpSessions([id]);
+  scheduleSave(id);
+  if (on && s.limitWait) noteLimitReached(s);
+  checkLimitResumes();
+}
+
+/** Hides the "limit reached" bar (nothing will be sent by itself). */
+export function dismissLimitWait(id: string) {
+  const s = sessions.get(id);
+  if (!s?.limitWait) return;
+  s.limitWait = null;
+  s.version++;
+  bumpSessions([id]);
+  scheduleSave(id);
 }
 
 /** Sends the next queued message if the agent is idle and the queue is not paused. */

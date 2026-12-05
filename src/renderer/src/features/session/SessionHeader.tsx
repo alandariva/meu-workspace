@@ -1,7 +1,7 @@
 // Header of the active session: provider, title (double-click to rename), model · folder, and a
 // short row of controls: background tasks and Remote Control (only while active), the MCP pill,
 // the activity view menu and the "⋯" menu with the session actions (refresh, Remote Control,
-// knowledge base capture, raw events, stop CLI).
+// knowledge base capture, continue after the usage limit resets, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlignLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { IconButton } from '@/features/sidebar/IconButton';
@@ -229,6 +229,17 @@ function SessionMenu({ s }: { s: SessionState }) {
           >
             <BookmarkPlus /> Registrar na base de conhecimento
           </DropdownMenuItem>
+        )}
+        {(m.provider === 'claude' || m.provider === 'codex') && (
+          <DropdownMenuCheckboxItem
+            className={MENU_ITEM}
+            checked={s.autoResume}
+            title="Quando um turno parar porque o limite de uso da assinatura acabou, a sessão continua sozinha assim que o limite reiniciar (vale só para esta sessão)."
+            onSelect={(e) => e.preventDefault()}
+            onCheckedChange={(v) => A.setAutoResume(m.id, v === true)}
+          >
+            Continuar quando o limite reiniciar
+          </DropdownMenuCheckboxItem>
         )}
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.toggleDrawer('raw')}>
           <ScrollText /> Eventos brutos
