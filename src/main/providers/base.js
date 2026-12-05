@@ -28,8 +28,9 @@
 //   raw               { dir: 'in'|'out'|'err', line } -> every protocol line, verbatim
 //   exit              { code, signal }
 //   toolmode          Tool Execution Mode state (see tool-modes/index.js): requested / effective / supported...
-//   program.link      { provisionalId, programs: [{ toolId, code, startedAt, endedAt, durationMs, isError, output, toolIds }] }
-//                     the exact programmatic executions behind a provisional 'program' part (Claude)
+//   program.link      { provisionalId, programs: [{ toolId, code, startedAt, endedAt, durationMs, isError, output, toolIds, anchor? }] }
+//                     the exact programmatic executions behind a provisional 'program' part (Claude);
+//                     without one, anchor { after | before: part id } says where each goes
 // A programmatic execution (Codex `exec` cell, Claude REPL script) is a tool part with
 // category 'program'; the tool calls it makes carry its id as parentToolId.
 

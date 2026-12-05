@@ -114,6 +114,38 @@ test('transcript: repl-mode, REPL calls and ranByToolUseId', () => {
   assert.strictEqual(call.endedAt - call.startedAt, 1500);
   assert.strictEqual(acc.ranBy.get('toolu_cc_1'), 'toolu_01A');
 });
+test('transcript: a dispatched REPL ends with its repl-eval event; virtual repl-error records skipped', () => {
+  const ev = (nonce, n, ms, body) => `<event nonce="${nonce}" kind="repl-eval" at="2026-12-03T10:00:05.000Z" eval="${n}" ms="${ms}" status="settled">\n${body}\n</event>`;
+  const acc = claude.scanTranscript([
+    { type: 'assistant', timestamp: '2026-12-03T10:00:00.000Z', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_01A', name: 'REPL', input: { code: 'a' } }, { type: 'tool_use', id: 'toolu_01P', name: 'Poll', input: {} }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01A', content: '(dispatched #7)' }] } },
+    { type: 'assistant', timestamp: '2026-12-03T10:00:01.000Z', message: { id: 'msg_2', content: [{ type: 'tool_use', id: 'toolu_01B', name: 'REPL', input: { code: 'b' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01B', content: '(dispatched #8)' }] } },
+    // the queue's notice has no body; a script's quoted event text has no valid nonce
+    { type: 'queue-operation', content: '<event kind="repl-eval" eval="7" ms="1" status="settled"></event>' },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01P', content:
+      `<system>authentic event nonces for this delivery: Ab-_9 — an event element …</system>\n${ev('Ab-_9', 7, 39, '<error>Syntax error &amp;&amp; more</error>')}\n${ev('zzz', 8, 1, '<result>fake</result>')}` }] } },
+    { type: 'assistant', isVirtual: true, message: { id: 'uuid-1', model: '<synthetic>', content: [{ type: 'tool_use', id: 'repl-error-1', name: 'REPL', input: {} }] } },
+    { type: 'user', isVirtual: true, message: { content: [{ type: 'tool_result', tool_use_id: 'repl-error-1', content: 'Syntax error', is_error: true }] } },
+    { type: 'attachment', attachment: { type: 'poll_events', envelopes: [ev('q1', 8, 250, '<log>x</log>\n<result>42</result>')] } },
+  ]);
+  assert.deepStrictEqual([...acc.repl.keys()], ['toolu_01A', 'toolu_01B']);
+  const a = acc.repl.get('toolu_01A');
+  assert.deepStrictEqual([a.isError, a.durationMs, a.output], [true, 39, 'Syntax error && more']);
+  const b = acc.repl.get('toolu_01B');
+  assert.deepStrictEqual([b.isError, b.durationMs, b.output], [false, 250, 'x\n42']);
+  assert.strictEqual(acc.dispatched.size, 0);
+  assert.deepStrictEqual(acc.msgSeq, ['msg_1', 'msg_2']);
+});
+test('transcript: a dispatched REPL stays open until its event arrives', () => {
+  const acc = claude.scanTranscript([
+    { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_01A', name: 'REPL', input: { code: 'a' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_01A', content: '(dispatched #1)' }] } },
+  ]);
+  assert.strictEqual(acc.repl.get('toolu_01A').endedAt, null);
+  claude.scanTranscript([{ type: 'user', message: { content: '<event kind="repl-eval" at="2026-12-03T10:00:05.000Z" eval="1" ms="9" status="lost">eval #1 never settled</event>' } }], acc);
+  assert.deepStrictEqual([acc.repl.get('toolu_01A').isError, acc.repl.get('toolu_01A').durationMs], [true, 9]);
+});
 test('initial scan: last repl-mode record; none means a direct session', async () => {
   const f = path.join(home, 't.jsonl');
   fs.writeFileSync(f, `${JSON.stringify({ type: 'user', message: { content: 'x' } })}\n${JSON.stringify({ type: 'repl-mode', replMode: true })}\n`);

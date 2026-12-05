@@ -85,33 +85,131 @@ const isVirtualToolId = (id) => typeof id === 'string' && id.startsWith(VIRTUAL_
 
 /**
  * From transcript records: the session's Code Mode state (last `repl-mode` record), the REPL
- * calls ({ id, code, startedAt, endedAt, isError }) and the virtual calls' REPL (`ranBy`).
+ * calls ({ id, code, startedAt, endedAt, isError, output, durationMs, messageId }), the virtual
+ * calls' REPL (`ranBy`) and the order of the model's messages (`msgSeq`).
+ *
+ * A REPL call answered "(dispatched #N)" ran in the background: its tool_result says nothing
+ * about the script, which ends later in a `repl-eval` event (eval="N") delivered by Poll or as
+ * a new prompt. Until that event arrives the call stays open (endedAt null).
+ * The CLI's own virtual REPL records (`isVirtual`, model <synthetic>, ids `repl-error-*`) repeat
+ * a background script's failure for the model; they are not calls and are skipped. (Real REPL
+ * calls are in `hostHiddenToolUseIds` too, so that field does not tell them apart.)
  */
-function scanTranscript(records, acc = { replMode: null, repl: new Map(), ranBy: new Map() }) {
+function scanTranscript(records, acc = {}) {
+  if (acc.replMode === undefined) acc.replMode = null;
+  acc.repl ||= new Map();
+  acc.ranBy ||= new Map();
+  acc.dispatched ||= new Map(); // eval number -> REPL call id waiting for its repl-eval event
+  acc.msgSeq ||= [];
   for (const r of records) {
     if (!r || typeof r !== 'object') continue;
     if (r.type === 'repl-mode' && typeof r.replMode === 'boolean') { acc.replMode = r.replMode; continue; }
-    const content = Array.isArray(r.message?.content) ? r.message.content : null;
-    if (!content) continue;
+    const raw = r.message?.content;
+    const content = Array.isArray(raw) ? raw : null;
     const ts = Date.parse(r.timestamp) || null;
-    if (r.type === 'assistant') {
+    if (r.type === 'assistant' && content) {
+      const id = r.message.id || null;
+      if (id && !r.isVirtual && acc.msgSeq[acc.msgSeq.length - 1] !== id) {
+        acc.msgSeq.push(id);
+        if (acc.msgSeq.length > MSG_SEQ_MAX) acc.msgSeq.splice(0, acc.msgSeq.length - MSG_SEQ_MAX);
+      }
       for (const c of content) {
         if (c?.type !== 'tool_use') continue;
         if (c.name === 'REPL' || c.name === 'Eval') {
-          acc.repl.set(c.id, { id: c.id, code: typeof c.input?.code === 'string' ? c.input.code : JSON.stringify(c.input ?? ''), startedAt: ts, endedAt: null, messageId: r.message.id || null });
+          if (r.isVirtual || String(c.id).startsWith('repl-error-')) continue;
+          acc.repl.set(c.id, { id: c.id, code: typeof c.input?.code === 'string' ? c.input.code : JSON.stringify(c.input ?? ''), startedAt: ts, endedAt: null, messageId: id });
         } else if (isVirtualToolId(c.id) && typeof r.ranByToolUseId === 'string') {
           acc.ranBy.set(c.id, r.ranByToolUseId);
         }
       }
+    } else if (r.type === 'attachment' && r.attachment && typeof r.attachment === 'object') {
+      // Events delivered mid-turn (e.g. poll_events.envelopes) may only be recorded here.
+      for (const text of deepStrings(r.attachment)) {
+        for (const e of replEvents(text)) settle(acc, e);
+      }
     } else if (r.type === 'user') {
+      for (const text of userTexts(raw)) {
+        for (const e of replEvents(text)) settle(acc, e);
+      }
+      if (!content) continue;
       for (const c of content) {
         if (c?.type !== 'tool_result') continue;
         const call = acc.repl.get(c.tool_use_id);
-        if (call) { call.endedAt = ts; call.isError = !!c.is_error; call.output = typeof c.content === 'string' ? c.content : JSON.stringify(c.content ?? ''); }
+        if (!call) continue;
+        const output = typeof c.content === 'string' ? c.content : JSON.stringify(c.content ?? '');
+        const m = !c.is_error && /^\(dispatched #(\d+)\)$/.exec(output.trim());
+        if (m) { call.dispatched = Number(m[1]); acc.dispatched.set(call.dispatched, call.id); continue; }
+        call.endedAt = ts; call.isError = !!c.is_error; call.output = output;
       }
     }
   }
   return acc;
+}
+
+const MSG_SEQ_MAX = 1000;
+
+/** Every text a user record carries: prompt text, text blocks and tool_result contents. */
+function userTexts(raw) {
+  if (typeof raw === 'string') return [raw];
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const c of raw) {
+    if (c?.type === 'text' && typeof c.text === 'string') out.push(c.text);
+    else if (c?.type === 'tool_result') {
+      if (typeof c.content === 'string') out.push(c.content);
+      else if (Array.isArray(c.content)) for (const x of c.content) if (x?.type === 'text' && typeof x.text === 'string') out.push(x.text);
+    }
+  }
+  return out;
+}
+
+/** The strings of an attachment record (bounded walk). */
+function deepStrings(v, out = [], depth = 0) {
+  if (typeof v === 'string') { if (v.includes('repl-eval')) out.push(v); }
+  else if (v && typeof v === 'object' && depth < 4) for (const x of Object.values(v)) deepStrings(x, out, depth + 1);
+  return out;
+}
+
+const unescapeXml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+/**
+ * The `repl-eval` events in a delivery from the CLI. Event bodies are XML-escaped, so a real
+ * </event> only closes a real event; when the delivery names its nonces, an event without one
+ * of them is text quoted by a script, not an event.
+ */
+function replEvents(text) {
+  if (typeof text !== 'string' || !text.includes('repl-eval')) return [];
+  // "authentic event nonces for this delivery: A1b-_, C2d — …" (nonces may hold - and _)
+  const nm = /authentic event nonces for this delivery:([^\n]*?)(?:\s—|<|\n|$)/.exec(text);
+  const nonces = nm ? new Set(nm[1].match(/[\w-]+/g) || []) : null;
+  const out = [];
+  for (const m of text.matchAll(/<event\b([^>]*)>([\s\S]*?)<\/event>/g)) {
+    const attrs = {};
+    for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = a[2];
+    if (attrs.kind !== 'repl-eval' || !/^\d+$/.test(attrs.eval || '')) continue;
+    if (nonces && !nonces.has(attrs.nonce)) continue;
+    const body = m[2];
+    if (!body.trim()) continue; // a notice of the event (queue records); the full delivery follows
+    const isError = (attrs.status && attrs.status !== 'settled') || /<error>/.test(body);
+    out.push({
+      eval: Number(attrs.eval), at: Date.parse(attrs.at) || null,
+      ms: /^\d+$/.test(attrs.ms || '') ? Number(attrs.ms) : null, status: attrs.status || null, isError,
+      output: unescapeXml(body.replace(/<\/?(?:result|error|log)>/g, '')).trim(),
+    });
+  }
+  return out;
+}
+
+/** A background script's outcome: the REPL call that dispatched it is closed with it. */
+function settle(acc, e) {
+  const id = acc.dispatched.get(e.eval);
+  const call = id && acc.repl.get(id);
+  if (!call || call.endedAt != null) return; // late output of a script already settled
+  acc.dispatched.delete(e.eval);
+  call.isError = e.isError;
+  call.output = e.output;
+  call.durationMs = e.ms;
+  call.endedAt = e.at || (call.startedAt != null && e.ms != null ? call.startedAt + e.ms : Date.now());
 }
 
 /**
@@ -135,4 +233,4 @@ function normalizeTurnUsage(u) {
   return { inputNew: u.input || 0, cacheRead: u.cacheRead || 0, cacheWrite: u.cacheWrite || 0, output: u.output || 0, reasoning: u.reasoning || 0 };
 }
 
-module.exports = { MECHANISM, ENV, acceptedModel, capabilities, settingsFor, isVirtualToolId, JsonlTail, scanTranscript, initialScan, normalizeTurnUsage };
+module.exports = { MECHANISM, ENV, acceptedModel, capabilities, settingsFor, isVirtualToolId, JsonlTail, scanTranscript, replEvents, initialScan, normalizeTurnUsage };

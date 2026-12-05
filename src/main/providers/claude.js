@@ -61,6 +61,9 @@ class ClaudeProvider extends BaseProvider {
     this.tm = {
       requested: meta.toolMode || 'auto', sessionMode: null, effective: null, source: null, model: null, cliVersion: null,
       file: null, tail: null, scan: null, linked: new Set(), programs: new Map(), virtualParent: new Map(), launched: null,
+      // msgParts: the top-level parts each model message showed in the stream, in order (msgId ->
+      // { blocks, tools, all }); places the REPL scripts that called no tool (no live part).
+      msgParts: new Map(),
     };
     this.turnSeq = 0;
     this.turnId = null;
@@ -409,7 +412,43 @@ class ClaudeProvider extends BaseProvider {
       }
       payload = { ...payload, parentToolId: pid };
     }
+    if (!payload.parentToolId) this.notePart(kind, payload);
     super.event(kind, payload);
+  }
+
+  /** Remembers which model message a top-level part came from (block ids start with it). */
+  notePart(kind, payload) {
+    let msgId = null; let id = null; let tool = false;
+    if (kind === 'block.start' && typeof payload.blockId === 'string') { id = payload.blockId; msgId = id.split(':')[0]; }
+    else if (kind === 'tool.start' && payload.msgId && payload.toolId) { id = payload.toolId; msgId = payload.msgId; tool = true; }
+    if (!msgId || !id) return;
+    const parts = this.tm.msgParts;
+    let m = parts.get(msgId);
+    if (!m) {
+      m = { blocks: [], tools: [], all: [] };
+      parts.set(msgId, m);
+      if (parts.size > 500) parts.delete(parts.keys().next().value);
+    }
+    if (m.all.includes(id)) return; // tool.start repeats as input arrives
+    m.all.push(id);
+    (tool ? m.tools : m.blocks).push(id);
+  }
+
+  /**
+   * Where a REPL script that had no live part goes: after the text of its own message, before
+   * that message's tool calls, or after the last part of the closest earlier message shown.
+   */
+  anchorFor(msgId) {
+    const parts = this.tm.msgParts;
+    const own = msgId && parts.get(msgId);
+    if (own?.blocks.length) return { after: own.blocks[own.blocks.length - 1] };
+    if (own?.tools.length) return { before: own.tools[0] };
+    const seq = this.tm.scan?.msgSeq || [];
+    for (let i = seq.lastIndexOf(msgId) - 1; i >= 0 && msgId; i--) {
+      const m = parts.get(seq[i]);
+      if (m?.all.length) return { after: m.all[m.all.length - 1] };
+    }
+    return null;
   }
 
   /** Ends the live REPL execution parts of requests other than `keepMsgId` (null: all). */
@@ -466,13 +505,16 @@ class ClaudeProvider extends BaseProvider {
     }
     for (const [msgId, calls] of byMsg) {
       const pid = `repl-msg:${msgId}`;
+      const live = this.tm.programs.has(pid);
+      const anchor = live ? null : this.anchorFor(calls[0].messageId);
       const programs = calls.map((c) => ({
         toolId: `repl:${c.id}`, replId: c.id, code: c.code, startedAt: c.startedAt, endedAt: c.endedAt,
-        durationMs: c.startedAt && c.endedAt ? c.endedAt - c.startedAt : null, isError: !!c.isError,
+        durationMs: typeof c.durationMs === 'number' ? c.durationMs : c.startedAt && c.endedAt ? c.endedAt - c.startedAt : null, isError: !!c.isError,
         output: clip(c.output || '', 20000),
         toolIds: [...this.tm.scan.ranBy].filter(([, by]) => by === c.id).map(([id]) => id),
+        ...(anchor ? { anchor } : {}),
       }));
-      this.event('program.link', { provisionalId: this.tm.programs.has(pid) ? pid : null, programs });
+      this.event('program.link', { provisionalId: live ? pid : null, programs });
     }
     this.emitToolMode();
   }

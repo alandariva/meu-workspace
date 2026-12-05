@@ -590,10 +590,36 @@ function linkPrograms(s: SessionState, ev: WsEvent) {
     if (host) host.v++;
     touch(made);
   } else {
-    // Scripts that called no tool never had a live part: they join the turn's last message.
-    const a = [...s.items].reverse().find((it) => it.type === 'assistant') as AssistantItem | undefined;
-    if (a) { a.parts.push(...made); a.v++; }
+    // Scripts that called no tool never had a live part: each goes where the provider anchored
+    // it (next to its model message), or else at the end of the turn's last message.
+    const placedAfter = new Map<string, Part>(); // anchor -> the last script placed after it
+    made.forEach((t, i) => {
+      const a = progs[i].anchor || {};
+      const ref: string | undefined = a.after || a.before;
+      const at = ref ? topLevelPart(s, ref) : null;
+      if (at) {
+        const idx = a.after ? at.item.parts.indexOf(placedAfter.get(ref!) || at.part) + 1 : at.item.parts.indexOf(at.part);
+        at.item.parts.splice(idx, 0, t);
+        if (a.after) placedAfter.set(ref!, t);
+        at.item.v++;
+        return;
+      }
+      const last = [...s.items].reverse().find((it) => it.type === 'assistant') as AssistantItem | undefined;
+      if (last) { last.parts.push(t); last.v++; }
+    });
   }
+}
+
+/** A top-level part of the latest turn (no user prompt after its message). */
+function topLevelPart(s: SessionState, id: string): { item: AssistantItem; part: Part } | null {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (it.type === 'user' && it.via !== 'steer') return null;
+    if (it.type !== 'assistant') continue;
+    const part = it.parts.find((p) => (p.type === 'tool' ? p.toolId : p.blockId) === id);
+    if (part) return { item: it, part };
+  }
+  return null;
 }
 
 export function markUiAnswered(s: SessionState, requestId: string, status: UiItem['status'], summary?: string) {

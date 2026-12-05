@@ -313,6 +313,23 @@ check('program.link: a single execution updates the live part in place', () => {
   assert.equal(s.tools.get('repl:A'), p);
 });
 
+check('program.link: a script with no tool calls goes to its anchor, not to the end of the turn', () => {
+  const { s, ev } = session('claude');
+  ev('turn.start', { turnId: 't1' });
+  ev('block.start', { blockId: 'm1:0', blockType: 'thinking' });
+  ev('tool.start', { toolId: 'toolu_P1', name: 'Poll', category: 'other' });
+  ev('block.start', { blockId: 'm2:0', blockType: 'text' });
+  ev('turn.end', { turnId: 't1' });
+  ev('program.link', { provisionalId: null, programs: [
+    { toolId: 'repl:A', code: 'a', anchor: { before: 'toolu_P1' }, toolIds: [] },
+    { toolId: 'repl:B', code: 'b', anchor: { after: 'm1:0' }, toolIds: [] },
+    { toolId: 'repl:C', code: 'c', anchor: { after: 'm1:0' }, toolIds: [] },
+    { toolId: 'repl:D', code: 'd', anchor: { after: 'gone' }, toolIds: [] },
+  ] });
+  const ids = s.items[0].parts.map((p) => p.toolId || p.blockId);
+  assert.deepEqual(ids, ['m1:0', 'repl:B', 'repl:C', 'repl:A', 'toolu_P1', 'm2:0', 'repl:D']);
+});
+
 check('toolmode event is kept on the session', () => {
   const { s, ev } = session('codex');
   ev('toolmode', { requested: 'auto', effective: 'code_only', supported: [{ id: 'auto' }, { id: 'code_only' }], notes: [] });
