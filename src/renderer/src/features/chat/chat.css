@@ -25,6 +25,10 @@
 .mw-inline-code { background: var(--surface-3); padding: 1px 5px; border-radius: 4px; font-family: var(--mono); font-size: .9em; }
 .mw-code .mw-inline-code { background: none; padding: 0; }
 
+/* Syntax highlighting (highlight.ts): each token carries its color for both themes. */
+.mw-token { color: var(--shiki-light); font-style: var(--shiki-light-font-style); font-weight: var(--shiki-light-font-weight); }
+.dark .mw-token { color: var(--shiki-dark); font-style: var(--shiki-dark-font-style); font-weight: var(--shiki-dark-font-weight); }
+
 /* Streaming cursor after the last block of a text part. */
 .mw-cursor > :last-child::after,
 .mw-cursor:empty::after {
@@ -37,13 +41,13 @@
 
 /* Code boxes in tool cards. */
 .mw-codebox {
-  background: #0b0d11; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+  background: var(--code); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
   font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word;
   max-height: 340px; overflow: auto; margin: 0; line-height: 1.5;
 }
-.mw-codebox.err { border-color: #6b2b33; color: #ffb3ba; }
-.mw-diff .add { color: #7ee2a8; background: #1c3a2a55; display: block; }
-.mw-diff .del { color: #ff9aa4; background: #4a1f2655; display: block; }
+.mw-codebox.err { border-color: var(--err-line); color: var(--err-soft); }
+.mw-diff .add { color: var(--diff-add); background: var(--diff-add-bg); display: block; }
+.mw-diff .del { color: var(--diff-del); background: var(--diff-del-bg); display: block; }
 .mw-diff .hunk { color: var(--info); display: block; }
 
 /* Thin scrollbars inside nested scroll boxes. */
@@ -64,7 +68,7 @@
 .mw-md li.mw-task-done { color: var(--muted-foreground); }
 
 /* A search result shown in the chat (features/chat/reveal.ts). */
-::highlight(mw-search) { background-color: rgb(250 204 21 / .4); color: #fff; }
+::highlight(mw-search) { background-color: var(--mark); color: var(--mark-foreground); }
 [data-mw-jump] { border-radius: 8px; animation: mw-jump 2.4s ease-out; }
 @keyframes mw-jump {
   0%, 45% { box-shadow: 0 0 0 2px var(--info); }

@@ -14,6 +14,7 @@ import { McpPanel } from '@/features/session/McpPanel';
 import { ProjectPage } from '@/features/project/ProjectPage';
 import { Welcome } from '@/features/project/Welcome';
 import { EditorView } from '@/features/editor/EditorView';
+import { DiffTab } from '@/features/diff/DiffTab';
 import { BottomDrawer, DrawerBar } from '@/features/drawer/BottomDrawer';
 import { Dialogs } from '@/features/dialogs/Dialogs';
 import { CommandPalette } from '@/features/command/CommandPalette';
@@ -41,6 +42,7 @@ function CenterArea() {
   const project = useActiveProject();
   const chat = activeTab === 'chat';
   const kb = activeTab === 'kb';
+  const diff = activeTab === 'diff';
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TabBar />
@@ -59,8 +61,13 @@ function CenterArea() {
             <KnowledgeView />
           </div>
         )}
+        {diff && (
+          <div className="absolute inset-0 flex flex-col">
+            <DiffTab />
+          </div>
+        )}
         {hasTabs && (
-          <div className={chat || kb ? 'hidden' : 'absolute inset-0 flex flex-col'}>
+          <div className={chat || kb || diff ? 'hidden' : 'absolute inset-0 flex flex-col'}>
             <EditorView />
           </div>
         )}

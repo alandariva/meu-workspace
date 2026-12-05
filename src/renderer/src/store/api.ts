@@ -1,15 +1,30 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
-import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, Attachment, ExternalSession, ExternalState, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, WsEvent } from './types';
+import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, UpdatePreflight, UpdatesState, WsEvent } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
   getSettings(): Promise<Settings>;
   setSettings(patch: Partial<Settings>): Promise<Settings>;
   detectProviders(force?: boolean): Promise<Providers>;
+  /** A CLI was detected again (e.g. after an update). */
+  onProvidersChanged(cb: (p: Providers) => void): () => void;
+
+  // app tasks (bottom drawer "Tarefas") and CLI updates — installs only through runUpdate
+  listTasks(): Promise<AppTask[]>;
+  cancelTask(id: string): Promise<boolean>;
+  onTaskUpdate(cb: (msg: { task: AppTaskMeta; removed?: string[] }) => void): () => void;
+  onTaskOutput(cb: (msg: { id: string; seq: number; text: string }) => void): () => void;
+  getUpdates(): Promise<UpdatesState>;
+  /** Starts a check (read only); returns its task id. */
+  checkUpdates(): Promise<string>;
+  updatePreflight(cli: CliId): Promise<UpdatePreflight>;
+  /** Runs the CLI's update command as a task; returns its id. */
+  runUpdate(cli: CliId): Promise<string>;
+  onUpdatesState(cb: (s: UpdatesState) => void): () => void;
 
   listSessions(): Promise<SessionMeta[]>;
-  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string }): Promise<SessionMeta>;
+  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; toolMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string; worktree?: { branch: string; base?: string } }): Promise<SessionMeta>;
   loadSession(id: string): Promise<{ meta: SessionMeta; snapshot: any }>;
   startSession(id: string): Promise<boolean>;
   send(id: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
@@ -23,6 +38,7 @@ export interface WorkspaceApi {
   sessionAction(id: string, name: string, arg?: any): Promise<any>;
   stopSession(id: string): Promise<void>;
   removeSession(id: string): Promise<void>;
+  removeSessionWithWorktree(id: string, force?: boolean): Promise<{ removed: boolean; dirty?: boolean; missing?: boolean }>;
   openLog(id: string): Promise<void>;
   resolveUi(requestId: string, result: any): Promise<boolean>;
   /** Brings the window to the front (a clicked notification). */
@@ -53,6 +69,11 @@ export interface WorkspaceApi {
   saveAttachment(id: string, name: string, bytes: Uint8Array): Promise<Attachment>;
   /** Real path of a dropped/pasted File ('' for clipboard data with no file behind it). */
   pathForFile(file: File): string;
+  /** Everything not committed in the folder's repository (read only). */
+  gitStatus(cwd: string): Promise<GitStatus>;
+  /** Last commit and working tree contents of one file (`from`: its old name, if renamed). */
+  gitDiff(cwd: string, file: string, from?: string): Promise<GitDiff>;
+  gitWorktreeInfo(cwd: string): Promise<GitWorktreeInfo>;
   listDir(dir: string): Promise<{ name: string; path: string; dir: boolean; heavy: boolean; hidden: boolean }[]>;
   readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
   writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;

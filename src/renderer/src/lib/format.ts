@@ -51,6 +51,10 @@ export const basename = (p?: string | null) => (p || '').split(/[\\/]/).filter(B
 const UA = typeof navigator !== 'undefined' ? navigator.userAgent : '';
 export const FILE_MANAGER = UA.includes('Windows') ? 'Explorer' : UA.includes('Mac') ? 'Finder' : 'gerenciador de arquivos';
 
+// Terminal colors and title sequences in CLI output, shown as plain text.
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+export const stripAnsi = (s: string) => (s.includes('\x1b') ? s.replace(ANSI, '') : s);
+
 export const truncate =(s: unknown, n: number) => { const t = String(s ?? ''); return t.length > n ? t.slice(0, n) + '…' : t; };
 
 export function pretty(v: unknown): string {

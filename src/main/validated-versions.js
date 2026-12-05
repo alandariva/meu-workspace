@@ -55,10 +55,33 @@ function parseVersion(text) {
   return m ? `${m[1]}.${m[2]}.${m[3]}` : null;
 }
 
-function cmp(a, b) {
-  const pa = a.split('.').map(Number);
-  const pb = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+/** Like parseVersion, keeping a pre-release suffix: "0.9.0-preview.2" (null when there is no version). */
+function parseFullVersion(text) {
+  const m = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?/.exec(String(text || ''));
+  return m ? `${m[1]}.${m[2]}.${m[3]}${m[4] ? `-${m[4]}` : ''}` : null;
+}
+
+/** Semver order of two versions ("x.y.z" or "x.y.z-pre"): -1, 0 or 1. A pre-release comes before its release. */
+function compareVersions(a, b) {
+  const split = (v) => { const [core, ...pre] = String(v).split('-'); return { nums: core.split('.').map(Number), pre: pre.join('-') }; };
+  const A = split(a);
+  const B = split(b);
+  for (let i = 0; i < 3; i++) if ((A.nums[i] || 0) !== (B.nums[i] || 0)) return (A.nums[i] || 0) < (B.nums[i] || 0) ? -1 : 1;
+  if (A.pre === B.pre) return 0;
+  if (!A.pre) return 1;
+  if (!B.pre) return -1;
+  const pa = A.pre.split('.');
+  const pb = B.pre.split('.');
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if (pa[i] === undefined) return -1;
+    if (pb[i] === undefined) return 1;
+    if (pa[i] === pb[i]) continue;
+    const na = /^\d+$/.test(pa[i]);
+    const nb = /^\d+$/.test(pb[i]);
+    if (na && nb) return Number(pa[i]) < Number(pb[i]) ? -1 : 1;
+    if (na !== nb) return na ? -1 : 1;
+    return pa[i] < pb[i] ? -1 : 1;
+  }
   return 0;
 }
 
@@ -73,7 +96,7 @@ function checkVersion(cli, installedText) {
   const base = { cli, name: v.name, validated: v.version, validatedAt: v.validatedAt, installed, covers: v.covers || [] };
   if (!v.version) return { ...base, status: 'unvalidated', message: `${v.name} ainda não foi validado com este app.` };
   if (!installed) return { ...base, status: 'unknown', message: `Versão instalada do ${v.name} desconhecida; validado com ${v.version}.` };
-  const c = cmp(installed, v.version);
+  const c = compareVersions(installed, v.version);
   if (c === 0) return { ...base, status: 'validated', message: `${v.name} ${installed}: versão validada (${v.validatedAt}).` };
   return {
     ...base,
@@ -82,4 +105,4 @@ function checkVersion(cli, installedText) {
   };
 }
 
-module.exports = { VALIDATED, parseVersion, checkVersion };
+module.exports = { VALIDATED, parseVersion, parseFullVersion, compareVersions, checkVersion };

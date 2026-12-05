@@ -23,7 +23,7 @@ export const bgStatus = (st: BgStatus | undefined) => BG_STATUS[st || ''] || { l
 
 const TYPE_LABEL: Record<string, string> = { local_bash: 'comando', local_agent: 'agente', remote_agent: 'agente remoto' };
 
-function StatusIcon({ status }: { status: BgStatus }) {
+export function StatusIcon({ status }: { status: BgStatus }) {
   if (status === 'running') return <Spinner className="mt-0.5" />;
   const cls = 'mt-0.5 size-3.5 shrink-0';
   if (status === 'completed') return <CircleCheck className={cn(cls, 'text-ok')} />;

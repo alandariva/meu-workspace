@@ -159,7 +159,7 @@ function UiMessage({ item }: { item: UiItem; sig: number }) {
         <Puzzle className="size-3" />
         <span>Interface do agente{item.title ? ` · ${item.title}` : ''} · {fmtClock(item.ts)}</span>
       </div>
-      <div className="rounded-[10px] border border-[#2d4a8a] bg-[#121a2b] px-3.5 py-3">
+      <div className="rounded-[10px] border border-note-line bg-note px-3.5 py-3">
         <UiSurface item={item} status={item.status} />
         <div className={cn('mt-2.5 flex items-center gap-2 text-xs text-muted-foreground', st.cls)}>
           <Icon className="size-3.5 shrink-0" />

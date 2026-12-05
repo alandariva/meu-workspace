@@ -1,19 +1,26 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, nativeTheme, safeStorage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { SessionManager } = require('./session-manager');
-const { detectAll } = require('./cli-detect');
+const { detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
+const { spawnLogged } = require('./providers/base');
+const { TaskRegistry } = require('./app-tasks');
+const { CliUpdates } = require('./cli-updates');
+const { claudeConfigDir } = require('./history/claude-history');
 const fsService = require('./fs-service');
+const gitService = require('./git-service');
+const gitWorktree = require('./git-worktree');
 const attachments = require('./attachments');
 const { UiBridge } = require('./ui-bridge');
-const { ProjectStore, remapPath } = require('./projects');
+const { ProjectStore, remapPath, contains } = require('./projects');
 const { ProjectMover } = require('./project-move');
 const { relocateConversations } = require('./cli-relocate');
 const { HistoryService } = require('./history');
 const { TerminalManager } = require('./terminal');
 const { ensureShellPath } = require('./shell-env');
 const { writeFileAtomic } = require('./atomic-write');
+const { DEFAULT_THEME, normalizeTheme, applyTheme, windowColors, followTheme } = require('./theme');
 const { focusWindow, requestAttention, stopAttentionOnFocus } = require('./window-attention');
 const { ApiAgentStore } = require('./api-agents');
 const { KbHost } = require('./kb/host');
@@ -48,6 +55,8 @@ let apiAgents = null;
 let kbHost = null;
 let search = null;
 let mover = null;
+let tasks = null;
+let updates = null;
 
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
@@ -55,10 +64,32 @@ function commandPathFor(provider) {
   return providersCache?.[provider]?.path || provider;
 }
 let providersCache = null;
+let providersPending = null;
+
+/** Detected CLIs. One detection at a time: startup, the window and the update check share it. */
+function getProviders(force = false) {
+  if (providersCache && !force) return Promise.resolve(providersCache);
+  if (providersPending && !force) return providersPending;
+  const p = shellPathReady
+    .then(() => detectAll(readSettings().paths || {}))
+    .then((r) => { if (providersPending === p) { providersCache = r; providersPending = null; } return r; },
+      (e) => { if (providersPending === p) providersPending = null; throw e; });
+  providersPending = p;
+  return p;
+}
+
+/** Re-detects one CLI (after an update) and tells the window. */
+async function refreshProvider(id) {
+  const one = await detectOne(id, readSettings().paths?.[id]);
+  const all = await getProviders();
+  providersCache = { ...all, [id]: one };
+  sendToWindow('providers:changed', providersCache);
+  return one;
+}
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 // claudeMcpStartupWaitMs: cap (ms) on how long the Claude CLI's first turn waits for MCP servers.
-const DEFAULT_SETTINGS = { paths: {}, defaultCwd: null, recentFolders: [], theme: 'dark', claudeMcpStartupWaitMs: 1500 };
+const DEFAULT_SETTINGS = { paths: {}, defaultCwd: null, recentFolders: [], theme: DEFAULT_THEME, claudeMcpStartupWaitMs: 1500 };
 
 function readSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { return { ...DEFAULT_SETTINGS }; }
@@ -73,7 +104,7 @@ function createWindow() {
     height: 980,
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: '#0f1115',
+    backgroundColor: windowColors(nativeTheme).background,
     title: 'Meu Workspace',
     autoHideMenuBar: true,
     webPreferences: {
@@ -92,7 +123,11 @@ function createWindow() {
   const built = path.join(__dirname, '..', '..', 'dist', 'renderer', 'index.html');
   if (devUrl) win.loadURL(devUrl);
   else if (fs.existsSync(built)) win.loadFile(built);
-  else win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="background:#0f1115;color:#e6e8ee;font:14px \'Segoe UI\',system-ui,sans-serif;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>')}`);
+  else {
+    const c = windowColors(nativeTheme);
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:${c.background};color:${c.foreground};font:14px 'Segoe UI',system-ui,sans-serif;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>`)}`);
+  }
+  followTheme(nativeTheme, win);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
@@ -133,7 +168,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe']);
+const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'session:removeWithWorktree']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -149,16 +184,25 @@ function registerIpc() {
     osRelease: require('os').release(), // xterm uses the Windows build number to tune ConPTY handling
   }));
   handle('settings:get', () => readSettings());
-  handle('settings:set', (patch) => { const s = { ...readSettings(), ...patch }; writeSettings(s); providersCache = null; return s; });
-
-  handle('providers:detect', async (force) => {
-    await shellPathReady;
-    if (!providersCache || force) providersCache = await detectAll(readSettings().paths || {});
-    return providersCache;
+  handle('settings:set', (patch) => {
+    const s = { ...readSettings(), ...patch };
+    if ('theme' in patch) { s.theme = normalizeTheme(s.theme); applyTheme(nativeTheme, s.theme); }
+    writeSettings(s); providersCache = null; providersPending = null;
+    return s;
   });
 
+  handle('providers:detect', (force) => getProviders(!!force));
+
+  // App tasks (bottom drawer "Tarefas") and CLI updates: checked at startup, installed only on request.
+  handle('tasks:list', () => tasks.list());
+  handle('tasks:cancel', (id) => tasks.cancel(id));
+  handle('updates:state', () => updates.state());
+  handle('updates:check', () => updates.checkAll('manual').taskId);
+  handle('updates:preflight', (cli) => updates.preflight(cli));
+  handle('updates:run', async (cli) => (await updates.update(cli)).taskId);
+
   handle('session:list', () => sessions.list());
-  handle('session:create', (opts) => {
+  handle('session:create', async (opts) => {
     // remember: false (e.g. organizing the knowledge base) leaves the default/recent folders alone.
     if (opts.remember !== false) {
       const s = readSettings();
@@ -170,8 +214,38 @@ function registerIpc() {
     if (opts.addProject !== false && opts.cwd && !projects.projectFor(opts.cwd)) {
       try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
     }
-    const { addProject, remember, ...rest } = opts;
-    return sessions.create(rest);
+    const { addProject, remember, worktree, ...rest } = opts;
+    if (!worktree) return sessions.create(rest);
+    // Worktree: the session works in a checkout of its own (a branch of its own, beside the
+    // repository); the project, the recent folders and the default folder stay the original ones.
+    const wt = await gitWorktree.create({ cwd: opts.cwd, branch: worktree.branch, base: worktree.base });
+    try {
+      return sessions.create({
+        ...rest, cwd: wt.cwd,
+        worktree: { path: wt.path, branch: wt.branch, base: wt.base, newBranch: wt.newBranch, repo: wt.repo, from: wt.from, createdAt: Date.now() },
+      });
+    } catch (e) {
+      await gitWorktree.discard(wt);
+      throw e;
+    }
+  });
+  // Deleting a session that has a worktree may delete the worktree too (its folder; the branch
+  // stays). With uncommitted files and no `force`, nothing is removed: { removed: false, dirty: true }.
+  handle('session:removeWithWorktree', async (id, force) => {
+    const m = sessions.metas.get(id);
+    if (!m || !m.worktree) throw new Error('Esta sessão não tem worktree.');
+    const wt = m.worktree;
+    const others = [...sessions.metas.values()].filter((x) => x.id !== id && (contains(wt.path, x.cwd) || (x.worktree && contains(wt.path, x.worktree.path))));
+    if (others.length) throw new Error(`O worktree também é usado por: ${others.map((x) => `"${x.title}"`).join(', ')}. Exclua só a sessão, ou exclua as outras antes.`);
+    // Nothing of the app may hold the folder: the session's CLI and terminals opened in it.
+    const hadProcess = sessions.providers.has(id);
+    await sessions.stop(id);
+    const terms = terminals ? terminals.list().filter((t) => contains(wt.path, t.cwd)) : [];
+    for (const t of terms) terminals.kill(t.id);
+    if (hadProcess || terms.length) await new Promise((r) => setTimeout(r, 300)); // exiting processes release the folder
+    const r = await gitWorktree.remove({ path: wt.path, repo: wt.repo, force: !!force });
+    if (r.removed) await sessions.remove(id);
+    return r;
   });
 
   // API agents (OpenAI / Anthropic / Ollama with an API key). Keys stay in this process.
@@ -256,6 +330,10 @@ function registerIpc() {
   });
   handle('attach:describe', (paths) => described((Array.isArray(paths) ? paths : []).map(attachments.describe)));
   handle('attach:save', (id, name, bytes) => described([sessions.saveAttachment(id, name, bytes)])[0]);
+  // Uncommitted changes of a folder (right panel and diff tab): git, read only.
+  handle('git:status', (cwd) => gitService.status(cwd));
+  handle('git:diff', (cwd, file, from) => gitService.diff(cwd, file, from));
+  handle('git:worktreeInfo', (cwd) => gitWorktree.info(cwd));
   handle('fs:list', (dir) => fsService.list(dir));
   handle('fs:read', (file) => fsService.read(file));
   handle('fs:write', (file, content) => fsService.write(file, content));
@@ -284,6 +362,7 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
   if (!primary) return;
   Menu.setApplicationMenu(null);
+  applyTheme(nativeTheme, readSettings().theme); // before the window: it starts in the right colors
   uiBridge = new UiBridge();
   apiAgents = new ApiAgentStore(path.join(app.getPath('userData'), 'api-agents.json'), {
     available: () => safeStorage.isEncryptionAvailable(),
@@ -342,15 +421,36 @@ app.whenReady().then(() => {
     sessionInfo: (id) => {
       const m = sessions.metas.get(id);
       if (!m) return null;
-      const p = projects.projectFor(m.cwd);
-      return { title: m.title, provider: m.provider, cwd: m.cwd, project: p ? { name: p.name } : null };
+      const p = projects.projectFor(m.worktree?.from || m.cwd);
+      return { title: m.title, provider: m.provider, cwd: m.cwd, project: p ? { name: p.name } : null, ...(m.worktree ? { worktree: { branch: m.worktree.branch, path: m.worktree.path } } : {}) };
     },
   });
   kbHost.ensure().catch((e) => console.error('kb:', e.message));
   // Search over every conversation (app sessions and the CLIs' history), indexed in a worker.
   search = new SearchHost({ userData: app.getPath('userData'), getCodexPath: () => commandPathFor('codex'), send: sendToWindow });
+  tasks = new TaskRegistry({ send: sendToWindow });
+  updates = new CliUpdates({
+    tasks,
+    getProviders: () => getProviders(),
+    refreshProvider,
+    readVersion,
+    npmFor,
+    spawnLogged,
+    claudeSettingsFile: () => path.join(claudeConfigDir(), 'settings.json'),
+    liveSessions: (cli) => sessions.liveFor(cli),
+    send: sendToWindow,
+    // Electron's net uses the system proxy settings.
+    fetchJson: async (url) => {
+      const r = await net.fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+      const text = await r.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* not JSON: reported by the status / missing tags */ }
+      return { status: r.status, ok: r.ok, json };
+    },
+  });
   registerIpc();
-  shellPathReady.then(() => detectAll(readSettings().paths || {})).then((r) => { providersCache = r; }).catch(() => {});
+  // Detect the CLIs, then look for updates (read only: nothing is installed without the user's click).
+  getProviders().then(() => updates.checkAll('startup')).catch(() => {});
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
@@ -372,5 +472,5 @@ app.on('before-quit', (e) => {
     Promise.race([Promise.allSettled([kbHost.dispose(), search?.dispose()]), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
     return;
   }
-  if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll();
+  if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll(); if (tasks) tasks.dispose();
 });

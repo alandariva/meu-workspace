@@ -207,7 +207,7 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
   const dur = part.done ? part.durationMs : Date.now() - part.startedAt;
   const failed = calls.filter((c) => c.isError && !c.interrupted).length;
   return (
-    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-[#3b3470]')}>
+    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-err-line' : 'border-tool-line')}>
       <button
         type="button"
         onClick={toggle}
@@ -239,7 +239,7 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
       )}
       {calls.length ? (
         <div className="border-t border-border bg-surface-1/60 py-0.5 pr-1.5 pl-3">
-          <div className="border-l-2 border-[#3b3470] pl-2">
+          <div className="border-l-2 border-tool-line pl-2">
             {calls.map((c) => <ToolCard key={c.toolId} part={c} v={c.v} />)}
           </div>
         </div>
@@ -263,7 +263,7 @@ const ToolCallCard = memo(function ToolCallCard({ part, v }: { part: ToolPart; v
   if (title === name) title = '';
   const dur = part.done ? part.durationMs : Date.now() - part.startedAt;
   return (
-    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-[#6b2b33]' : 'border-border')}>
+    <div data-mw-part={part.toolId} className={cn('my-1.5 overflow-hidden rounded-lg border bg-surface-1', part.isError ? 'border-err-line' : 'border-border')}>
       <button
         type="button"
         onClick={toggle}

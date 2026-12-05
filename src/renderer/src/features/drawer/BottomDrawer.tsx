@@ -1,18 +1,19 @@
 // Bottom drawer: the raw protocol stream of the active session (every JSON line in and out of
 // the CLI), the process / hook / MCP logs, and the integrated terminal. DrawerBar is the
 // collapsed strip shown while the drawer is closed.
-import { lazy, memo, Suspense, useCallback, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { create } from 'zustand';
-import { Activity, ArrowDown, ChevronDown, ChevronUp, Copy, FileText, Loader2, Pause, Play, Plus, RotateCw, ScrollText, Search, TerminalSquare, X } from 'lucide-react';
+import { Activity, ArrowDown, ChevronDown, ChevronUp, Copy, FileText, ListChecks, Loader2, Pause, Play, Plus, RotateCw, ScrollText, Search, TerminalSquare, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { basename, fmtClock } from '@/lib/format';
+import { basename, fmtClock, stripAnsi } from '@/lib/format';
 import { useActiveSession, useApp, type DrawerTab } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
 import { loadTerminalRuntime, shellName, useTerms, type TermMeta } from '@/features/terminal/term-store';
+import { TasksPanel, useTasksBadge } from '@/features/tasks/TasksPanel';
 
 const TerminalPanel = lazy(() => import('@/features/terminal/TerminalPanel'));
 
@@ -33,9 +34,6 @@ function typeTag(line: string): string {
   return `[${m[1]}${sub ? '/' + sub[1] : ''}${ev ? ':' + ev[1] : ''}]`;
 }
 
-// stderr lines and some logs carry terminal colors; show them as plain text.
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const stripAnsi = (s: string) => (s.includes('\x1b') ? s.replace(ANSI, '') : s);
 
 function prettyLine(line: string): string {
   try { return JSON.stringify(JSON.parse(line), null, 2); } catch { return stripAnsi(line); }
@@ -63,7 +61,7 @@ const RawRow = memo(function RawRow({ e, open, onToggle }: { e: RawEntry; open: 
   return (
     <div
       className={cn(
-        'grid cursor-pointer grid-cols-[92px_14px_minmax(0,1fr)] gap-1.5 border-b border-[#1d2129] px-2.5 py-px hover:bg-surface-2',
+        'grid cursor-pointer grid-cols-[92px_14px_minmax(0,1fr)] gap-1.5 border-b border-hairline px-2.5 py-px hover:bg-surface-2',
         open ? 'bg-surface-2/50' : 'whitespace-nowrap',
       )}
       onClick={() => { if (!selecting()) onToggle(e); }}
@@ -72,7 +70,7 @@ const RawRow = memo(function RawRow({ e, open, onToggle }: { e: RawEntry; open: 
       <span className={dir.cls} title={dir.title}>{dir.arrow}</span>
       {open ? (
         <div className="relative min-w-0">
-          {tag && <div className="text-[#e5c07b]">{tag}</div>}
+          {tag && <div className="text-tag">{tag}</div>}
           <pre className="m-0 whitespace-pre-wrap break-all font-mono text-text-2">{prettyLine(e.line)}</pre>
           <button
             className="absolute top-0 right-0 flex items-center gap-1 rounded bg-surface-3 px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground hover:text-foreground"
@@ -83,7 +81,7 @@ const RawRow = memo(function RawRow({ e, open, onToggle }: { e: RawEntry; open: 
         </div>
       ) : (
         <span className="overflow-hidden text-ellipsis text-text-2">
-          {tag && <span className="text-[#e5c07b]">{tag} </span>}
+          {tag && <span className="text-tag">{tag} </span>}
           {stripAnsi(e.line.length > 3000 ? e.line.slice(0, 3000) : e.line)}
         </span>
       )}
@@ -95,7 +93,7 @@ const LogRow = memo(function LogRow({ e }: { e: LogEntry }) {
   const raw = stripAnsi(e.text);
   const text = raw.length > 20000 ? `${raw.slice(0, 20000)}… [+${(raw.length - 20000).toLocaleString('pt-BR')} caracteres]` : raw;
   return (
-    <div className="grid grid-cols-[64px_84px_minmax(0,1fr)] gap-1.5 border-b border-[#1d2129] px-2.5 py-0.5">
+    <div className="grid grid-cols-[64px_84px_minmax(0,1fr)] gap-1.5 border-b border-hairline px-2.5 py-0.5">
       <span className="tabular-nums text-faint">{fmtClock(e.ts)}</span>
       <span className="truncate text-info" title={e.source}>{e.source || ''}</span>
       <span className={cn('whitespace-pre-wrap break-words', LEVEL[e.level] || 'text-text-2')}>{text}</span>
@@ -251,15 +249,26 @@ const TABS: { id: DrawerTab; label: string; icon: typeof Activity }[] = [
   { id: 'raw', label: 'Eventos brutos', icon: Activity },
   { id: 'logs', label: 'Logs', icon: ScrollText },
   { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
+  { id: 'tasks', label: 'Tarefas', icon: ListChecks },
 ];
 
-function useCounts() {
+function useCounts(): Record<DrawerTab, number | null> {
   const s = useActiveSession();
   const terms = useTerms((st) => st.list.length);
-  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: terms || null } as Record<DrawerTab, number | null>;
+  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: terms || null, tasks: null };
 }
 
-function TabButton({ id, label, icon: Icon, count, active, onClick }: { id: DrawerTab; label: string; icon: typeof Activity; count: number | null; active: boolean; onClick: () => void }) {
+/** "Tarefas": a spinner while an app task runs, and how many CLI updates are waiting. */
+function TasksTabExtra({ busy, updates }: { busy: boolean; updates: number }) {
+  return (
+    <>
+      {busy ? <Loader2 className="size-3 animate-spin text-info" aria-label="tarefa em andamento" /> : null}
+      {updates ? <span className="rounded bg-warn/15 px-1 text-[10.5px] leading-4 font-medium text-warn">{updates === 1 ? '1 atualização' : `${updates} atualizações`}</span> : null}
+    </>
+  );
+}
+
+function TabButton({ id, label, icon: Icon, count, active, onClick, extra }: { id: DrawerTab; label: string; icon: typeof Activity; count: number | null; active: boolean; onClick: () => void; extra?: ReactNode }) {
   return (
     <button
       data-drawer-tab={id}
@@ -272,6 +281,7 @@ function TabButton({ id, label, icon: Icon, count, active, onClick }: { id: Draw
       <Icon className="size-3.5" />
       {label}
       {count != null && <span className="text-[11px] tabular-nums text-faint">{count.toLocaleString('pt-BR')}</span>}
+      {extra}
     </button>
   );
 }
@@ -280,6 +290,7 @@ export function BottomDrawer() {
   const tab = useApp((st) => st.drawer.tab);
   const s = useActiveSession();
   const counts = useCounts();
+  const badge = useTasksBadge();
   const filter = useDrawerUi((st) => st.filter);
   const frozenAll = useDrawerUi((st) => st.frozen);
   const termCount = useTerms((st) => st.list.length);
@@ -310,9 +321,9 @@ export function BottomDrawer() {
   return (
     <div className="flex h-full min-h-0 flex-col border-t border-border bg-surface-1">
       <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-border px-1.5">
-        {TABS.map((t) => <TabButton key={t.id} {...t} count={counts[t.id]} active={tab === t.id} onClick={() => selectTab(t.id)} />)}
+        {TABS.map((t) => <TabButton key={t.id} {...t} count={counts[t.id]} active={tab === t.id} onClick={() => selectTab(t.id)} extra={t.id === 'tasks' ? <TasksTabExtra busy={badge.running} updates={badge.updates} /> : null} />)}
         <div className="min-w-2 flex-1" />
-        {tab === 'terminal' ? <TerminalTabs /> : (
+        {tab === 'terminal' ? <TerminalTabs /> : tab === 'tasks' ? null : (
           <>
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-faint" />
@@ -337,7 +348,7 @@ export function BottomDrawer() {
         </Button>
       </div>
       <div className="relative min-h-0 flex-1">
-        {tab !== 'terminal' && (
+        {tab === 'tasks' ? <TasksPanel /> : tab !== 'terminal' && (
           !s ? <Empty text="Nenhuma sessão ativa." />
             : tab === 'raw' ? <RawList key={`raw:${sid}`} rows={rawRows} />
               : <LogList key={`logs:${sid}`} rows={logRows} />
@@ -356,10 +367,11 @@ export function BottomDrawer() {
 
 export function DrawerBar() {
   const counts = useCounts();
+  const badge = useTasksBadge();
   return (
     <div className="flex h-7 shrink-0 items-center gap-0.5 border-t border-border bg-surface-1 px-1.5">
       {TABS.map((t) => (
-        <TabButton key={t.id} {...t} count={counts[t.id]} active={false} onClick={() => A.toggleDrawer(t.id)} />
+        <TabButton key={t.id} {...t} count={counts[t.id]} active={false} onClick={() => A.toggleDrawer(t.id)} extra={t.id === 'tasks' ? <TasksTabExtra busy={badge.running} updates={badge.updates} /> : null} />
       ))}
       <div className="flex-1" />
       <Button variant="ghost" size="icon-xs" title="Abrir (Ctrl+J)" onClick={() => A.toggleDrawer()}>

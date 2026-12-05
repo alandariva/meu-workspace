@@ -75,7 +75,7 @@ function ActivityGroup({ gkey, parts, waiting, ongoing }: { gkey: string; parts:
   const start = Math.min(...parts.map((p) => p.startedAt));
   return (
     <div className="my-1.5">
-      <div className={cn('overflow-hidden rounded-lg border bg-surface-1', sum.errors.length ? 'border-[#6b2b33]' : 'border-border')}>
+      <div className={cn('overflow-hidden rounded-lg border bg-surface-1', sum.errors.length ? 'border-err-line' : 'border-border')}>
         <button
           type="button"
           aria-expanded={open}

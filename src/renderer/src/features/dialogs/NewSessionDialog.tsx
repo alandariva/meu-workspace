@@ -1,15 +1,18 @@
-// "Nova sessão": choose the CLI (subscription), the folder (or a project), model, reasoning
-// effort, permission mode and, for Claude, Remote Control — or an API agent (OpenAI / Anthropic /
-// Ollama with an API key) instead of a CLI. Opened through actions.openNewSession().
+// "Nova sessão": choose the CLI (subscription), the folder (or a project), a profile or the model,
+// reasoning effort, permission mode, tool execution mode and, for Claude, Remote Control — or an
+// API agent (OpenAI / Anthropic / Ollama with an API key) instead of a CLI. In a git repository the
+// session may work in a worktree of its own (a branch of its own, in a folder beside the repository).
+// Opened through actions.openNewSession().
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Folder, FolderSearch, Loader2, Plus, Settings2 } from 'lucide-react';
+import { Folder, FolderGit2, FolderSearch, Loader2, Plus, Settings2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { API_KIND_META, DEFAULT_MODELS, EFFORTS, PERMISSION_MODES, PROVIDER_META, basename } from '@/lib/format';
+import { API_KIND_META, EFFORTS, PERMISSION_MODES, PROVIDER_META, basename } from '@/lib/format';
+import { defaultProfile, profilesFor, readProfiles, scopeOf, toolModeOr, toolModesFor, type SessionChoices } from '@/lib/profiles';
 import { folderKey, projectFor } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { ApiModel, CliId, PermissionMode, ProviderId, Providers } from '@/store/types';
+import type { CliId, GitWorktreeInfo, NewSessionPreset, PermissionMode, ProviderId, Providers, SessionProfile, Settings, ToolModeId } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -17,10 +20,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PROVIDERS, ProviderDot } from '@/features/project/shared';
+import { ProfilePicker } from './ProfilePicker';
+import { BypassWarning, ModelField, PickField, ProfileWarnings, ToolModeField, effortLabel, useApiModels } from './profile-fields';
 
 const OTHER = '__other__';
-
-type Preset = { provider?: ProviderId; cwd?: string; agentId?: string };
+const CURRENT = '__current__';
 
 const fieldLabel = 'text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase';
 const hintCls = 'text-xs text-muted-foreground [&_code]:rounded [&_code]:bg-surface-3 [&_code]:px-1 [&_code]:font-mono [&_code]:text-[11.5px] [&_code]:text-text-2';
@@ -32,7 +36,103 @@ function providerLine(p: Providers[CliId] | undefined) {
   return { text: p.auth?.plan ? `logado · ${p.auth.plan}` : p.auth?.method ? `logado · ${p.auth.method}` : 'pronto', cls: 'text-ok' };
 }
 
-function NewSessionForm({ preset }: { preset: Preset }) {
+/** Without a profile: the CLI's own defaults, asking for permission, and the saved tool mode. */
+const plainChoices = (provider: ProviderId, settings: Settings): Required<SessionChoices> => ({
+  model: 'default', effort: 'default', permissionMode: 'ask', remoteControl: false,
+  toolMode: toolModeOr(provider, settings.toolModes?.[provider]),
+});
+
+const choicesOf = (p: SessionProfile): Required<SessionChoices> => ({
+  model: p.model, effort: p.effort, permissionMode: p.permissionMode, remoteControl: !!p.remoteControl,
+  toolMode: toolModeOr(p.provider, p.toolMode),
+});
+
+/** "AAAAMMDD-HHMM": the default branch of a worktree is <agent>/<this>. */
+function suggestBranch() {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+/** Whether `folder` is in a git repository, and its branches (asked again when the folder settles). */
+function useWorktreeInfo(folder: string) {
+  const [info, setInfo] = useState<{ folder: string; info: GitWorktreeInfo } | null>(null);
+  useEffect(() => {
+    if (!folder) return;
+    let live = true;
+    const t = setTimeout(() => {
+      api.gitWorktreeInfo(folder).then((i) => { if (live) setInfo({ folder, info: i }); }, () => { if (live) setInfo({ folder, info: { repo: false } }); });
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [folder]);
+  return info && info.folder === folder ? info.info : null;
+}
+
+/** Same rule as git-worktree.js folderNameFor(): where the worktree will be. */
+const worktreeFolder = (home: string, branch: string) => {
+  const name = branch.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').replace(/-{2,}/g, '-').slice(0, 80) || 'worktree';
+  return `${home}${home.includes('\\') ? '\\' : '/'}${name}`;
+};
+
+function WorktreeField({ repo, enabled, onEnabled, branch, onBranch, base, onBase, existing }: {
+  repo: Extract<GitWorktreeInfo, { repo: true }>;
+  enabled: boolean; onEnabled: (v: boolean) => void;
+  branch: string; onBranch: (v: string) => void;
+  base: string; onBase: (v: string) => void;
+  existing: { name: string; inUse: boolean } | null;
+}) {
+  const current = repo.branch || (repo.detached ? 'HEAD' : '');
+  const others = repo.branches.filter((b) => b.name !== repo.branch);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className={cn('flex items-center gap-2 text-xs text-muted-foreground', repo.unborn ? 'opacity-60' : 'cursor-pointer')}>
+        <Checkbox checked={enabled} disabled={repo.unborn} onCheckedChange={(v) => onEnabled(v === true)} />
+        <FolderGit2 className="size-3.5 text-info" />
+        Trabalhar num worktree do git (cópia isolada do repositório, numa branch própria)
+      </label>
+      {repo.unborn && <div className={hintCls}>O repositório ainda não tem commits: faça o primeiro commit para poder usar worktrees.</div>}
+      {enabled && (
+        <div className="ml-6 flex flex-col gap-1.5">
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="ns-branch" className={fieldLabel}>Branch</Label>
+              <Input
+                id="ns-branch"
+                value={branch}
+                spellCheck={false}
+                aria-invalid={!branch || existing?.inUse || undefined}
+                onChange={(e) => onBranch(e.target.value)}
+                className="h-8 font-mono text-xs md:text-xs"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label className={fieldLabel}>A partir de</Label>
+              <Select value={existing ? CURRENT : base} onValueChange={onBase} disabled={!!existing}>
+                <SelectTrigger size="sm" className="w-full font-mono text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent className="max-h-72">
+                  <SelectItem value={CURRENT} className="font-mono text-xs">{current || 'HEAD'} <span className="font-sans text-muted-foreground">(atual)</span></SelectItem>
+                  {others.map((b) => <SelectItem key={b.name} value={b.name} className="font-mono text-xs">{b.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className={hintCls}>
+            {existing?.inUse
+              ? <span className="text-err">A branch <code>{branch}</code> já está aberta em outro worktree: escolha outro nome.</span>
+              : existing
+                ? <>A branch <code>{branch}</code> já existe: o worktree vai usá-la, sem criar outra.</>
+                : <>Cria a branch <code>{branch || '…'}</code> a partir de <code>{base === CURRENT ? current || 'HEAD' : base}</code>.</>}
+            {' '}Pasta: <code className="break-all">{worktreeFolder(repo.home, branch)}</code>
+            {repo.linked && <> (a pasta escolhida já é um worktree; o novo fica junto do repositório principal)</>}
+            . A sessão continua no projeto; para apagar a pasta depois, use “Excluir sessão e worktree” no menu da sessão.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const providers = useApp((s) => s.providers);
   const settings = useApp((s) => s.settings);
   const projects = useApp((s) => s.projects);
@@ -42,17 +142,25 @@ function NewSessionForm({ preset }: { preset: Preset }) {
   const presetAgent = preset.agentId && apiAgents.some((a) => a.id === preset.agentId) ? preset.agentId : apiAgents[0]?.id || '';
   const [provider, setProvider] = useState<ProviderId>(preset.provider === 'api' && !presetAgent ? firstReady : preset.provider || firstReady);
   const [agentId, setAgentId] = useState(presetAgent);
-  const [apiModels, setApiModels] = useState<{ agentId: string; models: ApiModel[]; error?: string } | null>(null);
   const [cwd, setCwdState] = useState(preset.cwd || settings.defaultCwd || '');
-  const [model, setModel] = useState('default');
-  const [effort, setEffort] = useState('default');
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask');
+  // The form opens on the asked profile, else on the default one of its agent.
+  const [initial] = useState(() => {
+    const mine = profilesFor(readProfiles(settings.sessionProfiles), provider, agentId);
+    return mine.find((x) => x.id === preset.profileId) || mine.find((x) => x.isDefault) || null;
+  });
+  const [choices, setChoices] = useState(() => (initial ? choicesOf(initial) : plainChoices(provider, settings)));
+  const [picked, setPicked] = useState<string | null>(initial?.id || null);
+  const { model, effort, permissionMode, remoteControl } = choices;
+  const toolMode = toolModeOr(provider, choices.toolMode);
+  const setChoice = (patch: Partial<SessionChoices>) => setChoices((c) => ({ ...c, ...patch }));
   const [addProject, setAddProject] = useState(true);
-  const [remoteControl, setRemoteControl] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const cwdRef = useRef<HTMLInputElement>(null);
+  const [useWorktree, setUseWorktree] = useState(false);
+  const [branch, setBranch] = useState<string | null>(null); // null: the suggested name
+  const [base, setBase] = useState(CURRENT);
 
   const folder = cwd.trim();
   const proj = useMemo(() => (folder ? projectFor(folder, projects) : null), [folder, projects]);
@@ -62,24 +170,30 @@ function NewSessionForm({ preset }: { preset: Preset }) {
   const agent = provider === 'api' ? apiAgents.find((a) => a.id === agentId) || null : null;
 
   // API agents: their model list comes from the API (fetched when the agent is picked).
-  useEffect(() => {
-    if (provider !== 'api' || !agentId || apiModels?.agentId === agentId) return;
-    let live = true;
-    api.apiAgentModels({ id: agentId })
-      .then((models) => { if (live) setApiModels({ agentId, models }); })
-      .catch((e) => { if (live) setApiModels({ agentId, models: [], error: e?.message || String(e) }); });
-    return () => { live = false; };
-  }, [provider, agentId, apiModels?.agentId]);
-  const modelOptions = provider === 'api'
-    ? [
-      { id: 'default', label: agent?.model ? `Padrão do agente (${agent.model})` : 'Padrão do agente' },
-      ...(apiModels?.agentId === agentId ? apiModels.models.filter((m) => m.id !== agent?.model).map((m) => ({ id: m.id, label: m.label && m.label !== m.id ? `${m.label} · ${m.id}` : m.id })) : []),
-    ]
-    : DEFAULT_MODELS[provider];
+  const apiModels = useApiModels(provider === 'api' ? agentId : null);
+  const gitInfo = useWorktreeInfo(folder);
+  const repo = gitInfo?.repo ? gitInfo : null;
+  const canWorktree = !!repo && !repo.unborn;
+  const wantWorktree = useWorktree && canWorktree;
+  const [suggested] = useState(suggestBranch);
+  const branchName = (branch ?? `${provider === 'api' ? 'agente' : provider}/${suggested}`).trim();
+  const existing = repo?.branches.find((b) => b.name === branchName) || null;
 
   const setCwd = (f: string) => { setCwdState(f); setInvalid(false); };
-  const pickProvider = (id: ProviderId) => { setProvider(id); setModel('default'); setEffort('default'); setError(null); };
-  const pickAgent = (id: string) => { pickProvider('api'); setAgentId(id); };
+  const applyProfile = (x: SessionProfile) => { setChoices(choicesOf(x)); setPicked(x.id); setError(null); };
+  const clearProfile = () => { setChoices(plainChoices(provider, settings)); setPicked(null); };
+  // Another agent: its default profile, or its own defaults (keeping permissions chosen by hand).
+  const pickProvider = (id: ProviderId, nextAgent = agentId) => {
+    setError(null);
+    if (scopeOf(id, nextAgent) === scopeOf(provider, agentId)) return;
+    setProvider(id);
+    setAgentId(nextAgent);
+    const def = defaultProfile(readProfiles(settings.sessionProfiles), id, nextAgent);
+    if (def) { applyProfile(def); return; }
+    setChoices((c) => ({ ...plainChoices(id, settings), ...(picked ? {} : { permissionMode: c.permissionMode, remoteControl: c.remoteControl }) }));
+    setPicked(null);
+  };
+  const pickAgent = (id: string) => pickProvider('api', id);
   const newAgent = () => { setApp({ newSession: null, apiAgentDialog: { mode: 'edit', back: 'newSession', cwd: folder || undefined } }); };
   const choose = async () => {
     const f = await api.pickFolder(folder || undefined);
@@ -90,13 +204,17 @@ function NewSessionForm({ preset }: { preset: Preset }) {
     if (!folder) { setInvalid(true); cwdRef.current?.focus(); return; }
     if (provider === 'api' && !agent) { setError('Escolha um agente de API (ou crie um).'); return; }
     if (provider === 'api' && model === 'default' && !agent?.model) { setError(`O agente "${agent?.name}" não tem modelo padrão: escolha um modelo.`); return; }
+    if (wantWorktree && !branchName) { setError('Informe o nome da branch do worktree.'); return; }
+    if (wantWorktree && existing?.inUse) { setError(`A branch "${branchName}" já está aberta em outro worktree: escolha outro nome.`); return; }
     setBusy(true);
     setError(null);
     try {
       await A.createSession({
         provider, cwd: folder, model, effort, permissionMode, addProject,
+        ...(toolModesFor(provider).length ? { toolMode } : {}),
         ...(provider === 'claude' ? { remoteControl } : {}),
         ...(provider === 'api' ? { agentId } : {}),
+        ...(wantWorktree ? { worktree: { branch: branchName, ...(base !== CURRENT && !existing ? { base } : {}) } } : {}),
       });
     } catch (e: any) {
       setBusy(false);
@@ -113,7 +231,7 @@ function NewSessionForm({ preset }: { preset: Preset }) {
     authHint = agent.kind === 'ollama'
       ? <>Modelo local via Ollama ({agent.baseUrl || 'localhost:11434'}). O app roda o agente: ler, buscar e editar arquivos e rodar comandos na pasta, pedindo permissão conforme o modo.</>
       : <>Usa a API da {API_KIND_META[agent.kind]?.name} com a chave do agente: <b className="font-medium text-text-2">cobrança por token</b>, não pela assinatura. O app roda o agente: ler, buscar e editar arquivos e rodar comandos na pasta, pedindo permissão conforme o modo.</>;
-    if (apiModels?.agentId === agentId && apiModels.error) authHint = <>{authHint} <span className="text-warn">Não foi possível listar os modelos: {apiModels.error}</span></>;
+    if (apiModels?.error) authHint = <>{authHint} <span className="text-warn">Não foi possível listar os modelos: {apiModels.error}</span></>;
   }
 
   return (
@@ -264,49 +382,45 @@ function NewSessionForm({ preset }: { preset: Preset }) {
           )}
         </div>
 
+        {repo && (
+          <WorktreeField
+            repo={repo}
+            enabled={wantWorktree}
+            onEnabled={setUseWorktree}
+            branch={branchName}
+            onBranch={(v) => { setBranch(v); setError(null); }}
+            base={base}
+            onBase={setBase}
+            existing={existing}
+          />
+        )}
+
+        <ProfilePicker
+          provider={provider}
+          agentId={provider === 'api' ? agentId : undefined}
+          choices={{ ...choices, toolMode }}
+          picked={picked}
+          onApply={applyProfile}
+          onClear={clearProfile}
+          back={{ provider, cwd: folder || undefined, ...(provider === 'api' ? { agentId } : {}) }}
+        />
+
         {/* options */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label className={fieldLabel}>Modelo</Label>
-            <Select value={model} onValueChange={setModel}>
-              <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {modelOptions.map((m) => <SelectItem key={m.id} value={m.id} className="text-[12.5px]">{m.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label className={fieldLabel}>Esforço de raciocínio</Label>
-            <Select value={effort} onValueChange={setEffort}>
-              <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {EFFORTS[provider].map((e) => <SelectItem key={e} value={e} className="text-[12.5px]">{e === 'default' ? 'padrão' : e}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <Label className={fieldLabel}>Permissões</Label>
-            <Select value={permissionMode} onValueChange={(v) => setPermissionMode(v as PermissionMode)}>
-              <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {PERMISSION_MODES.map((m) => <SelectItem key={m.id} value={m.id} className="text-[12.5px]">{m.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
+        <div className={cn('grid gap-2.5', toolModesFor(provider).length ? 'grid-cols-2' : 'grid-cols-3')}>
+          <ModelField provider={provider} agentId={agentId} value={model} onChange={(v) => setChoice({ model: v })} apiModels={apiModels?.models} />
+          <PickField label="Esforço de raciocínio" value={effort} onChange={(v) => setChoice({ effort: v })} options={EFFORTS[provider].map((e) => ({ id: e, label: effortLabel(e) }))} />
+          <PickField label="Permissões" value={permissionMode} onChange={(v) => setChoice({ permissionMode: v as PermissionMode })} options={PERMISSION_MODES} />
+          <ToolModeField provider={provider} value={toolMode} onChange={(v: ToolModeId) => setChoice({ toolMode: v })} />
         </div>
 
         {provider === 'claude' && (
           <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <Checkbox checked={remoteControl} onCheckedChange={(v) => setRemoteControl(v === true)} />
+            <Checkbox checked={remoteControl} onCheckedChange={(v) => setChoice({ remoteControl: v === true })} />
             Disponibilizar no Remote Control (continuar pelo claude.ai ou pelo app do Claude no celular)
           </label>
         )}
-        {permissionMode === 'bypass' && (
-          <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-2.5 py-2 text-xs text-warn">
-            <AlertTriangle className="mt-px size-3.5 shrink-0" />
-            Sem restrições: o agente executa comandos e edita arquivos sem pedir permissão. Use só em pastas descartáveis.
-          </div>
-        )}
+        <ProfileWarnings provider={provider} model={model} toolMode={toolMode} remoteControl={remoteControl} />
+        {permissionMode === 'bypass' && <BypassWarning />}
         {error && <div className="rounded-md border border-err/40 bg-err/10 px-2.5 py-2 text-xs break-words text-err">Erro: {error}</div>}
       </div>
 
@@ -323,12 +437,12 @@ function NewSessionForm({ preset }: { preset: Preset }) {
 export function NewSessionDialog() {
   const req = useApp((s) => s.newSession);
   // Keep the last request while the close animation runs.
-  const last = useRef<Preset | null>(null);
+  const last = useRef<NewSessionPreset | null>(null);
   if (req) last.current = req;
   const shown = req || last.current;
   // A new request (even while open) starts a fresh form.
   const seq = useRef(0);
-  const prev = useRef<Preset | null>(null);
+  const prev = useRef<NewSessionPreset | null>(null);
   if (req && req !== prev.current) seq.current++;
   prev.current = req;
   return (

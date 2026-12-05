@@ -5,14 +5,19 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownAZ, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
+import { ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { projectFor } from '@/lib/projects.js';
+import { homeOf, projectFor } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
-import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useTranscriptMode } from '@/store/app-store';
+import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useThemePreference, useTranscriptMode } from '@/store/app-store';
 import { TRANSCRIPT_MODES } from '@/lib/activity';
+import { THEME_OPTIONS } from '@/theme/preference';
+import { THEME_ICONS } from '@/features/theme/icons';
 import * as A from '@/store/actions';
+import * as T from '@/store/tasks';
+import { readProfiles } from '@/lib/profiles';
+import { describeProfile } from '@/features/dialogs/profile-fields';
 import { openSearch, searchFor } from '@/features/search/search-store';
 import { openDiary, openKb } from '@/features/knowledge/kb-store';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@/components/ui/command';
@@ -58,10 +63,13 @@ function useEntries(): Entry[] {
   const panels = useApp((s) => s.panels);
   const sortMode = useApp((s) => s.projectSort);
   const transcriptMode = useTranscriptMode();
+  const theme = useThemePreference();
   const apiAgents = useApp((s) => s.apiAgents);
+  const savedProfiles = useApp((s) => s.settings.sessionProfiles);
+  const updates = useApp((s) => s.updates);
   const session = useActiveSession();
   const activeProj = useActiveProject();
-  const proj = activeProj || (session ? projectFor(session.meta.cwd, projects) : null);
+  const proj = activeProj || (session ? projectFor(homeOf(session.meta), projects) : null);
 
   const orderedProjects = useMemo(() => sortProjects(projects, sortMode, projectActivity(projects, metas, sessions)), [projects, metas, sortMode]);
   const orderedSessions = useMemo(() => {
@@ -89,6 +97,16 @@ function useEntries(): Entry[] {
       ['agente de api', a.kind, a.model, proj?.name], undefined,
       <><ProviderDot provider="api" className="mx-[3px]" />Nova sessão {a.name}<span className="text-muted-foreground">API{proj ? ` · em ${proj.name}` : ''}</span></>);
   }
+  for (const p of readProfiles(savedProfiles)) {
+    const agent = p.provider === 'api' ? apiAgents.find((a) => a.id === p.agentId) : null;
+    if (p.provider === 'api' && !agent) continue; // its agent was removed
+    const who = agent ? agent.name : PROVIDER_META[p.provider].short;
+    act(`profile-${p.id}`, `Nova sessão: ${p.name}`, null,
+      () => A.openNewSession({ profileId: p.id, ...(proj ? { cwd: proj.path } : {}) }),
+      ['perfil', who, p.model, describeProfile(p), proj?.name], undefined,
+      <><ProviderDot provider={p.provider} className="mx-[3px]" />Nova sessão: {p.name}<span className="min-w-0 truncate text-muted-foreground">{who} · {describeProfile(p)}</span></>);
+  }
+  act('profiles', 'Perfis de sessão', <SlidersHorizontal />, () => A.openProfiles(), ['perfil', 'modelo', 'esforço', 'permissões', 'code mode', 'padrão', 'configurar']);
   if (session) act('search-here', 'Buscar nesta conversa', <Search />, () => openSearch('conversation'), ['pesquisar', 'procurar', 'localizar', 'find'], 'Ctrl+F');
   if (proj) act('search-project', `Buscar no projeto ${proj.name}`, <Search />, () => openSearch('project'), ['pesquisar', 'procurar', 'conversas']);
   act('search', 'Buscar em todas as conversas', <Search />, () => openSearch(), ['pesquisar', 'procurar', 'historico', 'mensagens', 'comandos', 'erro'], 'Ctrl+Shift+F');
@@ -104,7 +122,17 @@ function useEntries(): Entry[] {
   act('kb', 'Base de conhecimento', <BookOpen />, () => openKb(), ['notas', 'obsidian', 'conhecimento', 'kb', 'vault']);
   act('kb-today', 'Diário de hoje', <CalendarDays />, () => openDiary(), ['diario', 'nota do dia', 'daily', 'base de conhecimento']);
   act('kb-tasks', 'Tarefas da base', <CircleCheck />, () => openKb('tasks', null), ['pendencias', 'todo', 'a fazer', 'base de conhecimento']);
+  for (const o of THEME_OPTIONS) {
+    if (o.id === theme) continue;
+    const Icon = THEME_ICONS[o.id];
+    act(`theme-${o.id}`, `Tema: ${o.label}`, <Icon />, () => A.setThemePreference(o.id), ['aparencia', 'modo claro', 'modo escuro', 'theme', 'cores', o.hint]);
+  }
   act('detect', 'Verificar CLIs de novo', <RefreshCw />, () => A.detectProviders(true), ['detectar', 'claude codex gemini']);
+  act('updates', 'Verificar atualizações dos CLIs', <ArrowUpCircle />, () => T.checkUpdates(true), ['nova versão', 'update', 'atualizar', 'claude codex gemini']);
+  for (const it of Object.values(updates?.items || {})) {
+    if (it?.updateAvailable && it.command) act(`update-${it.id}`, `Atualizar ${it.name} para ${it.latest}`, <ArrowUpCircle className="text-warn" />, () => T.runUpdate(it.id), ['update', 'nova versão', it.command]);
+  }
+  act('app-tasks', 'Tarefas do app (gaveta)', <ListChecks />, () => A.openDrawer('tasks'), ['gaveta', 'atualizações', 'progresso', 'em execução']);
   if (s) {
     act('refresh', 'Atualizar contexto e limites', <RefreshCw />, () => A.refreshSession(), ['refresh', 'uso', 'tokens', 'plano']);
     if (!NO_MCP.has(prov || '')) {
@@ -124,7 +152,7 @@ function useEntries(): Entry[] {
 
   // ---- sessions
   for (const m of orderedSessions) {
-    const p = projectFor(m.cwd, projects);
+    const p = projectFor(homeOf(m), projects);
     const where = p ? p.name : basename(m.cwd);
     out.push({
       id: `ses:${m.id}`,

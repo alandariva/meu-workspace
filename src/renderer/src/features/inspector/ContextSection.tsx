@@ -8,10 +8,10 @@ import type { SessionState } from '@/store/types';
 import { KV, Note, Section } from './Section';
 import { RefreshButton } from './RefreshButton';
 
-// Categorical palette (fixed order, never cycled) — validated for CVD / contrast on the
-// inspector surface. Categories past the 8th fold into one gray "Outros" segment.
-export const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
-const OTHER = '#7d8595';
+// Categorical palette (the --cat-* theme tokens). Categories past the 8th fold into one
+// gray "Outros" segment.
+export const CAT_COLORS = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `var(--cat-${n})`);
+const OTHER = 'var(--cat-other)';
 
 type Cat = { id?: string; name: string; tokens: number; kind?: string; deferred?: boolean };
 const isUsed = (x: Cat) => (x.kind ? x.kind === 'used' : !x.deferred);

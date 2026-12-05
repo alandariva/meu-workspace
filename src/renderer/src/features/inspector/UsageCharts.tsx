@@ -1,8 +1,7 @@
 // "Gráficos": tokens per turn (stacked), context usage over time (with the window as a
 // reference line) and turn duration. Recharts through the shadcn chart wrapper.
 //
-// Palette: fixed categorical order validated for CVD separation and contrast on the
-// inspector surface (#14171d); stack order = cache read, cache write, new input, output,
+// Palette: the categorical theme tokens (--cat-*, theme/tokens.css); stack order = cache read, cache write, new input, output,
 // reasoning (adjacent pairs all pass). Each series keeps its color when others are hidden.
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Rectangle, ReferenceLine, XAxis, YAxis } from 'recharts';
@@ -17,17 +16,17 @@ const MAX_TURNS = 40;
 const MAX_POINTS = 300;
 
 const TOKEN_SERIES = [
-  { key: 'cacheRead', label: 'Cache lido', color: '#00a888' },
-  { key: 'cacheWrite', label: 'Cache gravado', color: '#e76624' },
-  { key: 'input', label: 'Entrada nova', color: '#338ced' },
-  { key: 'output', label: 'Saída', color: '#d28e05' },
-  { key: 'reasoning', label: 'Raciocínio', color: '#9887ef' },
+  { key: 'cacheRead', label: 'Cache lido', color: 'var(--cat-3)' },
+  { key: 'cacheWrite', label: 'Cache gravado', color: 'var(--cat-2)' },
+  { key: 'input', label: 'Entrada nova', color: 'var(--cat-1)' },
+  { key: 'output', label: 'Saída', color: 'var(--cat-4)' },
+  { key: 'reasoning', label: 'Raciocínio', color: 'var(--cat-7)' },
 ] as const;
 type TokenKey = (typeof TOKEN_SERIES)[number]['key'];
 
 const tokenConfig = Object.fromEntries(TOKEN_SERIES.map((x) => [x.key, { label: x.label, color: x.color }])) satisfies ChartConfig;
-const contextConfig = { used: { label: 'Contexto usado', color: '#338ced' } } satisfies ChartConfig;
-const durationConfig = { durationMs: { label: 'Duração', color: '#338ced' } } satisfies ChartConfig;
+const contextConfig = { used: { label: 'Contexto usado', color: 'var(--cat-1)' } } satisfies ChartConfig;
+const durationConfig = { durationMs: { label: 'Duração', color: 'var(--cat-1)' } } satisfies ChartConfig;
 
 interface RawTurn { ts: number; durationMs?: number | null; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; perTurn?: boolean }
 export interface TurnPoint extends Record<TokenKey, number> { n: number; ts: number; durationMs: number | null; total: number }

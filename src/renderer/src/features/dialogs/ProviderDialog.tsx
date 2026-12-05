@@ -1,10 +1,11 @@
 // CLI details (opened from the sidebar pills / welcome cards): installation, version, path,
 // login, account, plus install/login hints and a custom executable path.
 import { useRef, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { ArrowUpCircle, Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
+import * as T from '@/store/tasks';
 import type { ProviderInfo } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -25,11 +26,18 @@ function ProviderDetails({ p }: { p: ProviderInfo }) {
   const [path, setPath] = useState(p.path || '');
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const upd = useApp((s) => s.updates?.items[p.id]);
+  const updChecking = useApp((s) => !!s.updates?.checking);
   const close = () => setApp({ providerDialog: null });
   const rows: [string, React.ReactNode, boolean?][] = [
     ['Instalado', p.installed ? 'sim' : 'não', true],
     ['Versão', p.version || '—'],
     ['Validado com', p.validation?.validated ? `${p.validation.validated} (${p.validation.validatedAt})` : 'nenhuma versão', true],
+    ['Última versão', !p.installed ? '—'
+      : upd?.error ? <span className="text-err">erro ao verificar: {upd.error}</span>
+        : upd?.latest ? <span>{upd.latest}{upd.channel ? ` · canal ${upd.channel}` : ''}{upd.updateAvailable ? <span className="text-warn"> · atualização disponível</span> : <span className="text-ok"> · instalada</span>}</span>
+          : updChecking ? 'verificando…' : 'não verificada', true],
     ['Caminho', p.path || '—'],
     ['Login', loginText(p), true],
   ];
@@ -80,6 +88,21 @@ function ProviderDetails({ p }: { p: ProviderInfo }) {
         >
           {saving && <Loader2 className="animate-spin" />} Salvar caminho
         </Button>
+        {upd?.updateAvailable && upd.command ? (
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-[12.5px]"
+            disabled={updating || !!upd.updatingTaskId}
+            title={`Mostra o comando e pede confirmação antes de rodar: ${upd.command}`}
+            onClick={async () => {
+              setUpdating(true);
+              try { if (await T.runUpdate(p.id)) close(); } finally { setUpdating(false); }
+            }}
+          >
+            {updating || upd.updatingTaskId ? <Loader2 className="animate-spin" /> : <ArrowUpCircle />} Atualizar para {upd.latest}
+          </Button>
+        ) : null}
         <Button
           size="sm"
           className="text-[12.5px]"

@@ -2,6 +2,8 @@
 // performance): every change bumps a version number (`version` on the session, `v` on items and
 // parts). Components re-render by selecting those numbers — see store/app-store.ts.
 
+import type { ThemePreference } from '@/theme/preference';
+
 export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api';
 /** The official CLIs (subscriptions); 'api' sessions use an API agent instead. */
 export type CliId = 'claude' | 'codex' | 'gemini';
@@ -36,6 +38,20 @@ export interface SessionMeta {
   toolMode?: ToolModeId;
   toolModeEffective?: ToolModeId;
   toolModeStats?: Partial<Record<ToolModeId | 'unknown', ToolModeBucket>>;
+  // A git worktree made for this session: cwd is inside `path`; `from` is the folder the session
+  // was asked in (it decides the project), `repo` the repository's main folder.
+  worktree?: SessionWorktree;
+}
+
+export interface SessionWorktree {
+  path: string;
+  branch: string;
+  /** what the new branch was made from (null: an existing branch was checked out) */
+  base: string | null;
+  newBranch: boolean;
+  repo: string;
+  from: string;
+  createdAt: number;
 }
 
 export type ToolModeId = 'auto' | 'direct' | 'hybrid' | 'code_only';
@@ -103,6 +119,48 @@ export interface ProviderInfo {
   installHint: string; loginHint: string;
 }
 export type Providers = Partial<Record<CliId, ProviderInfo>>;
+
+// ---- app tasks (bottom drawer "Tarefas": src/main/app-tasks.js) and CLI updates (src/main/cli-updates.js)
+export type AppTaskStatus = 'running' | 'completed' | 'failed' | 'canceled';
+export interface AppTaskMeta {
+  id: string; kind: 'updates-check' | 'cli-update' | string; title: string; detail: string | null; status: AppTaskStatus;
+  startedAt: number; endedAt: number | null; progress: string | null; summary: string | null;
+  rev: number; cancelable: boolean; canceling: boolean; outputSeq: number; outputDropped: number;
+}
+export interface AppTask extends AppTaskMeta { output: string }
+export interface CliUpdateItem {
+  id: CliId; name: string; installed: boolean; path: string | null; version: string | null; latest: string | null;
+  channel: string | null; source: string | null; updateAvailable: boolean; command: string | null; manual: string | null;
+  installKind: 'npm' | 'brew' | 'native' | null; validation: VersionCheck | null; error: string | null; checkedAt: number | null;
+  updatingTaskId: string | null;
+}
+export interface UpdatesState {
+  checking: boolean; taskId: string | null; checkedAt: number | null; reason: 'startup' | 'manual' | null;
+  items: Partial<Record<CliId, CliUpdateItem>>;
+}
+export interface UpdatePreflight {
+  cli: CliId; name: string; command: string | null; manual: string | null; exe: string | null;
+  version: string | null; latest: string | null; channel: string | null; validation: VersionCheck | null;
+  liveSessions: { id: string; title: string; busy: boolean }[]; running: string | null;
+}
+
+// ---- git (src/main/git-service.js): what is not committed, read only ------------------------
+export type GitFileStatus = 'modified' | 'new' | 'deleted' | 'renamed' | 'conflict';
+/** `path` and `from` are relative to the repository root, with '/'. */
+export interface GitFile { path: string; from?: string; status: GitFileStatus; added: number; deleted: number; binary: boolean }
+export type GitStatus =
+  | { repo: false }
+  | { repo: true; root: string; prefix: string; worktree: { name: string; main: string } | null; branch: string | null; detached: boolean; unborn: boolean; files: GitFile[]; omitted: number };
+/** What the "Nova sessão" dialog offers for a worktree (git-worktree.js info()). */
+export type GitWorktreeInfo =
+  | { repo: false }
+  | { repo: true; root: string; prefix: string; main: string; home: string; branch: string | null; detached: boolean; unborn: boolean; linked: boolean; branches: { name: string; inUse: boolean }[] };
+export interface GitDiff { path: string; absPath: string; exists: boolean; original: string; modified: string; eolOnly?: boolean; unavailable?: 'binary' | 'tooLarge' | 'directory' }
+
+// ---- right panel ----------------------------------------------------------------------------
+export type InspectorTab = 'work' | 'details';
+/** A session that finished (or failed) while the user was looking elsewhere. */
+export interface Unseen { kind: 'done' | 'error'; ts: number; detail?: string }
 
 // ---- transcript -------------------------------------------------------------------------
 export interface TextPart { type: 'text'; blockId: string; text: string; label?: string | null; startedAt: number; endedAt?: number; done: boolean; v: number; parent?: string }
@@ -249,11 +307,26 @@ export interface KbNote {
 export interface KbTask { path: string; line: number; id: string | null; texto: string; feito: boolean; prazo: string | null; slug: string; titulo: string; projeto: string | null }
 export interface KbCommit { sha: string; autor: string; ia: boolean; ts: number; assunto: string; arquivos: string[] }
 
+/** A saved set of new-session choices, for one CLI or one API agent (lib/profiles.ts). */
+export interface SessionProfile {
+  id: string; name: string; provider: ProviderId; agentId?: string;
+  model: string; effort: string; permissionMode: PermissionMode;
+  toolMode?: ToolModeId; remoteControl?: boolean;
+  isDefault?: boolean; // applied when "Nova sessão" opens on its provider
+}
+
+/** What "Nova sessão" opens with. */
+export interface NewSessionPreset { provider?: ProviderId; cwd?: string; agentId?: string; profileId?: string }
+
 export interface Settings {
   paths?: Partial<Record<CliId, string>>; defaultCwd?: string | null; recentFolders?: string[];
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;
   transcriptMode?: 'full' | 'compact' | 'minimal'; // how the chat shows the agent's activity
+  inspectorTab?: InspectorTab; // right panel: 'work' (default) or 'details'
+  diffLayout?: 'split' | 'unified'; // the diff tab
   toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider
+  theme?: ThemePreference; // light, dark (default) or the operating system's (theme/)
+  sessionProfiles?: SessionProfile[]; // "Nova sessão" profiles (lib/profiles.ts)
   [k: string]: any;
 }

@@ -7,11 +7,29 @@ async function call(channel, ...args) {
   return r.data;
 }
 
+function listen(channel, cb) {
+  const listener = (_e, msg) => cb(msg);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('api', {
   appInfo: () => call('app:info'),
   getSettings: () => call('settings:get'),
   setSettings: (patch) => call('settings:set', patch),
   detectProviders: (force) => call('providers:detect', force),
+  onProvidersChanged: (cb) => listen('providers:changed', cb),
+
+  // App tasks (bottom drawer "Tarefas") and CLI updates (src/main/app-tasks.js, cli-updates.js).
+  listTasks: () => call('tasks:list'),
+  cancelTask: (id) => call('tasks:cancel', id),
+  onTaskUpdate: (cb) => listen('tasks:update', cb),
+  onTaskOutput: (cb) => listen('tasks:output', cb),
+  getUpdates: () => call('updates:state'),
+  checkUpdates: () => call('updates:check'),
+  updatePreflight: (cli) => call('updates:preflight', cli),
+  runUpdate: (cli) => call('updates:run', cli),
+  onUpdatesState: (cb) => listen('updates:state', cb),
 
   listSessions: () => call('session:list'),
   createSession: (opts) => call('session:create', opts),
@@ -27,6 +45,7 @@ contextBridge.exposeInMainWorld('api', {
   sessionAction: (id, name, arg) => call('session:action', id, name, arg),
   stopSession: (id) => call('session:stop', id),
   removeSession: (id) => call('session:remove', id),
+  removeSessionWithWorktree: (id, force) => call('session:removeWithWorktree', id, force),
   openLog: (id) => call('session:openLog', id),
   resolveUi: (requestId, result) => call('ui:resolve', requestId, result),
   focusWindow: () => call('window:focus'),
@@ -52,6 +71,9 @@ contextBridge.exposeInMainWorld('api', {
   saveAttachment: (id, name, bytes) => call('attach:save', id, name, bytes),
   // Electron dropped File.path: the real path of a dropped/pasted File ('' when it has none).
   pathForFile: (file) => { try { return webUtils.getPathForFile(file) || ''; } catch { return ''; } },
+  gitStatus: (cwd) => call('git:status', cwd),
+  gitDiff: (cwd, file, from) => call('git:diff', cwd, file, from),
+  gitWorktreeInfo: (cwd) => call('git:worktreeInfo', cwd),
   listDir: (dir) => call('fs:list', dir),
   readFile: (file) => call('fs:read', file),
   writeFile: (file, content) => call('fs:write', file, content),

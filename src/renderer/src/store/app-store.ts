@@ -6,11 +6,12 @@
 // memoized components also compare each item/part `v` to skip work.
 import { create } from 'zustand';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
-import type { ApiAgent, ApiKind, ApiKindInfo, CliId, ExternalState, JumpTarget, Project, ProviderId, Providers, SessionMeta, SessionState, Settings } from './types';
+import { themePreference, type ThemePreference } from '@/theme/preference';
+import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, Unseen, UpdatesState } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
-export type DrawerTab = 'raw' | 'logs' | 'terminal';
+export type DrawerTab = 'raw' | 'logs' | 'terminal' | 'tasks';
 
 export interface ConfirmRequest { title: string; text: string; okLabel: string; danger?: boolean; resolve: (ok: boolean) => void }
 
@@ -26,8 +27,17 @@ export interface AppState {
   projectSort: 'activity' | 'name';
   external: Record<string, ExternalState>;
   tabs: string[];                 // open file paths
-  activeTab: string;              // 'chat', 'kb' (knowledge base page) or a file path
+  activeTab: string;              // 'chat', 'kb' (knowledge base page), 'diff' or a file path
   kbOpen: boolean;                // the knowledge base tab is open
+  /** The diff tab: one file of a folder's uncommitted changes (null: closed). */
+  diffView: null | { cwd: string; path: string };
+  /** Right panel section to expand and scroll to (nonce: ask again for the same one). */
+  reveal: null | { section: string; nonce: number };
+  /** Text to append to a session's message box ("citar no chat"). */
+  composerInsert: null | { sessionId: string; text: string };
+  /** Sessions that finished or failed while the user was elsewhere. */
+  unseen: Record<string, Unseen>;
+  gitTick: number;                // a turn ended: the changes on screen are read again
   dirtyFiles: string[];
   mcpOpen: boolean;
   drawer: { open: boolean; tab: DrawerTab };
@@ -35,7 +45,9 @@ export interface AppState {
   commandOpen: boolean;
   searchOpen: boolean;            // search over every conversation (Ctrl+Shift+F)
   jump: JumpTarget | null;        // search result shown in the chat
-  newSession: null | { provider?: ProviderId; cwd?: string; agentId?: string };
+  newSession: null | NewSessionPreset;
+  /** "Perfis de sessão": the list, or one profile's form; `back` reopens "Nova sessão" on closing. */
+  profilesDialog: null | { mode: 'list'; back?: NewSessionPreset } | { mode: 'edit'; id?: string; back?: NewSessionPreset };
   providerDialog: CliId | null;
   apiAgents: ApiAgent[];
   apiKinds: Partial<Record<ApiKind, ApiKindInfo>>;
@@ -50,6 +62,8 @@ export interface AppState {
   fileTreeTick: number;           // the agent changed files
   externalChanges: { path: string; at: number }[]; // files to reload in the editor
   clock: number;                  // bumps every 500 ms while something runs (live timers)
+  tasks: AppTask[];               // app tasks (drawer "Tarefas"), oldest first
+  updates: UpdatesState | null;   // last CLI update check
 }
 
 export const useApp = create<AppState>(() => ({
@@ -66,6 +80,11 @@ export const useApp = create<AppState>(() => ({
   tabs: [],
   activeTab: 'chat',
   kbOpen: false,
+  diffView: null,
+  reveal: null,
+  composerInsert: null,
+  unseen: {},
+  gitTick: 0,
   dirtyFiles: [],
   mcpOpen: false,
   drawer: { open: false, tab: 'raw' },
@@ -74,6 +93,7 @@ export const useApp = create<AppState>(() => ({
   searchOpen: false,
   jump: null,
   newSession: null,
+  profilesDialog: null,
   providerDialog: null,
   apiAgents: [],
   apiKinds: {},
@@ -86,6 +106,8 @@ export const useApp = create<AppState>(() => ({
   fileTreeTick: 0,
   externalChanges: [],
   clock: 0,
+  tasks: [],
+  updates: null,
 }));
 
 export const getApp = () => useApp.getState();
@@ -117,6 +139,16 @@ export function useActiveProject(): Project | null {
 /** The transcript's view mode (saved in the settings; 'full' until the user picks another). */
 export function useTranscriptMode(): TranscriptMode {
   return useApp((st) => (isTranscriptMode(st.settings.transcriptMode) ? st.settings.transcriptMode : 'full'));
+}
+
+/** The theme the user picked (saved in the settings), not the resolved one: see theme/theme.ts. */
+export function useThemePreference(): ThemePreference {
+  return useApp((st) => themePreference(st.settings.theme));
+}
+
+/** The right panel's tab (saved in the settings). */
+export function useInspectorTab(): InspectorTab {
+  return useApp((st) => (st.settings.inspectorTab === 'details' ? 'details' : 'work'));
 }
 
 /** Re-renders every 500 ms while a session runs (for elapsed timers). */

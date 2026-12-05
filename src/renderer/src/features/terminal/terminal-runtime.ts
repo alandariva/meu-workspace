@@ -6,6 +6,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { toast } from 'sonner';
 import * as A from '@/store/actions';
+import { cssColor } from '@/theme/color';
+import { getTheme, subscribeTheme } from '@/theme/theme';
 import { patchTerm, useTerms, type TermMeta } from './term-store';
 
 interface Inst {
@@ -30,40 +32,48 @@ const isWin = /windows/i.test(navigator.userAgent);
 let winBuild: number | undefined;
 if (isWin) window.api.appInfo().then((i) => { const b = Number(String(i.osRelease || '').split('.')[2]); if (b > 0) winBuild = b; }).catch(() => {});
 
-function cssVar(name: string, fallback: string) {
-  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return v || fallback;
-}
-
+// Colors come from the theme tokens (theme/tokens.css); xterm needs them as literals.
 function theme(): ITheme {
+  const c = cssColor;
   return {
-    background: cssVar('--background', '#0f1115'),
-    foreground: cssVar('--foreground', '#e6e8ee'),
-    cursor: cssVar('--info', '#7aa2ff'),
-    cursorAccent: cssVar('--background', '#0f1115'),
-    selectionBackground: '#3b5bdb66',
-    selectionInactiveBackground: '#3b5bdb33',
-    scrollbarSliderBackground: '#2c3240aa',
-    scrollbarSliderHoverBackground: '#3a4254cc',
-    scrollbarSliderActiveBackground: '#3a4254',
-    black: cssVar('--surface-3', '#222733'),
-    red: cssVar('--err', '#f0616d'),
-    green: cssVar('--ok', '#4cc38a'),
-    yellow: cssVar('--warn', '#f0b429'),
-    blue: cssVar('--info', '#7aa2ff'),
-    magenta: cssVar('--think', '#b48cff'),
-    cyan: cssVar('--tool', '#5ec4d6'),
-    white: cssVar('--text-2', '#b4bac6'),
-    brightBlack: cssVar('--faint', '#596070'),
-    brightRed: '#ff8a94',
-    brightGreen: '#6fdca5',
-    brightYellow: '#ffd166',
-    brightBlue: '#9db9ff',
-    brightMagenta: '#cba8ff',
-    brightCyan: '#86dfee',
-    brightWhite: cssVar('--foreground', '#e6e8ee'),
+    background: c('--background'),
+    foreground: c('--foreground'),
+    cursor: c('--info'),
+    cursorAccent: c('--background'),
+    selectionBackground: `${c('--selection-base')}66`,
+    selectionInactiveBackground: `${c('--selection-base')}33`,
+    scrollbarSliderBackground: `${c('--scrollbar')}aa`,
+    scrollbarSliderHoverBackground: `${c('--scrollbar-hover')}cc`,
+    scrollbarSliderActiveBackground: c('--scrollbar-hover'),
+    black: c('--term-black'),
+    red: c('--err'),
+    green: c('--ok'),
+    yellow: c('--warn'),
+    blue: c('--info'),
+    magenta: c('--think'),
+    cyan: c('--tool'),
+    white: c('--term-white'),
+    brightBlack: c('--term-bright-black'),
+    brightRed: c('--term-bright-red'),
+    brightGreen: c('--term-bright-green'),
+    brightYellow: c('--term-bright-yellow'),
+    brightBlue: c('--term-bright-blue'),
+    brightMagenta: c('--term-bright-magenta'),
+    brightCyan: c('--term-bright-cyan'),
+    brightWhite: c('--term-bright-white'),
   };
 }
+
+/** Programs pick 256 / true colors assuming a dark screen: on the light one xterm adjusts
+ *  whatever would be unreadable. */
+const contrastRatio = () => (getTheme() === 'light' ? 4.5 : 1);
+
+const offTheme = subscribeTheme(() => {
+  for (const i of insts.values()) {
+    i.term.options.theme = theme();
+    i.term.options.minimumContrastRatio = contrastRatio();
+  }
+});
 
 // ------------------------------------------------------------------ IPC
 const offData = window.api.onTermData(({ id, data }) => {
@@ -90,7 +100,7 @@ const killAll = () => { for (const i of insts.values()) if (i.id) window.api.ter
 window.addEventListener('beforeunload', killAll);
 
 if (import.meta.hot) {
-  import.meta.hot.dispose(() => { offData(); offExit(); window.removeEventListener('beforeunload', killAll); });
+  import.meta.hot.dispose(() => { offData(); offExit(); offTheme(); window.removeEventListener('beforeunload', killAll); });
 }
 
 // ------------------------------------------------------------------ keyboard / clipboard
@@ -114,12 +124,13 @@ export function newTerminal(cwd?: string | null): string {
   const key = `t${++seq}`;
   const folder = cwd ?? A.currentFolder() ?? '';
   const term = new Terminal({
-    fontFamily: cssVar('--mono', "'Cascadia Code', Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace"),
+    fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace',
     fontSize: 13,
     lineHeight: 1.15,
     cursorBlink: true,
     scrollback: 8000,
     theme: theme(),
+    minimumContrastRatio: contrastRatio(),
     drawBoldTextInBrightColors: true,
     macOptionIsMeta: true,
     ...(isWin ? { windowsPty: { backend: 'conpty' as const, ...(winBuild ? { buildNumber: winBuild } : {}) } } : {}),

@@ -1,13 +1,15 @@
 // Lazy syntax highlighting with shiki: one highlighter for the whole app (JS regex engine, no
 // WASM), created on the first code block; grammars load on demand. Results are cached so rows
 // that remount while scrolling the virtualized transcript render highlighted right away.
+// Tokens carry both themes' colors as CSS variables (.mw-token in chat.css), so switching the
+// theme needs no new highlighting.
 import { useEffect, useState } from 'react';
 import type { ThemedToken } from 'shiki';
 
-export const SHIKI_THEME = 'github-dark-default';
+const THEMES = { light: 'github-light-default', dark: 'github-dark-default' } as const;
 const MAX_CODE = 120_000; // larger blocks stay plain text
 
-export interface Highlighted { tokens: ThemedToken[][]; fg?: string }
+export interface Highlighted { tokens: ThemedToken[][] }
 
 type Hl = Awaited<ReturnType<typeof import('shiki')['createHighlighter']>>;
 let hlPromise: Promise<{ hl: Hl; langs: Record<string, unknown> }> | null = null;
@@ -25,7 +27,7 @@ function loadHighlighter() {
   if (!hlPromise) {
     hlPromise = (async () => {
       const [shiki, engine] = await Promise.all([import('shiki'), import('shiki/engine/javascript')]);
-      const hl = await shiki.createHighlighter({ themes: [SHIKI_THEME], langs: [], engine: engine.createJavaScriptRegexEngine() });
+      const hl = await shiki.createHighlighter({ themes: Object.values(THEMES), langs: [], engine: engine.createJavaScriptRegexEngine() });
       return { hl, langs: shiki.bundledLanguages as Record<string, unknown> };
     })();
     hlPromise.catch(() => { hlPromise = null; });
@@ -59,8 +61,8 @@ export async function highlight(code: string, rawLang: string): Promise<Highligh
           await p;
         }
         if (hl.getLoadedLanguages().includes(lang)) {
-          const r = hl.codeToTokens(code, { lang: lang as any, theme: SHIKI_THEME });
-          out = { tokens: r.tokens, fg: r.fg };
+          const r = hl.codeToTokens(code, { lang: lang as any, themes: THEMES, defaultColor: false });
+          out = { tokens: r.tokens };
         }
       }
     } catch (e) {

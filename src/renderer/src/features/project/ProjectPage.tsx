@@ -6,10 +6,12 @@ import { Virtuoso } from 'react-virtuoso';
 import { FolderOpen, FolderPen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
-import { projectFor } from '@/lib/projects.js';
+import { homeOf, projectFor } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { getApp, sessions, setApp, useActiveProject, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
+import { readProfiles } from '@/lib/profiles';
+import { describeProfile } from '@/features/dialogs/profile-fields';
 import type { ExternalSession, ExternalState, Project, Providers, SessionMeta } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -33,9 +35,9 @@ const filterCls = 'h-7 w-full rounded-md border border-input bg-surface-2 pr-2 p
 
 function matcher(q: string, rootPath: string) {
   const words = fold(q).split(/\s+/).filter(Boolean);
-  return (s: { title?: string; model?: string | null; resolvedModel?: string; provider: string; cwd: string }) => {
+  return (s: { title?: string; model?: string | null; resolvedModel?: string; provider: string; cwd: string; worktree?: { branch: string; from: string } }) => {
     const pm = PROVIDER_META[s.provider];
-    const hay = fold([s.title, s.model, s.resolvedModel, s.provider, pm?.name, pm?.short, subfolder(rootPath, s.cwd)].join(' '));
+    const hay = fold([s.title, s.model, s.resolvedModel, s.provider, pm?.name, pm?.short, subfolder(rootPath, s.worktree?.from || s.cwd), s.worktree?.branch].join(' '));
     return words.every((w) => hay.includes(w));
   };
 }
@@ -176,6 +178,32 @@ const PROV_PLUS: Record<string, string> = { claude: 'group-hover:text-claude', c
 /** CLIs plus API agents, for the per-agent session counts. */
 const ALL_PROVIDERS = [...PROVIDERS, 'api'] as const;
 
+/** The saved profiles: each opens "Nova sessão" already filled in for this folder. */
+function ProfileShortcuts({ project }: { project: Project }) {
+  const saved = useApp((s) => s.settings.sessionProfiles);
+  const apiAgents = useApp((s) => s.apiAgents);
+  const list = readProfiles(saved).filter((p) => p.provider !== 'api' || apiAgents.some((a) => a.id === p.agentId));
+  const quiet = 'text-[11.5px] text-muted-foreground transition-colors hover:text-foreground';
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5" data-mw-profile-shortcuts="">
+      {list.length > 0 && <span className="text-[11.5px] text-muted-foreground">Perfis:</span>}
+      {list.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          title={describeProfile(p)}
+          onClick={() => A.openNewSession({ profileId: p.id, cwd: project.path })}
+          className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-border bg-surface-1 px-2.5 py-0.5 text-[12px] text-text-2 transition-colors outline-none hover:border-border-strong hover:bg-surface-2 hover:text-foreground focus-visible:border-ring"
+        >
+          <ProviderDot provider={p.provider} className="size-1.5" />
+          <span className="truncate">{p.name}</span>
+        </button>
+      ))}
+      <button type="button" className={cn(quiet, 'ml-1')} onClick={() => A.openProfiles()}>{list.length ? 'Gerenciar' : 'Criar perfis de sessão…'}</button>
+    </div>
+  );
+}
+
 function NewSessionButtons({ project, providers }: { project: Project; providers: Providers | null }) {
   const apiAgents = useApp((s) => s.apiAgents);
   return (
@@ -237,6 +265,7 @@ function NewSessionButtons({ project, providers }: { project: Project; providers
           <Plus className="size-3.5" /> Agente de API
         </button>
       </div>
+      <ProfileShortcuts project={project} />
     </section>
   );
 }
@@ -304,23 +333,25 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first }: { s: Summary
   const state = s.state || 'idle';
   const stateText = STATE_LABEL[state] || state;
   const showState = BUSY_STATES.has(state) || state === 'waiting' || state === 'error';
-  const sub = subfolder(rootPath, s.cwd);
+  const sub = subfolder(rootPath, homeOf(s));
+  const branch = s.worktree?.branch;
   const model = modelLabel(s);
   const when = s.updatedAt || s.createdAt;
   const title = s.title || 'Sessão sem título';
   return (
     <button
       type="button"
-      title={[title, s.cwd, model, stateText].filter(Boolean).join('\n')}
+      title={[title, s.worktree ? `worktree ⎇ ${s.worktree.branch}: ${s.cwd}` : s.cwd, model, stateText].filter(Boolean).join('\n')}
       onClick={() => A.selectSession(s.id)}
       className={cn(rowCls, 'grid-cols-[60px_minmax(0,1fr)_auto_58px_10px] @max-[600px]:grid-cols-[60px_minmax(0,1fr)_50px_10px]', !first && 'border-t border-border')}
     >
       <ProviderBadge provider={s.provider} className="min-w-14 justify-self-start" />
       <span className="flex min-w-0 flex-col gap-px">
         <span className="truncate text-foreground">{title}</span>
-        {(sub || model || showState) && (
+        {(sub || branch || model || showState) && (
           <span className={cn('flex min-w-0 text-[11.5px] whitespace-nowrap text-muted-foreground [&>span]:min-w-0 [&>span]:truncate', subSep)}>
             {sub && <span className="text-text-2">↳ {sub}</span>}
+            {branch && <span className="text-info" title="Worktree do git: a sessão trabalha numa cópia própria do repositório">⎇ {branch}</span>}
             {model && <span className="shrink-[2] font-mono text-[11px]">{model}</span>}
             {showState && <span className={cn('shrink-0', state === 'waiting' ? 'text-warn' : state === 'error' ? 'text-err' : 'text-info')}>{stateText}</span>}
           </span>
@@ -477,7 +508,7 @@ function ProjectHome({ project }: { project: Project }) {
   }, [project.id]);
 
   const list = useMemo<Summary[]>(() => metas
-    .filter((m) => projectFor(m.cwd, projects)?.id === project.id)
+    .filter((m) => projectFor(homeOf(m), projects)?.id === project.id)
     .map((m) => {
       const st = sessions.get(m.id);
       return { ...m, state: st?.permissions?.length ? 'waiting' : st?.status?.state || (m.running ? 'running' : 'idle') };

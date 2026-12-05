@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { cleanEnv } = require('../base');
+const { cleanEnv, killTree } = require('../base');
 
 const MAX_READ_LINES = 2000;
 const MAX_LINE_CHARS = 2000;
@@ -318,14 +318,6 @@ function shellSpec(command) {
   if (isWin) return { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command] };
   const sh = process.env.SHELL && fs.existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh';
   return { cmd: sh, args: ['-c', command] };
-}
-
-function killTree(proc) {
-  if (!proc || proc.exitCode !== null) return;
-  try {
-    if (isWin) spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
-    else process.kill(-proc.pid, 'SIGKILL');
-  } catch { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }
 }
 
 function toolBash(input, { cwd, signal, onOutput }) {

@@ -17,6 +17,12 @@ export function inFolder(folder, cwd) {
   return !!a && !!b && (b === a || b.startsWith(a.endsWith(sep) ? a : a + sep));
 }
 
+// The folder a session belongs to: where it was asked for. A session in a git worktree works in a
+// folder beside the repository, but belongs to the repository folder it was started from.
+export function homeOf(meta) {
+  return meta?.worktree?.from || meta?.cwd || '';
+}
+
 export function projectFor(cwd, projects) {
   let best = null;
   for (const p of projects || []) if (inFolder(p.path, cwd) && (!best || folderKey(p.path).length > folderKey(best.path).length)) best = p;
@@ -28,7 +34,7 @@ export function groupSessions(projects, metas) {
   const byProject = new Map((projects || []).map((p) => [p.id, []]));
   const orphans = [];
   for (const m of metas || []) {
-    const p = projectFor(m.cwd, projects);
+    const p = projectFor(homeOf(m), projects);
     if (p) byProject.get(p.id).push(m); else orphans.push(m);
   }
   const recent = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);

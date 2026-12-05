@@ -14,9 +14,20 @@ import { MESSAGE_COMPONENTS } from './messages';
 import type { ItemRef } from './runtime';
 import { Spinner } from './ToolCard';
 import { pendingJump, revealJump } from './reveal';
+import { onScrolled, onWheeled, STICK_PX } from '@/lib/stick';
 
 const NO_PARTS = new Map<string, Part>();
-const STICK_PX = 60;
+
+const below = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
+
+/** Whether a scroll box between the target and the list can still move in the wheel's direction. */
+function innerTakes(target: EventTarget | null, list: HTMLElement, deltaY: number) {
+  for (let el = target instanceof Element ? target : null; el && el !== list; el = el.parentElement) {
+    if (el.scrollHeight <= el.clientHeight + 1 || !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
+    if (deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+  }
+  return false;
+}
 
 const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: number }) {
   const value = useMemo(
@@ -26,7 +37,9 @@ const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: 
   // A search result pointing here remounts the row, so cards read their "open" state again.
   const jumped = useApp((st) => (st.jump?.itemId === item.id ? st.jump.nonce : 0));
   return (
-    <div className="mx-auto min-h-px max-w-[920px] px-6" data-mw-item={item.id}>
+    // flow-root: the margins of the message stay inside the row. Outside it, Virtuoso does not
+    // measure them, the total height keeps changing and the text jumps up and down.
+    <div className="mx-auto flow-root min-h-px max-w-[920px] px-6" data-mw-item={item.id}>
       <ItemCtx.Provider value={value}>
         <ThreadPrimitive.Unstable_MessageById key={jumped} messageId={id} components={MESSAGE_COMPONENTS} />
       </ItemCtx.Provider>
@@ -47,13 +60,14 @@ function LiveStrip({ context }: { context?: ListCtx }) {
   const state = s.status.state;
   const rate = turn.firstTokenAt && turn.outChars ? (turn.outChars / 4) / Math.max(0.5, (now - turn.firstTokenAt) / 1000) : null;
   return (
-    <div className="mx-auto flex max-w-[920px] items-center gap-2.5 px-6 pt-2.5 pb-5 text-xs text-muted-foreground">
+    // One line, always: a strip that wraps with a long detail would push the text up and down.
+    <div className="mx-auto flex max-w-[920px] items-center gap-2.5 overflow-hidden px-6 pt-2.5 pb-5 text-xs whitespace-nowrap text-muted-foreground">
       <Spinner />
-      <b className="font-semibold text-text-2">{STATE_LABEL[state] || state}</b>
-      <span className="tabular-nums">{fmtMs(now - turn.startedAt)}</span>
-      {s.status.detail ? <span className="min-w-0 truncate">{truncate(s.status.detail, 120)}</span> : null}
-      {rate ? <span className="whitespace-nowrap">~{rate.toFixed(0)} tok/s</span> : null}
-      <span className="ml-auto whitespace-nowrap"><Kbd>Esc</Kbd> para interromper</span>
+      <b className="shrink-0 font-semibold text-text-2">{STATE_LABEL[state] || state}</b>
+      <span className="shrink-0 tabular-nums">{fmtMs(now - turn.startedAt)}</span>
+      {s.status.detail ? <span className="min-w-0 truncate" title={s.status.detail}>{truncate(s.status.detail, 120)}</span> : null}
+      {rate ? <span className="shrink-0">~{rate.toFixed(0)} tok/s</span> : null}
+      <span className="ml-auto shrink-0"><Kbd>Esc</Kbd> para interromper</span>
     </div>
   );
 }
@@ -67,34 +81,60 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
   // Mounting straight onto a search result: open there instead of at the bottom.
   const [openAt] = useState(() => (pendingJump(jump) ? refs.findIndex((r) => r.item.id === jump!.itemId) : -1));
   const stick = useRef(openAt < 0);
-  const dragging = useRef(false);
-  const [atBottom, setAtBottom] = useState(true);
+  const held = useRef(false);
+  const [away, setAway] = useState(false); // released and far enough to offer the way back
 
+  const lastTop = useRef(0);
   const follow = useCallback(() => {
     const el = scroller.current;
-    if (el && stick.current && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (stick.current && below(el) > 1) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop; // so a step up before the next scroll event reads as up
+    }
+    setAway(!stick.current && below(el) >= STICK_PX);
   }, []);
 
-  // Only the user's own scrolling (wheel, keys, scrollbar drag) releases the stickiness —
-  // Virtuoso also moves scrollTop while it measures rows. Reaching the bottom restores it.
+  // Only the user's own scrolling (wheel, keys, pointer drag) releases the stickiness — Virtuoso
+  // also moves scrollTop while it measures rows. Scrolling down to the end restores it (lib/stick).
+  const towardsEnd = useRef(false);
   const listeners = useMemo(() => {
     const onScroll = () => {
       const el = scroller.current;
       if (!el) return;
-      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (dist < STICK_PX) stick.current = true;
-      else if (dragging.current) stick.current = false;
+      stick.current = onScrolled(stick.current, { top: el.scrollTop, lastTop: lastTop.current, dist: below(el), held: held.current, down: towardsEnd.current });
+      lastTop.current = el.scrollTop;
+      setAway(!stick.current && below(el) >= STICK_PX);
     };
-    const onWheel = (e: WheelEvent) => { if (e.deltaY < 0) stick.current = false; };
-    const onKey = (e: KeyboardEvent) => { if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) stick.current = false; };
-    const onUp = () => { dragging.current = false; window.removeEventListener('pointerup', onUp); };
+    const onWheel = (e: WheelEvent) => {
+      const el = scroller.current;
+      if (e.deltaY) towardsEnd.current = e.deltaY > 0;
+      if (el) stick.current = onWheeled(stick.current, { deltaY: e.deltaY, top: el.scrollTop, dist: below(el), inner: innerTakes(e.target, el, e.deltaY) });
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) { stick.current = false; towardsEnd.current = false; }
+      else if (['PageDown', 'ArrowDown', 'End'].includes(e.key)) towardsEnd.current = true;
+    };
+    const onUp = () => { held.current = false; window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
+    // The scrollbar, a text selection dragged past the edge, or the middle button's autoscroll.
     const onDown = (e: PointerEvent) => {
-      if (e.target !== scroller.current) return; // the scrollbar belongs to the scroller itself
-      dragging.current = true;
+      if (e.button === 1) stick.current = false;
+      towardsEnd.current = false;
+      held.current = true;
       window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     };
     return { scroll: onScroll, wheel: onWheel, keydown: onKey, pointerdown: onDown } as unknown as Record<string, EventListener>;
   }, []);
+
+  // Virtuoso reports a new height before the DOM has it, so look again once it is painted.
+  const frame = useRef(0);
+  const followSoon = useCallback(() => {
+    follow();
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(follow);
+  }, [follow]);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
   // The viewport itself shrinking (MCP panel, drawer, composer growing) must not lose the bottom.
   const resizeObs = useRef<ResizeObserver | null>(null);
@@ -141,14 +181,14 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
         computeItemKey={(_, ref) => ref.id}
         itemContent={itemContent}
         initialTopMostItemIndex={openAt >= 0 ? { index: openAt, align: 'start' } : { index: 'LAST', align: 'end' }}
-        followOutput={() => (stick.current ? 'auto' : false)}
-        atBottomThreshold={STICK_PX}
-        atBottomStateChange={setAtBottom}
-        totalListHeightChanged={follow}
+        // Following the bottom is done here (follow), never by Virtuoso: its followOutput pulls
+        // the view back while it is merely near the end, against a user starting to scroll up.
+        atBottomThreshold={1}
+        totalListHeightChanged={followSoon}
         increaseViewportBy={{ top: 800, bottom: 400 }}
         scrollerRef={setScroller}
       />
-      {!atBottom && (
+      {away && (
         <button
           type="button"
           title="Ir para o fim"
@@ -179,7 +219,7 @@ export function EmptySession({ s }: { s: SessionState }) {
         </p>
         <p className="my-2 text-muted-foreground">
           Tudo o que o agente fizer aparece aqui ao vivo: o raciocínio, cada ferramenta com entrada e saída, e as estatísticas do turno.
-          O painel à direita mostra o contexto, os tokens e os limites da assinatura; <Kbd>Ctrl</Kbd>+<Kbd>J</Kbd> abre os eventos brutos do protocolo.
+          O painel à direita mostra o andamento, as alterações do git e os limites (tokens e o resto na aba Detalhes); <Kbd>Ctrl</Kbd>+<Kbd>J</Kbd> abre os eventos brutos do protocolo.
         </p>
       </div>
     </div>

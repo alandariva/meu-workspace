@@ -1,5 +1,5 @@
 // Center tab bar: the chat / project tab plus one tab per open file.
-import { BookOpen, FileCode2, FolderOpen, MessageSquare, X } from 'lucide-react';
+import { BookOpen, FileCode2, FileDiff, FolderOpen, MessageSquare, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { basename } from '@/lib/format';
 import { useApp, useActiveProject, useActiveSession } from '@/store/app-store';
@@ -10,6 +10,7 @@ export function TabBar() {
   const activeTab = useApp((s) => s.activeTab);
   const dirty = useApp((s) => s.dirtyFiles);
   const kbOpen = useApp((s) => s.kbOpen);
+  const diffView = useApp((s) => s.diffView);
   const session = useActiveSession();
   const project = useActiveProject();
   const label = session ? session.meta.title : project ? `Projeto: ${project.name}` : 'Início';
@@ -31,6 +32,19 @@ export function TabBar() {
             className="rounded p-0.5 opacity-50 hover:bg-surface-3 hover:opacity-100"
             onClick={(e) => { e.stopPropagation(); A.closeTab('kb'); }}
             aria-label="Fechar Conhecimento"
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      )}
+      {diffView && (
+        <div className={tab(activeTab === 'diff')} title={diffView.path} onClick={() => A.switchTab('diff')}>
+          <FileDiff className="size-3.5 text-warn" />
+          <span className="max-w-[220px] truncate">Diff: {basename(diffView.path)}</span>
+          <button
+            className="rounded p-0.5 opacity-50 hover:bg-surface-3 hover:opacity-100"
+            onClick={(e) => { e.stopPropagation(); A.closeTab('diff'); }}
+            aria-label="Fechar diff"
           >
             <X className="size-3" />
           </button>

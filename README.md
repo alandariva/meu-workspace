@@ -100,6 +100,7 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - Avisos inline: compactação de contexto, novas tentativas da API, troca de modelo, erros.
 - Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
 - Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
+- O chat acompanha o fim enquanto o texto chega. Rolar para cima (roda, touchpad, teclado ou barra) solta o acompanhamento; voltar até o fim, ou "Ir para o fim", retoma.
 - Três modos de visualização das atividades, escolhidos no cabeçalho da conversa (ou na paleta, `Ctrl+K` → "Visualização"). A escolha fica salva. O modo só muda o desenho: os eventos continuam todos guardados, e trocar de modo não chama IA.
   - **Completo**: cada raciocínio, comando, leitura, edição e ferramenta como um card.
   - **Compacto**: as atividades seguidas entre duas mensagens do agente viram um bloco recolhido. O bloco mostra quantas atividades houve de cada tipo, a duração e o estado (em andamento, aguardando você, erro, interrompido, concluído) e é atualizado ao vivo. Clique para expandir.
@@ -124,13 +125,26 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - **Local e sem IA:** o índice é um SQLite FTS5 em `search-index.sqlite`, montado numa thread separada. Nada é enviado a modelo algum, e os dados dos CLIs só são lidos. Ele é atualizado quando a busca é aberta: a primeira vez lê todo o histórico (os resultados vão aparecendo), as seguintes só o que mudou. Pode ser apagado com o app fechado; é reconstruído.
 - Limites: textos muito longos são indexados só pelo começo e pelo fim (saídas acima de 16 mil caracteres, por exemplo). Numa sessão já importada vale o que está no chat do app, então o trecho antigo que ficou fora da importação não aparece. Sessões do Gemini criadas fora do app não são lidas.
 
-**Inspetor (direita)**
+**Painel da direita** (`Ctrl+I` esconde; a aba escolhida fica salva)
+
+Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não aparece.
+- **Estado**: o que o agente está fazendo, há quanto tempo, e o botão de interromper. Embaixo, uma linha para cada problema: servidor MCP que falhou ou CLI em versão não validada.
+- **Precisa de você**: *outras* sessões esperando aprovação ou resposta, com erro, ou que terminaram sem você ver (vale enquanto o app está aberto). Um clique leva até lá. Sem sessão aberta, lista todas.
+- **Plano**: os passos do agente (TodoWrite do Claude, plano do Codex) e o progresso.
+- **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. Fora de um repositório git o bloco não aparece.
+  - Lido ao abrir a sessão, ao fim de cada turno, quando a janela volta ao foco e no botão ⟳. Não há observador de arquivos.
+  - **Somente leitura**: o app não altera o índice, os arquivos nem o histórico, e tudo é local (não gasta tokens). O git mostra tudo que está pendente na pasta, não só o que a sessão atual fez.
+  - Clicar num arquivo abre a aba **Diff** no centro (último commit → pasta de trabalho), lado a lado ou unificada, com setas para o arquivo anterior e o próximo. Os finais de linha são comparados como LF.
+- **Rodando**: tarefas em background, com ver saída e parar; as encerradas ficam a um clique. Recolhido, o bloco mostra quantas estão em cada situação e as que estão rodando, com o tempo (sem nenhuma rodando, a última que encerrou).
+- **Rodapé**: contexto e limites da assinatura em barras (amarelas a partir de 70%, vermelhas a partir de 90%), com o tempo até reiniciar. Um clique abre a seção em Detalhes.
+
+Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - **Agora**: estado atual (pensando, escrevendo, usando ferramenta, aguardando você…) com cronômetro.
 - **Gráficos**: ocupação da janela de contexto ao longo da sessão e tokens por turno (entrada, cache lido/gravado, saída, raciocínio) na mesma escala para os três CLIs. No Codex, o uso de cada turno é o quanto os totais da thread cresceram durante ele.
 - **Janela de contexto**: usado / máximo e percentual, ao vivo a cada requisição. No Claude, detalha por categoria (system prompt, ferramentas, MCP, skills, memória, mensagens, reserva de autocompactação, espaço livre), via a mesma fonte do `/context`.
 - **Tokens**: última requisição, último turno e sessão (entrada, cache lido, cache gravado, saída, raciocínio) e custo equivalente de API. Na assinatura você não paga por token; o valor serve como medida de consumo.
 - **Limites da assinatura**: janela de 5 h e semanal (e por modelo, quando o plano tem), com % usado e quando reinicia. Claude via `get_usage` e `rate_limit_event`; Codex via `account/rateLimits`.
-- **Plano / tarefas** (TodoWrite do Claude, plano do Codex), **diff do turno** (Codex), **dados da sessão** (modelo, IDs, versão do CLI, conta, servidores MCP e estado, ferramentas disponíveis) e **linha do tempo** de tudo que aconteceu.
+- **Diff do turno** (Codex), **execução de ferramentas**, **dados da sessão** (modelo, IDs, versão do CLI, conta, servidores MCP e estado, ferramentas disponíveis) e **linha do tempo** de tudo que aconteceu.
 
 **Gaveta inferior (`Ctrl+J`)**
 - **Eventos brutos**: cada linha JSON trocada com o CLI (← entrada, → saída, ! stderr), com filtro, pausa e expansão formatada. A lista acompanha o final, a menos que você role para cima.
@@ -139,11 +153,22 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
   - Copiar: `Ctrl+Shift+C` (ou `Ctrl+C` com texto selecionado). Colar: `Ctrl+V`. O botão direito copia a seleção ou, sem seleção, cola.
   - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` ``, `Ctrl+K` e `Ctrl+Shift+F` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
 - Tudo também vai para um arquivo `.jsonl` por sessão (botão "arquivo de log").
+- **Tarefas**: o que o próprio app executa fora das sessões, como a verificação e a instalação de atualizações dos CLIs. Cada tarefa mostra estado, cronômetro, saída ao vivo e, quando dá, um botão parar. Com a gaveta fechada, a aba mostra um indicador girando enquanto algo roda e quantas atualizações estão disponíveis. Veja [Atualizações dos CLIs](#atualizações-dos-clis).
 
 **IDE**
 - Explorador de arquivos da pasta da sessão, editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
 - Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
 - **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
+
+## Temas
+
+O app tem tema **escuro** (o padrão) e **claro**, além da opção **Sistema**, que acompanha o sistema operacional. Troque pelo botão ao lado do nome do app, no topo da barra lateral, ou pela paleta de comandos (`Ctrl+K`, "Tema"). A troca é imediata (chat, editor, terminal, gráficos e a moldura da janela) e fica salva.
+
+Para mexer nas cores:
+- **Todas as cores ficam em `src/renderer/src/theme/tokens.css`**, com os mesmos tokens em `:root` (claro) e `.dark` (escuro). Componentes usam os tokens (`bg-surface-1`, `text-warn`, `var(--code)`), nunca valores literais.
+- Para um token novo virar classe do Tailwind, mapeie-o em `globals.css` (`@theme inline`). Monaco e xterm leem os mesmos tokens em tempo de execução, por isso os valores são hexadecimais.
+- O processo principal (`src/main/theme.js`) aplica a preferência ao `nativeTheme` do Electron; a interface só segue `prefers-color-scheme`.
+- `test/theme.test.mjs` falha se um tema ficar sem algum token, se um componente tiver cor literal ou se o texto do tema claro perder contraste (WCAG AA).
 
 ## Atalhos
 
@@ -160,7 +185,7 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 | `Esc` | interromper o turno |
 | `Ctrl+J` | eventos brutos e logs |
 | ``Ctrl+` `` | terminal |
-| `Ctrl+B` / `Ctrl+I` | esconder barra lateral / inspetor |
+| `Ctrl+B` / `Ctrl+I` | esconder barra lateral / painel da direita |
 | `Ctrl+S` / `Ctrl+W` | salvar / fechar arquivo |
 
 ## Modos de permissão
@@ -179,7 +204,7 @@ Agentes de API seguem o mesmo seletor: leitura (`Read`, `LS`, `Glob`, `Grep`) se
 
 Tudo nesta seção foi observado nas versões de [Versões validadas](#versões-validadas-dos-clis); com outra versão instalada o app avisa.
 
-Seletor "ferramentas:" na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela. Ao lado aparece o modo **efetivo**, observado no próprio CLI. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
+Seletor "ferramentas:" na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela, a menos que "Nova sessão" ou um [perfil](#perfis-de-sessão) peça outro modo. Ao lado aparece o modo **efetivo**, observado no próprio CLI. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
 
 | Modo | Claude Code | Codex |
 |---|---|---|
@@ -211,6 +236,28 @@ Limites dessas métricas:
 
 - A cota é um número da conta: entra a subida observada durante os turnos (e até 20 s depois), inclusive o uso simultâneo de outras sessões ou clientes.
 - O uso estimado por thread do Codex (`account/usage/read`) volta vazio nesta conta. Por isso ele não aparece.
+
+## Perfis de sessão
+
+Um perfil guarda as escolhas de uma sessão nova — modelo, esforço de raciocínio, permissões, modo das ferramentas (Claude Code e Codex) e Remote Control (Claude) — para um CLI ou um agente de API. Nenhum perfil vem criado.
+
+- **Criar:** em "Nova sessão", ajuste as opções e use "Salvar como perfil"; ou abra "Perfis de sessão" (`Ctrl+K`, "Gerenciar perfis" no diálogo ou "Criar perfis de sessão…" na página do projeto). A lista vazia oferece dois exemplos editáveis: **Low** (Claude Sonnet, esforço medium, Automático, Somente Code Mode) e **Médio** (Claude Opus 5.5, esforço medium, Automático).
+- **Usar:** os perfis do agente escolhido aparecem em "Nova sessão" como botões; a paleta tem "Nova sessão: <perfil>" e a página do projeto, um atalho por perfil. Todos abrem o diálogo já preenchido, e qualquer campo ainda pode ser mudado antes de criar.
+- **Padrão:** a estrela marca um perfil padrão por CLI ou agente de API, que vem aplicado sempre que "Nova sessão" abre nele.
+- **Modelo:** além dos apelidos do CLI, dá para escolher ou digitar o nome completo ("Outro modelo…").
+- O modo das ferramentas de um perfil vale só para a sessão criada com ele: a preferência do seletor na caixa de texto não muda. O Claude Code só aceita Code Mode a partir do Claude 5.5 (Fable/Mythos 5.2), e o diálogo avisa quando a combinação pode não valer.
+
+Os perfis ficam em `settings.json` (`sessionProfiles`). Mudar ou excluir um perfil não altera sessões já criadas.
+
+## Sessões em worktree do git
+
+Quando a pasta escolhida em "Nova sessão" está num repositório git, o diálogo oferece **"Trabalhar num worktree do git"**. A sessão passa a trabalhar numa cópia própria do repositório, numa branch própria. Assim ela não mexe nos arquivos da pasta principal nem nos de outras sessões.
+
+- **Branch:** sugerida como `<agente>/AAAAMMDD-HHMM` e editável. Um nome novo cria a branch a partir da branch atual ou de outra escolhida em "A partir de". O nome de uma branch existente faz o worktree usá-la. Uma branch já aberta em outro worktree é recusada.
+- **Pasta:** fica ao lado do repositório, em `<repositório>.worktrees/<branch>` (a `/` da branch vira `-`). Fora do repositório, para que testes, watchers e builds da pasta principal não vejam uma segunda cópia do código. No mesmo disco, para o checkout ser rápido. Se a sessão foi aberta numa subpasta, ela trabalha na mesma subpasta dentro do worktree.
+- **Projeto:** a sessão continua agrupada no projeto da pasta de onde foi criada. Na lateral e na página do projeto ela mostra `⎇ <branch>`. O painel "Trabalho" mostra as alterações do worktree.
+- **Apagar:** "Excluir sessão" mantém o worktree no disco. **"Excluir sessão e worktree…"** (menu da sessão) para o CLI e os terminais abertos na pasta, roda `git worktree remove` e apaga a pasta. A branch e os commits feitos nela continuam no repositório. Se houver arquivos não commitados, o app pede uma segunda confirmação antes de descartá-los.
+- O repositório precisa ter pelo menos um commit. Submódulos e arquivos fora do git (`.env`, `node_modules`) não são copiados para o worktree.
 
 ## Agentes de API
 
@@ -360,13 +407,18 @@ src/main/
   main.js              janela, IPC
   session-manager.js   sessões, persistência, logs, envio em lote dos eventos
   cli-detect.js        detecta CLIs, versão e login
+  cli-updates.js       verifica a última versão de cada CLI e atualiza quando o usuário pede
+  app-tasks.js         tarefas do app fora das sessões (aba Tarefas da gaveta)
   fs-service.js        explorador/editor
+  git-service.js       alterações não commitadas e diff por arquivo (somente leitura)
+  git-worktree.js      worktrees das sessões: criar ao lado do repositório, remover
   ui-bridge.js         ponte HTTP local entre o servidor MCP workspace_ui e a janela
   projects.js          projetos (pasta → sessões)
   project-move.js      renomear/mover a pasta de um projeto (plano + execução)
   cli-relocate.js      leva junto, no histórico do Claude Code e do Codex, as conversas criadas pelo app
   atomic-write.js      gravação atômica dos arquivos de dados
   window-attention.js  trazer a janela para a frente e piscar na barra de tarefas
+  theme.js             tema (claro/escuro/sistema): nativeTheme e cor de fundo da janela
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
   mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user e render_ui
   mcp/kb-mcp.js        servidor MCP (stdio) da base de conhecimento (repassa para POST /v1/kb na ponte)
@@ -392,10 +444,11 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
   src/
     App.tsx            painéis redimensionáveis, atalhos, diálogos, paleta de comandos, toasts
     store/             types.ts, session.ts (eventos → estado), app-store.ts (Zustand), actions.ts, api.ts
-    features/          chat, sidebar, project, session, inspector, editor, drawer, terminal, dialogs, command, search, layout
+    features/          chat, sidebar, project, session, inspector (aba Detalhes), work (aba Trabalho), diff, editor, drawer, tasks, terminal, dialogs, command, search, layout, theme (seletor)
+    theme/             temas: tokens.css (cores), preference.ts, theme.ts (tema ativo), color.ts (cores para Monaco e xterm)
     components/ui/     componentes shadcn/ui
     a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
-    lib/               formatação, projetos e ordenação
+    lib/               formatação, projetos e ordenação, perfis de sessão, acompanhar o fim do chat (stick)
 test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
   api-provider.test.js agentes de API contra servidores falsos da Anthropic e da OpenAI, ferramentas e chaves
@@ -406,8 +459,17 @@ test/
                        acompanham, conversas levadas no histórico do Claude Code e do Codex
   reliability.test.js  gravação atômica (inclusive com o processo morto no meio), sessões ilegíveis, janela
   drafts.test.mjs      rascunhos que sobrevivem ao reinício
+  theme.test.mjs       temas: preferência, tokens dos dois temas, contraste, nenhuma cor literal nos componentes
+  app-tasks.test.js    tarefas do app: estados, saída (deltas e limite), retenção, cancelar
+  cli-updates.test.js  atualizações dos CLIs: verificação só leitura, canal do Claude, erros por CLI, comando por
+                       tipo de instalação, atualização só quando pedida, cancelar, processo real
   *-history.test.js    leitura das sessões já existentes do Claude Code e do Codex
   session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
+  git-service.test.js  leitura do git em repositórios temporários: estados, contagens, diff, índice intocado
+  git-worktree.test.js worktrees em repositórios temporários: validação, criação, branch existente, remoção
+  changes.test.mjs     agrupamento e ordem das alterações no painel
+  stick.test.mjs       quando o chat acompanha o fim e quando fica onde o usuário rolou
+  profiles.test.mjs    perfis de sessão e o modo das ferramentas de uma sessão nova
   terminal.test.js     terminais node-pty
   search*.test.*       busca: indexação (históricos sintéticos), consulta, thread, localizar o resultado
   kb.test.js           base de conhecimento: gravação, duplicatas, notas do usuário, tarefas, git e o MCP kb
@@ -433,6 +495,28 @@ Para validar uma versão nova:
 2. Teste no app real, com os flags `--profile` e `--script` descritos abaixo.
 3. Reconfira os itens de `covers` do arquivo. Os comportamentos observados, como o Code Mode, mudam sem aviso.
 4. Atualize `version` e `validatedAt`.
+
+## Atualizações dos CLIs
+
+Ao abrir, depois de detectar os CLIs, o app roda a tarefa **"Verificar atualizações dos CLIs"**. Ela aparece na aba **Tarefas** da gaveta (`Ctrl+J`), com cada passo na saída. A tarefa **só consulta, não instala nada**.
+
+- **Fonte:** os dist-tags do pacote de cada CLI no registro do npm (`@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`). Para o Claude Code, são as mesmas versões dos canais do instalador nativo.
+- **Canal:** o do Claude é o `autoUpdatesChannel` do `settings.json` dele (`latest` por padrão, ou `stable`). Os outros CLIs seguem `latest`, ou o canal de pré-lançamento instalado (`preview`, `nightly`).
+- **Antes de comparar**, a versão instalada é lida de novo com `--version`, porque os CLIs também se atualizam sozinhos.
+- **Resultado:** o card "Atualizações dos CLIs" mostra, para cada CLI, instalada → última e o canal, e avisa quando a versão nova ainda não foi validada com o app (veja a seção seguinte). Também aparecem um toast, uma marca na pílula do CLI na barra lateral e a linha "Última versão" no diálogo do CLI. Para verificar de novo, use "Verificar agora" ou a paleta (`Ctrl+K` → "Verificar atualizações dos CLIs").
+- **Atualizar** só roda quando você clica e confirma. A confirmação mostra o comando exato, a versão de destino e as sessões abertas daquele CLI, que continuam na versão antiga até o CLI reiniciar. O comando vira a tarefa "Atualizar <CLI>", com saída ao vivo, e depois o app relê a versão. O comando depende de como o CLI foi instalado:
+
+  | Instalação | Comando |
+  | --- | --- |
+  | Claude Code (instalador nativo ou npm) | `claude update` |
+  | Codex standalone | `codex update` |
+  | Codex ou Gemini via npm | `npm install -g <pacote>@latest` |
+  | Homebrew | o app só indica o `brew upgrade` |
+
+- **Linux com o npm global do sistema:** o npm pode recusar por falta de permissão. Nesse caso, a tarefa mostra o comando com `sudo` para você rodar num terminal; o app nunca usa `sudo`.
+- Interromper uma atualização no meio pode deixar a instalação incompleta: o app pergunta antes.
+
+O app não muda a atualização automática dos próprios CLIs (o Claude Code, por exemplo, se atualiza sozinho em segundo plano).
 
 ## Testes e depuração
 

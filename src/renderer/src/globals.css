@@ -1,66 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Theme system: tokens per theme in theme/tokens.css, utilities mapped below. */
+@import "./theme/tokens.css";
 
 @custom-variant dark (&:is(.dark *));
-
-/* Theme: the app is dark-only. shadcn tokens + the app's own semantic colors. */
-:root,
-.dark {
-  --radius: 0.5rem;
-  --background: #0f1115;
-  --foreground: #e6e8ee;
-  --card: #14171d;
-  --card-foreground: #e6e8ee;
-  --popover: #1a1e26;
-  --popover-foreground: #e6e8ee;
-  --primary: #3557c9;
-  --primary-foreground: #ffffff;
-  --secondary: #222733;
-  --secondary-foreground: #e6e8ee;
-  --muted: #1a1e26;
-  --muted-foreground: #7d8595;
-  --accent: #262c39;
-  --accent-foreground: #e6e8ee;
-  --destructive: #c2414e;
-  --destructive-foreground: #ffffff;
-  --border: #2a303c;
-  --input: #2a303c;
-  --ring: #4669dd;
-  --sidebar: #14171d;
-  --sidebar-foreground: #b4bac6;
-  --sidebar-primary: #3557c9;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #222733;
-  --sidebar-accent-foreground: #e6e8ee;
-  --sidebar-border: #2a303c;
-  --sidebar-ring: #4669dd;
-  --chart-1: #7aa2ff;
-  --chart-2: #b48cff;
-  --chart-3: #5ec4d6;
-  --chart-4: #4cc38a;
-  --chart-5: #f0b429;
-
-  /* app semantics */
-  --surface-1: #14171d;
-  --surface-2: #1a1e26;
-  --surface-3: #222733;
-  --surface-hover: #262c39;
-  --border-strong: #394152;
-  --text-2: #b4bac6;
-  --faint: #596070;
-  --info: #7aa2ff;
-  --ok: #4cc38a;
-  --warn: #f0b429;
-  --err: #f0616d;
-  --think: #b48cff;
-  --tool: #5ec4d6;
-  --claude: #d97757;
-  --codex: #10a37f;
-  --gemini: #4f8cff;
-  --api: #a37ee8;
-  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Ubuntu Mono', 'Courier New', monospace;
-  --sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Ubuntu, Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif;
-}
 
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
@@ -116,6 +59,20 @@
   --color-codex: var(--codex);
   --color-gemini: var(--gemini);
   --color-api: var(--api);
+  --color-hairline: var(--hairline);
+  --color-code: var(--code);
+  --color-tag: var(--tag);
+  --color-err-line: var(--err-line);
+  --color-tool-line: var(--tool-line);
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-attention: var(--attention);
+  --color-attention-line: var(--attention-line);
+  --color-attention-foreground: var(--attention-foreground);
+  --color-note: var(--note);
+  --color-note-line: var(--note-line);
   --font-mono: var(--mono);
   --font-sans: var(--sans);
 }
@@ -124,11 +81,13 @@
   * { @apply border-border outline-ring/50; }
   html, body, #root { height: 100%; }
   body { @apply bg-background text-foreground; font-family: var(--sans); font-size: 13px; line-height: 1.5; overflow: hidden; }
-  ::selection { background: #3b5bdb66; }
+  ::selection { background: color-mix(in srgb, var(--selection-base) 40%, transparent); }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: #2c3240; border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
-  ::-webkit-scrollbar-thumb:hover { background: #3a4254; background-clip: padding-box; border: 2px solid transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); background-clip: padding-box; border: 2px solid transparent; }
   ::-webkit-scrollbar-track { background: transparent; }
+  /* The dark theme keeps its original native toggles (white when unchecked), not Chromium's gray. */
+  .dark :is(input[type='checkbox'], input[type='radio'], input[type='range']) { color-scheme: light; }
 }
 
 @keyframes mw-pulse { 50% { opacity: .35; } }

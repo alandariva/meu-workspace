@@ -2,15 +2,17 @@
 // these; none of them talk to window.api directly for anything stateful.
 import { toast } from 'sonner';
 import { api } from './api';
-import { bumpSessions, getApp, sessions, setApp } from './app-store';
+import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab } from './app-store';
 import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
-import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionState, ToolModeId, UiItem, UserItem, WsEvent } from './types';
+import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
 // Pure JS modules shared with the node tests.
-import { projectFor, remapPath } from '@/lib/projects.js';
+import { homeOf, projectFor, remapPath } from '@/lib/projects.js';
 import { answersFromAction } from '@/a2ui/convert.js';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { drafts } from '@/lib/drafts';
+import { readProfiles } from '@/lib/profiles';
+import { themePreference, type ThemePreference } from '@/theme/preference';
 
 export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
 
@@ -111,11 +113,15 @@ export function onEvents(batch: WsEvent[]) {
     if (!s) continue;
     applyEvent(s, ev);
     pendingTicks.add(ev.sessionId);
-    if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status'].includes(ev.kind)) listDirty = true;
+    if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status', 'ui.request', 'ui.cancel'].includes(ev.kind)) listDirty = true;
+    if (ev.kind === 'turn.start') setUnseen(ev.sessionId, null);
+    if (ev.kind === 'status' && ev.state === 'error') markUnseen(s, { kind: 'error', ts: ev.ts, detail: ev.detail });
     if (ev.kind === 'turn.end') {
       scheduleSave(ev.sessionId); refreshMetas();
+      setApp((st) => ({ gitTick: st.gitTick + 1 }));
       // The next queued message goes out instead of the "turn done" notification.
-      if (s.queue.length && !s.queuePaused) drainSoon(s); else notifyDone(s, ev);
+      if (s.queue.length && !s.queuePaused) drainSoon(s);
+      else { notifyDone(s, ev); markUnseen(s, ev.isError ? { kind: 'error', ts: ev.ts, detail: ev.error || '' } : { kind: 'done', ts: ev.ts }); }
     }
     if (ev.kind === 'permission') callUser(s, 'aprovação necessária', ev.title || ev.toolName);
     if (ev.kind === 'ui.request' && ev.wait !== false) callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
@@ -143,6 +149,21 @@ function onToolFinished(s: SessionState, ev: WsEvent) {
   }
 }
 
+// "Precisa de você": what happened in sessions other than the one on screen.
+function setUnseen(id: string, value: Unseen | null) {
+  setApp((st) => {
+    if (!value && !st.unseen[id]) return {};
+    const unseen = { ...st.unseen };
+    if (value) unseen[id] = value; else delete unseen[id];
+    return { unseen };
+  });
+}
+function markUnseen(s: SessionState, value: Unseen) {
+  if (s.meta.id !== getApp().activeId) setUnseen(s.meta.id, value);
+}
+// Opening a session (from anywhere: sidebar, search, notification) means it was seen.
+useApp.subscribe((st, prev) => { if (st.activeId && st.activeId !== prev.activeId) setUnseen(st.activeId, null); });
+
 const agentOf = (s: SessionState) => (s.meta.provider === 'api' ? s.meta.agentName || 'API' : PROVIDER_SHORT[s.meta.provider]);
 
 /** A system notification; clicking it brings the window up on that session. */
@@ -168,6 +189,7 @@ function tick() {
   const s = active();
   let running = false;
   for (const st of sessions.values()) if (st.turn || st.permissions.length || st.bgTasks.some((t) => t.status === 'running')) { running = true; break; }
+  if (!running && getApp().tasks.some((t) => t.status === 'running')) running = true; // app tasks (drawer "Tarefas")
   if (s && (s.turn || (s.status.state !== 'ready' && s.status.state !== 'idle' && s.status.state !== 'stopped'))) {
     if (tickRunningParts(s)) bumpSessions([s.meta.id]);
     running = true;
@@ -219,7 +241,7 @@ export async function selectSession(id: string) {
     sessions.set(id, createSessionState(meta, snapshot));
   }
   const s = sessions.get(id)!;
-  const proj = projectFor(s.meta.cwd, getApp().projects);
+  const proj = projectFor(homeOf(s.meta), getApp().projects);
   setApp((cur) => ({
     activeId: id,
     activeProjectId: proj ? proj.id : null,
@@ -234,9 +256,31 @@ export async function selectSession(id: string) {
   }
 }
 
-export function openNewSession(preset: { provider?: ProviderId; cwd?: string; agentId?: string } = {}) {
-  const proj = activeProject() || (active() && projectFor(active()!.meta.cwd, getApp().projects));
-  setApp({ newSession: { ...preset, cwd: preset.cwd || proj?.path || getApp().settings.defaultCwd || undefined } });
+export function openNewSession(preset: NewSessionPreset = {}) {
+  const proj = activeProject() || (active() && projectFor(homeOf(active()!.meta), getApp().projects));
+  const profile = preset.profileId ? readProfiles(getApp().settings.sessionProfiles).find((p) => p.id === preset.profileId) : null;
+  setApp({
+    newSession: {
+      ...preset,
+      ...(profile ? { provider: profile.provider, agentId: profile.agentId } : {}),
+      cwd: preset.cwd || proj?.path || getApp().settings.defaultCwd || undefined,
+    },
+  });
+}
+
+/** "Perfis de sessão": the list, or straight into one profile (`edit`: its id, or null for a new one). */
+export function openProfiles({ edit, back }: { edit?: string | null; back?: NewSessionPreset } = {}) {
+  setApp({ newSession: null, profilesDialog: edit === undefined ? { mode: 'list', back } : { mode: 'edit', id: edit || undefined, back } });
+}
+
+export function closeProfiles() {
+  const back = getApp().profilesDialog?.back;
+  setApp({ profilesDialog: null, ...(back ? { newSession: back } : {}) });
+}
+
+export function saveSessionProfiles(sessionProfiles: SessionProfile[]) {
+  setApp((st) => ({ settings: { ...st.settings, sessionProfiles } }));
+  api.setSettings({ sessionProfiles }).catch((e) => toast.error(`Não foi possível salvar os perfis: ${e.message}`));
 }
 
 export async function createSession(opts: Parameters<typeof api.createSession>[0]) {
@@ -491,9 +535,35 @@ export function readBgOutput(taskId: string, sessionId: string): Promise<BgOutpu
   return api.sessionAction(sessionId, 'taskOutput', taskId);
 }
 
-export function showBgTasks() {
+export const showBgTasks = () => revealSection('work', 'bg');
+
+// ------------------------------------------------------------------ right panel
+export function setInspectorTab(tab: InspectorTab) {
+  setApp((st) => ({ settings: { ...st.settings, inspectorTab: tab } }));
+  api.setSettings({ inspectorTab: tab }).catch(() => {});
+}
+
+/** Shows the right panel on this tab with the section expanded and in view. */
+export function revealSection(tab: InspectorTab, section: string) {
   if (!getApp().panels.inspector) togglePanel('inspector');
-  requestAnimationFrame(() => document.querySelector('[data-section="bg"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  setInspectorTab(tab);
+  setApp((st) => ({ reveal: { section, nonce: (st.reveal?.nonce || 0) + 1 } }));
+}
+
+// ------------------------------------------------------------------ diff tab
+export function openDiff(cwd: string, path: string) {
+  setApp({ diffView: { cwd, path }, activeTab: 'diff' });
+}
+
+export function setDiffLayout(layout: 'split' | 'unified') {
+  setApp((st) => ({ settings: { ...st.settings, diffLayout: layout } }));
+  api.setSettings({ diffLayout: layout }).catch(() => {});
+}
+
+/** Appends text to the active session's message box and brings the chat to the front. */
+export function insertInComposer(text: string) {
+  const id = getApp().activeId;
+  if (id) setApp({ composerInsert: { sessionId: id, text }, activeTab: 'chat' });
 }
 
 export async function stopSession(id?: string) {
@@ -502,10 +572,38 @@ export async function stopSession(id?: string) {
 }
 
 export async function removeSession(meta: SessionMeta) {
-  if (!(await confirm('Excluir sessão?', `"${meta.title}" será removida desta lista (a conversa continua salva no histórico do próprio CLI).`, 'Excluir'))) return;
+  const keep = meta.worktree ? ` O worktree (${meta.worktree.path}, branch ${meta.worktree.branch}) continua no disco.` : '';
+  if (!(await confirm('Excluir sessão?', `"${meta.title}" será removida desta lista (a conversa continua salva no histórico do próprio CLI).${keep}`, 'Excluir'))) return;
   await api.removeSession(meta.id);
+  await forgetRemoved(meta);
+}
+
+/**
+ * Deletes the session and its git worktree (the folder; the branch and its commits stay in the
+ * repository). A worktree with uncommitted files asks again before discarding them.
+ */
+export async function removeSessionWithWorktree(meta: SessionMeta) {
+  const wt = meta.worktree;
+  if (!wt) return removeSession(meta);
+  if (!(await confirm('Excluir sessão e worktree?', `"${meta.title}" será removida desta lista e a pasta ${wt.path} será apagada. A branch "${wt.branch}" e os commits feitos nela continuam no repositório.`, 'Excluir'))) return;
+  try {
+    let r = await api.removeSessionWithWorktree(meta.id);
+    if (r.dirty) {
+      if (!(await confirm('O worktree tem alterações não commitadas', `Há arquivos modificados ou novos em ${wt.path} que não estão em nenhum commit. Apagar mesmo assim descarta essas alterações.`, 'Apagar mesmo assim'))) return;
+      r = await api.removeSessionWithWorktree(meta.id, true);
+    }
+    if (!r.removed) return;
+  } catch (e: any) {
+    toast.error('Não foi possível remover o worktree', { description: e?.message || String(e) });
+    return;
+  }
+  await forgetRemoved(meta);
+}
+
+async function forgetRemoved(meta: SessionMeta) {
   sessions.delete(meta.id);
   drafts.delete(meta.id);
+  setUnseen(meta.id, null);
   const metas = await api.listSessions();
   const wasActive = getApp().activeId === meta.id;
   setApp((st) => ({ metas, activeId: wasActive ? null : st.activeId, listTick: st.listTick + 1 }));
@@ -554,6 +652,13 @@ export function setTranscriptMode(mode: TranscriptMode) {
   api.setSettings({ transcriptMode: mode }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
 }
 
+/** Saving the preference is enough: the main process applies it and the interface follows. */
+export function setThemePreference(theme: ThemePreference) {
+  if (themePreference(getApp().settings.theme) === theme) return;
+  setApp((st) => ({ settings: { ...st.settings, theme } }));
+  api.setSettings({ theme }).catch((e) => toast.error(`Não foi possível salvar a preferência: ${e.message}`));
+}
+
 export function setProjectSort(mode: 'activity' | 'name') {
   setApp({ projectSort: mode });
   api.setSettings({ projectSort: mode }).catch(() => {});
@@ -600,8 +705,9 @@ export async function moveProjectFolder(id: string, target: string, mode: 'move'
   setApp((st) => {
     const external = { ...st.external };
     delete external[id];
-    const fixed = st.activeTab === 'chat' || st.activeTab === 'kb';
-    return { tabs: st.tabs.map(re), dirtyFiles: st.dirtyFiles.map(re), activeTab: fixed ? st.activeTab : re(st.activeTab), external, fileTreeTick: st.fileTreeTick + 1 };
+    const fixed = st.activeTab === 'chat' || st.activeTab === 'kb' || st.activeTab === 'diff';
+    // The diff tab belongs to the old path: closed rather than rewritten.
+    return { diffView: null, tabs: st.tabs.map(re), dirtyFiles: st.dirtyFiles.map(re), activeTab: st.activeTab === 'diff' ? 'chat' : fixed ? st.activeTab : re(st.activeTab), external, fileTreeTick: st.fileTreeTick + 1 };
   });
   await Promise.all([refreshProjects(), refreshMetas()]);
   if (moved.length) bumpSessions(moved);
@@ -681,6 +787,10 @@ export function openFile(path: string) {
 export function switchTab(tab: string) { setApp({ activeTab: tab }); }
 
 export async function closeTab(path: string) {
+  if (path === 'diff') {
+    setApp((st) => ({ diffView: null, activeTab: st.activeTab === 'diff' ? 'chat' : st.activeTab }));
+    return;
+  }
   if (path === 'kb') {
     setApp((st) => ({ kbOpen: false, activeTab: st.activeTab === 'kb' ? st.tabs[st.tabs.length - 1] || 'chat' : st.activeTab }));
     return;
@@ -696,8 +806,13 @@ export function setDirty(path: string, dirty: boolean) {
   setApp((st) => ({ dirtyFiles: dirty ? (st.dirtyFiles.includes(path) ? st.dirtyFiles : [...st.dirtyFiles, path]) : st.dirtyFiles.filter((d) => d !== path) }));
 }
 
-export function toggleDrawer(tab?: 'raw' | 'logs' | 'terminal') {
+export function toggleDrawer(tab?: DrawerTab) {
   setApp((st) => ({ drawer: tab && tab !== st.drawer.tab ? { open: true, tab } : { open: !st.drawer.open, tab: tab || st.drawer.tab } }));
+}
+
+/** Opens the drawer on this tab (never closes it). */
+export function openDrawer(tab: DrawerTab) {
+  setApp({ drawer: { open: true, tab } });
 }
 
 export function togglePanel(name: 'sidebar' | 'inspector') {

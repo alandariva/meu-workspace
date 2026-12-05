@@ -1,12 +1,12 @@
 // Ordering of projects in the sidebar: by the latest event of any of their sessions, or by name.
-import { projectFor } from './projects.js';
+import { homeOf, projectFor } from './projects.js';
 
 // Latest activity per project id: the newest of each session's last live event (when the
 // session is loaded in this window) and its saved updatedAt; projects without sessions use createdAt.
 export function projectActivity(projects, metas, states) {
   const at = new Map((projects || []).map((p) => [p.id, 0]));
   for (const m of metas || []) {
-    const p = projectFor(m.cwd, projects);
+    const p = projectFor(homeOf(m), projects);
     if (!p) continue;
     const t = Math.max(m.updatedAt || 0, states?.get(m.id)?.lastEventAt || 0);
     if (t > at.get(p.id)) at.set(p.id, t);

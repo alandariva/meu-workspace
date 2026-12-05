@@ -1,17 +1,17 @@
-// Right-hand panel: everything that is happening in the session, live, plus usage charts.
+// Right-hand panel, two tabs: "Trabalho" (features/work: what matters while working) and
+// "Detalhes" (here: everything that is happening in the session, live, plus usage charts).
 //
 // Session objects are mutable: the panel re-renders at most ~4×/s (useThrottledSession)
 // and heavy sections are memoized on cheap change keys (version, series lengths).
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Circle, CircleCheck, CirclePlay } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, fmtClock, fmtMs, fmtTokens, fmtUntil, fmtUsd, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
-import { useApp, useClock } from '@/store/app-store';
+import { useApp, useInspectorTab } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { Providers, SessionState } from '@/store/types';
+import type { InspectorTab, Providers, SessionState } from '@/store/types';
 import { splitUsage, type TokenSplit } from '@/lib/usage';
 import { useThrottledSession } from '@/features/session/use-throttled-session';
 import { StateDot } from '@/features/session/StateDot';
@@ -23,21 +23,11 @@ import { SessionSection, StartupSection } from './SessionSection';
 import { TimelineSection } from './TimelineSection';
 import { ToolModeSection } from './ToolModeSection';
 import { TOOL_MODE_PROVIDERS } from '@/lib/toolmode';
-import { BgTaskList } from '@/features/session/BgTasks';
+import { useNeedsCount } from '@/features/work/NeedsYou';
+import { WorkEmpty, WorkFooter, WorkPanel } from '@/features/work/WorkPanel';
+import { useNow } from './use-now';
 
 // ---- Agora ---------------------------------------------------------------------------
-/** Re-render every second while idle (the "since" timer), every clock tick while busy. */
-function useNow(busy: boolean) {
-  useClock();
-  const [, set] = useState(0);
-  useEffect(() => {
-    if (busy) return;
-    const t = setInterval(() => set((x) => x + 1), 1000);
-    return () => clearInterval(t);
-  }, [busy]);
-  return Date.now();
-}
-
 function StatusSectionImpl({ s }: { s: SessionState; v: number }) {
   const st = s.status;
   const now = useNow(!!s.turn || BUSY_STATES.has(st.state));
@@ -185,50 +175,15 @@ function LimitsSectionImpl({ s }: { s: SessionState; v: number }) {
 }
 const LimitsSection = memo(LimitsSectionImpl);
 
-// ---- Plano / tarefas ------------------------------------------------------------------
-function PlanSectionImpl({ s }: { s: SessionState; v: number }) {
-  const plan = s.plan!;
-  return (
-    <Section id="plan" title="Plano / tarefas">
-      {plan.explanation ? <div className="mb-1.5 text-xs break-words text-text-2">{plan.explanation}</div> : null}
-      <div className="flex flex-col gap-0.5">
-        {(plan.steps || []).map((st, i) => {
-          const done = st.status === 'completed';
-          const doing = /progress/i.test(st.status);
-          const Icon = done ? CircleCheck : doing ? CirclePlay : Circle;
-          return (
-            <div key={i} className={cn('flex items-start gap-2 text-xs', done ? 'text-muted-foreground line-through' : doing ? 'font-semibold text-foreground' : 'text-text-2')}>
-              <Icon className={cn('mt-0.5 size-3.5 shrink-0', done ? 'text-ok' : doing ? 'text-info' : 'text-faint')} aria-label={done ? 'concluída' : doing ? 'em andamento' : 'pendente'} />
-              <span className="min-w-0 break-words">{st.text}</span>
-            </div>
-          );
-        })}
-      </div>
-    </Section>
-  );
-}
-const PlanSection = memo(PlanSectionImpl);
-
-// ---- Em background ----------------------------------------------------------------------
-function BgSectionImpl({ s }: { s: SessionState; v: number }) {
-  const running = s.bgTasks.filter((t) => t.status === 'running').length;
-  return (
-    <Section id="bg" title={running ? `Em background (${running} rodando)` : 'Em background'}>
-      <BgTaskList sessionId={s.meta.id} tasks={s.bgTasks} />
-    </Section>
-  );
-}
-const BgSection = memo(BgSectionImpl);
-
 // ---- Alterações do turno ----------------------------------------------------------------
 function DiffSectionImpl({ diff }: { diff: string }) {
   const lines = useMemo(() => diff.split('\n').slice(0, 800), [diff]);
   return (
     <Section id="diff" title="Alterações do turno (diff)">
-      <pre className="m-0 max-h-[300px] overflow-auto rounded-md border border-border bg-[#0b0d11] px-2.5 py-2 font-mono text-[11.5px] leading-[1.45] break-words whitespace-pre-wrap">
+      <pre className="m-0 max-h-[300px] overflow-auto rounded-md border border-border bg-code px-2.5 py-2 font-mono text-[11.5px] leading-[1.45] break-words whitespace-pre-wrap">
         {lines.map((l, i) => {
-          const cls = l.startsWith('+') && !l.startsWith('+++') ? 'bg-ok/10 text-[#7ee2a8]'
-            : l.startsWith('-') && !l.startsWith('---') ? 'bg-err/10 text-[#ff9aa4]'
+          const cls = l.startsWith('+') && !l.startsWith('+++') ? 'bg-ok/10 text-diff-add'
+            : l.startsWith('-') && !l.startsWith('---') ? 'bg-err/10 text-diff-del'
               : l.startsWith('@@') ? 'text-info' : 'text-text-2';
           return <span key={i} className={cn('block min-h-[1.45em]', cls)}>{l}</span>;
         })}
@@ -272,13 +227,11 @@ function SessionInspector({ s }: { s: SessionState }) {
   return (
     <>
       <StatusSection s={s} v={v} />
-      {s.bgTasks.length ? <BgSection s={s} v={v} /> : null}
       <ContextSection s={s} v={v} />
       <TokensSection s={s} v={v} />
       <ChartsSection s={s} tk={keys.tk} ck={keys.ck} />
       <LimitsSection s={s} v={v} />
       {TOOL_MODE_PROVIDERS.has(s.meta.provider) ? <ToolModeSection s={s} v={v} /> : null}
-      {s.plan ? <PlanSection s={s} v={v} /> : null}
       <SessionSection s={s} v={v} />
       {s.startup ? <StartupSection s={s} v={v} /> : null}
       <TimelineSection s={s} n={s.timeline.length} last={s.timeline[s.timeline.length - 1]?.ts || 0} />
@@ -287,11 +240,37 @@ function SessionInspector({ s }: { s: SessionState }) {
   );
 }
 
+const TABS: [InspectorTab, string][] = [['work', 'Trabalho'], ['details', 'Detalhes']];
+
+function PanelTabs({ tab }: { tab: InspectorTab }) {
+  const needs = useNeedsCount();
+  return (
+    <div role="tablist" aria-label="Painel direito" className="flex h-9 shrink-0 border-b border-border">
+      {TABS.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          onClick={() => A.setInspectorTab(id)}
+          className={cn('flex items-center gap-1.5 px-3.5 text-[12.5px] text-muted-foreground hover:bg-surface-2 hover:text-foreground', tab === id && 'text-foreground shadow-[inset_0_-2px_0_var(--info)]')}
+        >
+          {label}
+          {id === 'work' && tab !== 'work' && needs > 0 && <span className="rounded-full bg-warn/20 px-1.5 text-[10.5px] text-warn tabular-nums" title="sessões que precisam de você">{needs}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Inspector() {
   const activeId = useApp((st) => st.activeId);
   const providers = useApp((st) => st.providers);
+  const tab = useInspectorTab();
+  const reveal = useApp((st) => st.reveal);
   const s = useThrottledSession(activeId, 250);
-  // Open/closed sections are remembered for the life of the panel (across sessions).
+  const body = useRef<HTMLDivElement>(null);
+  // Open/closed sections are remembered for the life of the panel (across sessions and tabs).
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(['tools']));
   const toggle = useCallback((key: string) => setCollapsed((cur) => {
     const next = new Set(cur);
@@ -299,10 +278,21 @@ export function Inspector() {
     return next;
   }), []);
   const ctx = useMemo(() => ({ collapsed, toggle }), [collapsed, toggle]);
+  // Someone asked for a section (footer gauges, background badge): expand it and bring it into view.
+  useEffect(() => {
+    if (!reveal) return;
+    setCollapsed((cur) => { if (!cur.has(reveal.section)) return cur; const next = new Set(cur); next.delete(reveal.section); return next; });
+    requestAnimationFrame(() => {
+      body.current?.querySelector(`[data-section="${reveal.section}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      useApp.setState({ reveal: null });
+    });
+  }, [reveal?.nonce]);
   return (
     <CollapseContext.Provider value={ctx}>
-      <aside aria-label="Inspetor" className="h-full min-h-0 overflow-x-hidden overflow-y-auto bg-surface-1">
-          {s ? <SessionInspector s={s} /> : (
+      <aside aria-label="Painel direito" className="flex h-full min-h-0 flex-col bg-surface-1">
+        <PanelTabs tab={tab} />
+        <div ref={body} key={tab} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          {tab === 'work' ? (s ? <WorkPanel key={s.meta.id} s={s} /> : <WorkEmpty />) : s ? <SessionInspector s={s} /> : (
             <>
               <Section id="state" title="Estado">
                 <Note>Nenhuma sessão aberta. Crie uma com Ctrl+N.</Note>
@@ -310,6 +300,8 @@ export function Inspector() {
               <ProvidersCard providers={providers} />
             </>
           )}
+        </div>
+        {tab === 'work' && s && <WorkFooter s={s} v={s.version} />}
       </aside>
     </CollapseContext.Provider>
   );

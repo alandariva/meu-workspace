@@ -15,9 +15,10 @@ const PROVIDERS = {
     name: 'Claude', vendor: 'Anthropic', bin: 'claude',
     install: isWin ? 'irm https://claude.ai/install.ps1 | iex' : 'curl -fsSL https://claude.ai/install.sh | bash',
     login: 'claude  (e depois /login)',
+    npmPackage: '@anthropic-ai/claude-code', // also where the latest version is looked up (cli-updates.js)
   },
-  codex: { name: 'ChatGPT · Codex', vendor: 'OpenAI', bin: 'codex', install: 'npm install -g @openai/codex', login: 'codex login' },
-  gemini: { name: 'Gemini', vendor: 'Google', bin: 'gemini', install: 'npm install -g @google/gemini-cli', login: 'gemini  (escolha "Login with Google")' },
+  codex: { name: 'ChatGPT · Codex', vendor: 'OpenAI', bin: 'codex', install: 'npm install -g @openai/codex', login: 'codex login', npmPackage: '@openai/codex' },
+  gemini: { name: 'Gemini', vendor: 'Google', bin: 'gemini', install: 'npm install -g @google/gemini-cli', login: 'gemini  (escolha "Login with Google")', npmPackage: '@google/gemini-cli' },
 };
 
 function run(cmd, args, timeout = 15000) {
@@ -76,6 +77,36 @@ async function which(bin) {
   return candidates(bin).find((p) => fs.existsSync(p)) || null;
 }
 
+/** First line of `<cli> --version` (null when it does not run). */
+async function readVersion(p) {
+  if (!p) return null;
+  const v = await run(p, ['--version']);
+  if (!v.ok && !v.stdout) return null;
+  return (v.stdout || v.stderr).trim().split(/\r?\n/)[0] || null;
+}
+
+/**
+ * How to run npm for a CLI installed with it: the npm next to the CLI (nvm, volta), else the one
+ * in PATH. On Windows npm is a .cmd, which Node only starts through a shell: run its npm-cli.js
+ * with node instead. Returns { command, prefixArgs, shell?, path } or null.
+ */
+async function npmFor(cliPath) {
+  const near = cliPath ? path.dirname(cliPath) : null;
+  if (isWin) {
+    const found = await which('npm');
+    for (const dir of [near, found && path.dirname(found)].filter(Boolean)) {
+      const js = path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+      if (!fs.existsSync(js)) continue;
+      const node = path.join(dir, 'node.exe');
+      return { command: fs.existsSync(node) ? node : 'node', prefixArgs: [js], path: path.join(dir, 'npm.cmd') };
+    }
+    return found ? { command: `"${found}"`, prefixArgs: [], shell: true, path: found } : null;
+  }
+  if (near && fs.existsSync(path.join(near, 'npm'))) return { command: path.join(near, 'npm'), prefixArgs: [], path: path.join(near, 'npm') };
+  const found = await which('npm');
+  return found ? { command: found, prefixArgs: [], path: found } : null;
+}
+
 async function detectOne(id, override) {
   const def = PROVIDERS[id];
   const info = { id, name: def.name, vendor: def.vendor, installed: false, path: null, version: null, auth: null, installHint: def.install, loginHint: def.login };
@@ -112,4 +143,4 @@ async function detectAll(overrides = {}) {
   return Object.fromEntries(results.map((r) => [r.id, r]));
 }
 
-module.exports = { detectAll, detectOne, PROVIDERS };
+module.exports = { detectAll, detectOne, readVersion, npmFor, PROVIDERS };

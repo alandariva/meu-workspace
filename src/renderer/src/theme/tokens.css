@@ -1,0 +1,272 @@
+/* Color tokens of both themes: the only place with literal colors in the interface.
+   :root is the light theme, .dark (set on <html> by theme.ts) the dark one. Both blocks
+   declare the same tokens (test/theme.test.mjs checks that, and the light contrast).
+   Values must be hex: Monaco and xterm read them at runtime (color.ts). */
+
+:root {
+  --radius: 0.5rem;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Ubuntu Mono', 'Courier New', monospace;
+  --sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Ubuntu, Cantarell, 'Noto Sans', 'DejaVu Sans', sans-serif;
+}
+
+/* ---------------------------------------------------------------- light */
+:root {
+  color-scheme: light;
+
+  /* shadcn */
+  --background: #ffffff;
+  --foreground: #1b1f27;
+  --card: #f6f7f9;
+  --card-foreground: #1b1f27;
+  --popover: #ffffff;
+  --popover-foreground: #1b1f27;
+  --primary: #3557c9;
+  --primary-foreground: #ffffff;
+  --secondary: #e9ecf2;
+  --secondary-foreground: #1b1f27;
+  --muted: #f0f2f5;
+  --muted-foreground: #556070;
+  --accent: #e4e8ef;
+  --accent-foreground: #1b1f27;
+  --destructive: #c42b39;
+  --destructive-foreground: #ffffff;
+  --border: #dde1e8;
+  --input: #cdd3dd;
+  --ring: #4669dd;
+  --sidebar: #f6f7f9;
+  --sidebar-foreground: #424a5a;
+  --sidebar-primary: #3557c9;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e9ecf2;
+  --sidebar-accent-foreground: #1b1f27;
+  --sidebar-border: #dde1e8;
+  --sidebar-ring: #4669dd;
+  --chart-1: #2f57cc;
+  --chart-2: #7440c9;
+  --chart-3: #0a6c7e;
+  --chart-4: #11734a;
+  --chart-5: #8a5800;
+
+  /* app surfaces and text */
+  --surface-1: #f6f7f9;
+  --surface-2: #f0f2f5;
+  --surface-3: #e6e9ef;
+  --surface-hover: #dfe3eb;
+  --border-strong: #c2c8d4;
+  --hairline: #e9ecf1;
+  --text-2: #424a5a;
+  --faint: #767e8e;
+
+  /* status and providers */
+  --info: #2f57cc;
+  --ok: #11734a;
+  --warn: #855500;
+  --err: #bf2836;
+  --think: #7440c9;
+  --tool: #0a6c7e;
+  --claude: #b25030;
+  --codex: #0b7a5f;
+  --gemini: #2563d9;
+  --api: #7a4fc9;
+
+  /* code, diffs and raw events */
+  --code: #f6f8fa;
+  --tag: #855500;
+  --err-line: #e8a9b0;
+  --err-soft: #9b1c2a;
+  --tool-line: #cabdf0;
+  --diff-add: #0f663c;
+  --diff-add-bg: #1f9d5f1f;
+  --diff-del: #a01f2d;
+  --diff-del-bg: #d6404d1a;
+
+  /* cards that ask for the user */
+  --attention: #fff8e1;
+  --attention-line: #e0bd55;
+  --attention-foreground: #7a5200;
+  --note: #f2f5fe;
+  --note-line: #b4c4f0;
+
+  /* solid controls (A2UI) */
+  --primary-hover: #2c4ab0;
+  --danger: #bf2836;
+  --danger-line: #a01f2d;
+  --danger-hover: #a01f2d;
+  --danger-foreground: #ffffff;
+  --chip-selected: #3557c9;
+  --chip-selected-foreground: #ffffff;
+  --media: #000000;
+
+  /* selection, scrollbars, shadows and search hits */
+  --selection-base: #6b8cf0;
+  --scrollbar: #cbd1dc;
+  --scrollbar-hover: #aeb6c5;
+  --shadow-popup: #1b1f2726;
+  --shadow-modal: #1b1f2733;
+  --overlay: #1b1f2759;
+  --mark: #facc158c;
+  --mark-foreground: #1b1f27;
+
+  /* categorical series (charts, context breakdown): fixed order, never cycled. Each theme\n     is validated for CVD separation and 3:1 contrast on its inspector surface (--surface-1). */
+  --cat-1: #1f74d1;
+  --cat-2: #cf5714;
+  --cat-3: #008c72;
+  --cat-4: #a87000;
+  --cat-5: #cc3a77;
+  --cat-6: #008a17;
+  --cat-7: #7560d6;
+  --cat-8: #d64545;
+  --cat-other: #6b7385;
+
+  /* code editor (Monaco) */
+  --syntax-comment: #616a7b;
+  --syntax-string: #33701a;
+  --syntax-regexp: #855500;
+  --syntax-number: #a8430a;
+  --editor-line: #f4f6f9;
+  --editor-guide: #e5e8ee;
+  --editor-whitespace: #cbd1dc;
+
+  /* terminal ANSI colors not covered by the tokens above */
+  --term-black: #1b1f27;
+  --term-white: #5f6778;
+  --term-bright-black: #767e8e;
+  --term-bright-white: #3a4150;
+  --term-bright-red: #a01f2d;
+  --term-bright-green: #0f663c;
+  --term-bright-yellow: #704a00;
+  --term-bright-blue: #2447b0;
+  --term-bright-magenta: #5c2fae;
+  --term-bright-cyan: #075a69;
+}
+
+/* ---------------------------------------------------------------- dark */
+.dark {
+  color-scheme: dark;
+
+  /* shadcn */
+  --background: #0f1115;
+  --foreground: #e6e8ee;
+  --card: #14171d;
+  --card-foreground: #e6e8ee;
+  --popover: #1a1e26;
+  --popover-foreground: #e6e8ee;
+  --primary: #3557c9;
+  --primary-foreground: #ffffff;
+  --secondary: #222733;
+  --secondary-foreground: #e6e8ee;
+  --muted: #1a1e26;
+  --muted-foreground: #7d8595;
+  --accent: #262c39;
+  --accent-foreground: #e6e8ee;
+  --destructive: #c2414e;
+  --destructive-foreground: #ffffff;
+  --border: #2a303c;
+  --input: #2a303c;
+  --ring: #4669dd;
+  --sidebar: #14171d;
+  --sidebar-foreground: #b4bac6;
+  --sidebar-primary: #3557c9;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #222733;
+  --sidebar-accent-foreground: #e6e8ee;
+  --sidebar-border: #2a303c;
+  --sidebar-ring: #4669dd;
+  --chart-1: #7aa2ff;
+  --chart-2: #b48cff;
+  --chart-3: #5ec4d6;
+  --chart-4: #4cc38a;
+  --chart-5: #f0b429;
+
+  /* app surfaces and text */
+  --surface-1: #14171d;
+  --surface-2: #1a1e26;
+  --surface-3: #222733;
+  --surface-hover: #262c39;
+  --border-strong: #394152;
+  --hairline: #1d2129;
+  --text-2: #b4bac6;
+  --faint: #596070;
+
+  /* status and providers */
+  --info: #7aa2ff;
+  --ok: #4cc38a;
+  --warn: #f0b429;
+  --err: #f0616d;
+  --think: #b48cff;
+  --tool: #5ec4d6;
+  --claude: #d97757;
+  --codex: #10a37f;
+  --gemini: #4f8cff;
+  --api: #a37ee8;
+
+  /* code, diffs and raw events */
+  --code: #0b0d11;
+  --tag: #e5c07b;
+  --err-line: #6b2b33;
+  --err-soft: #ffb3ba;
+  --tool-line: #3b3470;
+  --diff-add: #7ee2a8;
+  --diff-add-bg: #1c3a2a55;
+  --diff-del: #ff9aa4;
+  --diff-del-bg: #4a1f2655;
+
+  /* cards that ask for the user */
+  --attention: #2a2412;
+  --attention-line: #7a6220;
+  --attention-foreground: #ffd57a;
+  --note: #121a2b;
+  --note-line: #2d4a8a;
+
+  /* solid controls (A2UI) */
+  --primary-hover: #3e62da;
+  --danger: #5b1f27;
+  --danger-line: #7d2a35;
+  --danger-hover: #6f2530;
+  --danger-foreground: #ffffff;
+  --chip-selected: #23387a;
+  --chip-selected-foreground: #ffffff;
+  --media: #000000;
+
+  /* selection, scrollbars, shadows and search hits */
+  --selection-base: #3b5bdb;
+  --scrollbar: #2c3240;
+  --scrollbar-hover: #3a4254;
+  --shadow-popup: #00000088;
+  --shadow-modal: #00000080;
+  --overlay: #0000008c;
+  --mark: #facc1566;
+  --mark-foreground: #ffffff;
+
+  /* categorical series (charts, context breakdown): fixed order, never cycled. Each theme\n     is validated for CVD separation and 3:1 contrast on its inspector surface (--surface-1). */
+  --cat-1: #338ced;
+  --cat-2: #e76624;
+  --cat-3: #00a888;
+  --cat-4: #d28e05;
+  --cat-5: #e24d8b;
+  --cat-6: #0aac23;
+  --cat-7: #9887ef;
+  --cat-8: #eb6263;
+  --cat-other: #7d8595;
+
+  /* code editor (Monaco) */
+  --syntax-comment: #6b7385;
+  --syntax-string: #9ece6a;
+  --syntax-regexp: #e5c07b;
+  --syntax-number: #ff9e64;
+  --editor-line: #161a21;
+  --editor-guide: #1f242e;
+  --editor-whitespace: #2c3240;
+
+  /* terminal ANSI colors not covered by the tokens above */
+  --term-black: #222733;
+  --term-white: #b4bac6;
+  --term-bright-black: #596070;
+  --term-bright-white: #e6e8ee;
+  --term-bright-red: #ff8a94;
+  --term-bright-green: #6fdca5;
+  --term-bright-yellow: #ffd166;
+  --term-bright-blue: #9db9ff;
+  --term-bright-magenta: #cba8ff;
+  --term-bright-cyan: #86dfee;
+}

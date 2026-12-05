@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
 import { getApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
-import { monaco, THEME } from './monaco-setup';
+import { monaco, useMonacoTheme } from './monaco-setup';
 import { LANGUAGE_LABEL, languageFor } from './languages';
 
 type TextEntry = {
@@ -174,6 +174,7 @@ if (import.meta.hot) {
 const fmtSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${n.toLocaleString('pt-BR')} bytes`);
 
 export default function MonacoPane({ path }: { path: string }) {
+  const theme = useMonacoTheme();
   useRegistry();
   const tabs = useApp((s) => s.tabs);
   const entry = entries.get(path);
@@ -277,7 +278,7 @@ export default function MonacoPane({ path }: { path: string }) {
           {shownUri && (
             <Editor
               path={shownUri}
-              theme={THEME}
+              theme={theme}
               keepCurrentModel
               saveViewState
               loading={<div className="flex h-full items-center justify-center text-muted-foreground"><Loader2 className="size-4 animate-spin" /></div>}

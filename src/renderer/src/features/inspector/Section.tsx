@@ -9,7 +9,8 @@ export interface CollapseState { collapsed: Set<string>; toggle: (key: string) =
 export const CollapseContext = createContext<CollapseState>({ collapsed: new Set(), toggle: () => {} });
 export const useCollapse = () => useContext(CollapseContext);
 
-export function Section({ id, title, actions, children, className }: { id: string; title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
+/** `summary`: shown in place of the content while the section is closed; clicking it opens it. */
+export function Section({ id, title, actions, summary, children, className }: { id: string; title: ReactNode; actions?: ReactNode; summary?: ReactNode; children: ReactNode; className?: string }) {
   const { collapsed, toggle } = useCollapse();
   const open = !collapsed.has(id);
   return (
@@ -22,6 +23,7 @@ export function Section({ id, title, actions, children, className }: { id: strin
           </CollapsibleTrigger>
           {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
         </div>
+        {!open && summary ? <CollapsibleTrigger className="mt-1 block w-full rounded text-left hover:bg-surface-hover">{summary}</CollapsibleTrigger> : null}
         <CollapsibleContent className="pt-2">{children}</CollapsibleContent>
       </section>
     </Collapsible>

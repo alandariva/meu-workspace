@@ -5,7 +5,7 @@ import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, typ
 import { ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { groupSessions, projectFor, relativeTo } from '@/lib/projects.js';
+import { groupSessions, homeOf, projectFor, relativeTo } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
 import { getApp, sessions, useApp } from '@/store/app-store';
@@ -63,12 +63,12 @@ export function useOrphansOpen() {
 const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring';
 
 interface SessionRowProps {
-  id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; time: string;
+  id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
   dot: string | null; state: string; active: boolean;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, time, dot, state, active, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
   return (
@@ -77,7 +77,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}\n${prov} · ${cwd}\n${STATE_LABEL[state] || state}`}
+      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${STATE_LABEL[state] || state}`}
       onClick={open}
       onKeyDown={onKeyActivate(open)}
       onContextMenu={() => onMenu(id)}
@@ -92,6 +92,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
           <span className="shrink-0">{prov}</span>
           {time && <span className="shrink-0">· {time}</span>}
           {sub && <span className="min-w-0 truncate">· ↳ {sub}</span>}
+          {branch && <span className="min-w-0 truncate text-info/80">· ⎇ {branch}</span>}
         </div>
       </div>
       {dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
@@ -270,7 +271,8 @@ export function ProjectTree() {
         agentName={m.agentName}
         title={m.title}
         cwd={m.cwd}
-        sub={project ? relativeTo(project.path, m.cwd) : ''}
+        sub={project ? relativeTo(project.path, homeOf(m)) : ''}
+        branch={m.worktree?.branch}
         time={fmtRelative(recency(m))}
         dot={liveDot(m.id)}
         state={st?.status?.state || 'idle'}
@@ -368,7 +370,7 @@ function ProjectMenu({ project: p }: { project: Project }) {
 }
 
 function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[] }) {
-  const orphan = !projectFor(meta.cwd, projects);
+  const orphan = !projectFor(homeOf(meta), projects);
   return (
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
@@ -379,6 +381,7 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
       <ContextMenuItem className={itemCls} onSelect={() => { A.stopSession(meta.id); }}><Power />Parar processo do CLI</ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem className={itemCls} variant="destructive" onSelect={() => { A.removeSession(meta); }}><Trash2 />Excluir sessão</ContextMenuItem>
+      {meta.worktree && <ContextMenuItem className={itemCls} variant="destructive" onSelect={() => { A.removeSessionWithWorktree(meta); }}><Trash2 />Excluir sessão e worktree…</ContextMenuItem>}
     </>
   );
 }

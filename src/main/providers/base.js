@@ -258,4 +258,58 @@ function toolTitle(name, input = {}) {
   return name;
 }
 
-module.exports = { BaseProvider, LineSplitter, cleanEnv, resolveSpawn, toolKind, toolTitle };
+// Ends a process and everything it started (Windows: taskkill /T; elsewhere: its process group,
+// so the child must have been spawned with detached: true).
+function killTree(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode) return;
+  try {
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+    else process.kill(-proc.pid, 'SIGKILL');
+  } catch { try { proc.kill('SIGKILL'); } catch { /* ignore */ } }
+}
+
+/**
+ * Runs a command with no stdin and hands each output line to onLine (stdout and stderr, as they
+ * come; terminal progress redraws keep only their last state). Colors are turned off.
+ * Returns { kill(), done } where done resolves { code, signal, timedOut, error } and never rejects.
+ */
+function spawnLogged({ command, args = [], shell = false, cwd, env, onLine = () => {}, timeoutMs = 0 }) {
+  let proc = null;
+  let timer = null;
+  let timedOut = false;
+  const out = new LineSplitter();
+  const err = new LineSplitter();
+  const emit = (line, stream) => {
+    const last = String(line).split('\r').filter((s) => s.trim()).pop();
+    if (last) onLine(last, stream);
+  };
+  const done = new Promise((resolve) => {
+    let settled = false;
+    const finish = (r) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      for (const l of out.flush()) emit(l, 'out');
+      for (const l of err.flush()) emit(l, 'err');
+      resolve({ timedOut, ...r });
+    };
+    try {
+      proc = spawn(command, args, {
+        cwd, shell, windowsHide: true,
+        env: env || cleanEnv({ NO_COLOR: '1', FORCE_COLOR: '0' }),
+        detached: process.platform !== 'win32', // own process group: killTree can end the whole tree
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) { finish({ code: null, signal: null, error: e.message }); return; }
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
+    proc.stdout.on('data', (c) => { for (const l of out.push(c)) emit(l, 'out'); });
+    proc.stderr.on('data', (c) => { for (const l of err.push(c)) emit(l, 'err'); });
+    proc.on('error', (e) => finish({ code: null, signal: null, error: e.message }));
+    proc.on('close', (code, signal) => finish({ code, signal, error: null }));
+    if (timeoutMs) timer = setTimeout(() => { timedOut = true; killTree(proc); }, timeoutMs);
+  });
+  return { kill: () => killTree(proc), done, get pid() { return proc ? proc.pid : null; } };
+}
+
+module.exports = { BaseProvider, LineSplitter, cleanEnv, resolveSpawn, killTree, spawnLogged, toolKind, toolTitle };

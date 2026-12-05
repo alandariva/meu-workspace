@@ -84,14 +84,14 @@ function permTitle(p: Permission): string {
 
 function CardHead({ p }: { p: Permission }) {
   return (
-    <div className="mb-1.5 flex items-center gap-2 font-semibold text-[#ffd57a]">
+    <div className="mb-1.5 flex items-center gap-2 font-semibold text-attention-foreground">
       <Hand className="size-4" />
       {permTitle(p)}
     </div>
   );
 }
 
-const CARD = 'mx-auto my-2 max-w-[872px] rounded-[10px] border border-[#7a6220] bg-[#2a2412] px-3.5 py-3';
+const CARD = 'mx-auto my-2 max-w-[872px] rounded-[10px] border border-attention-line bg-attention px-3.5 py-3';
 
 /** One request, rendered as an A2UI surface; mounted once per requestId (typing survives). */
 const PermissionCard = memo(function PermissionCard({ p }: { p: Permission }) {
@@ -196,7 +196,7 @@ function PermissionFallback({ p }: { p: Permission }) {
   } else {
     const detail = p.input?.command || (p.input?.changes ? p.input.changes.map((c: any) => `${c.kind?.type || c.kind || ''} ${c.path}\n${c.diff || ''}`).join('\n') : null) || pretty(p.input);
     body = (
-      <div className="my-2 max-h-[200px] overflow-auto rounded-md border border-border bg-[#0b0d11] px-2.5 py-2 font-mono text-xs break-words whitespace-pre-wrap">
+      <div className="my-2 max-h-[200px] overflow-auto rounded-md border border-border bg-code px-2.5 py-2 font-mono text-xs break-words whitespace-pre-wrap">
         {p.title && p.title !== detail ? `${p.title}\n\n${truncate(detail, 6000)}` : truncate(detail, 6000)}
       </div>
     );

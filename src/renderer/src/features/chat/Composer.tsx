@@ -28,7 +28,7 @@ function BarSelect({ value, options, onChange, title, className }: { value: stri
       <SelectTrigger
         size="sm"
         title={title}
-        className={cn('h-7 gap-1 border-border bg-surface-2 px-2 py-0 text-xs shadow-none data-[size=sm]:h-7 dark:bg-surface-2 dark:hover:bg-surface-hover', className)}
+        className={cn('h-7 gap-1 border-border bg-surface-2 px-2 py-0 text-xs shadow-none hover:bg-surface-hover data-[size=sm]:h-7 dark:bg-surface-2 dark:hover:bg-surface-hover', className)}
       >
         <SelectValue />
       </SelectTrigger>
@@ -109,6 +109,15 @@ export function Composer({ s }: { s: SessionState }) {
       if (el) { el.focus(); el.setSelectionRange(t.length, t.length); }
     });
   };
+
+  // Text sent from elsewhere ("citar no chat" in the changes panel) goes at the end.
+  const insert = useApp((st) => (st.composerInsert?.sessionId === id ? st.composerInsert : null));
+  useEffect(() => {
+    if (!insert) return;
+    const current = aui.composer().getState().text.trimEnd();
+    setText(`${current ? `${current} ` : ''}${insert.text} `);
+    useApp.setState({ composerInsert: null });
+  }, [insert]);
 
   // ---- attachments ---------------------------------------------------------------------
   const atts = usePendingAttachments(id);
@@ -251,7 +260,7 @@ export function Composer({ s }: { s: SessionState }) {
           </div>
         )}
         {menuOpen && (
-          <div ref={listRef} className="absolute inset-x-0 bottom-full z-10 mb-1.5 overflow-hidden rounded-lg border border-border-strong bg-popover shadow-[0_8px_24px_#0008]">
+          <div ref={listRef} className="absolute inset-x-0 bottom-full z-10 mb-1.5 overflow-hidden rounded-lg border border-border-strong bg-popover shadow-[0_8px_24px_var(--shadow-popup)]">
             <Command shouldFilter={false} value={matches[selIndex]?.name} className="bg-transparent">
               <CommandList className="max-h-[260px]">
                 {matches.map((c, i) => (

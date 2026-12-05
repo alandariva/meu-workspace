@@ -2,7 +2,7 @@
 // (projects and files split vertically; the split is resizable and remembered).
 import { useRef } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw, Search } from 'lucide-react';
+import { ArrowUp, BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, ExternalLink, FolderOpen, Plus, RefreshCw, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, PROVIDER_META } from '@/lib/format';
 import { projectFor, relativeTo } from '@/lib/projects.js';
@@ -14,12 +14,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { PROVIDERS } from '@/features/project/shared';
 import { openKb } from '@/features/knowledge/kb-store';
 import { openSearch } from '@/features/search/search-store';
+import { ThemeMenu } from '@/features/theme/ThemeMenu';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
 import { FileExplorer, selectCurrentFolder, type FileExplorerHandle } from './FileExplorer';
 
 function ProviderPills() {
   const providers = useApp((s) => s.providers);
+  const updates = useApp((s) => s.updates);
   const apiAgents = useApp((s) => s.apiAgents);
   return (
     <div className="mt-2 flex flex-wrap gap-1.5">
@@ -27,6 +29,8 @@ function ProviderPills() {
         const p = providers?.[id];
         const dot = !p ? 'bg-faint' : !p.installed ? 'bg-err' : p.auth?.loggedIn === false ? 'bg-warn' : 'bg-ok';
         const tip = !p ? 'verificando…' : !p.installed ? 'CLI não instalado' : `${p.version || ''}${p.auth?.plan ? ' · plano ' + p.auth.plan : ''}${p.auth?.loggedIn === false ? ' · não logado' : ''}`;
+        const upd = updates?.items[id];
+        const hasUpdate = !!upd?.updateAvailable;
         return (
           <Tooltip key={id}>
             <TooltipTrigger asChild>
@@ -37,9 +41,14 @@ function ProviderPills() {
               >
                 <span className={cn('size-[7px] rounded-full', dot)} />
                 {PROVIDER_META[id].short}
+                {hasUpdate && <ArrowUp className="size-3 text-warn" aria-label="atualização disponível" />}
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">{tip}<br /><span className="opacity-70">Clique para ver detalhes</span></TooltipContent>
+            <TooltipContent side="bottom">
+              {tip}
+              {hasUpdate && <><br /><span className="text-warn">Atualização disponível: {upd!.version} → {upd!.latest}</span></>}
+              <br /><span className="opacity-70">Clique para ver detalhes</span>
+            </TooltipContent>
           </Tooltip>
         );
       })}
@@ -143,6 +152,7 @@ export function Sidebar() {
       <div className="shrink-0 px-3 pt-3 pb-2.5">
         <div className="flex items-center gap-2 text-sm font-semibold tracking-[.2px]">
           <span className="text-info">◆</span> Meu Workspace
+          <ThemeMenu className="ml-auto" />
         </div>
         <ProviderPills />
       </div>

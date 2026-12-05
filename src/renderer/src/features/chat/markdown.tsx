@@ -2,7 +2,7 @@
 // through assistant-ui's MarkdownTextPrimitive (reads the part text from the runtime and
 // memoizes the parse); elsewhere (plan approvals) through react-markdown directly. Code blocks
 // are highlighted by shiki once complete, with a copy button; links open in the browser.
-import { createContext, memo, useContext, useMemo, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { createContext, memo, useContext, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MarkdownTextPrimitive, type SyntaxHighlighterProps } from '@assistant-ui/react-markdown';
@@ -50,18 +50,18 @@ export const CodeBlock = memo(function CodeBlock({ language, code, node }: { lan
   const open = blockIsOpen(stream.text, stream.done, node);
   const hl = useHighlight(src, language, !open);
   return (
-    <div className="mw-code group/code relative my-2 overflow-hidden rounded-lg border border-border bg-[#0b0d11]">
+    <div className="mw-code group/code relative my-2 overflow-hidden rounded-lg border border-border bg-code">
       <div className="flex h-6 items-center justify-between border-b border-border/70 pr-1 pl-2.5 text-[11px] text-muted-foreground">
         <span className="font-mono">{language || 'texto'}</span>
         <CopyButton text={src} className="opacity-60 group-hover/code:opacity-100" />
       </div>
-      <pre className="m-0 overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[1.55]" style={hl?.fg ? { color: hl.fg } : undefined}>
+      <pre className="m-0 overflow-x-auto px-3 py-2 font-mono text-[12.5px] leading-[1.55]">
         <code>
           {hl
             ? hl.tokens.map((line, i) => (
               <span key={i}>
                 {line.map((t, j) => (
-                  <span key={j} style={{ color: t.color, fontStyle: t.fontStyle && t.fontStyle & 1 ? 'italic' : undefined, fontWeight: t.fontStyle && t.fontStyle & 2 ? 600 : undefined }}>{t.content}</span>
+                  <span key={j} className="mw-token" style={t.htmlStyle as CSSProperties}>{t.content}</span>
                 ))}
                 {i < hl.tokens.length - 1 ? '\n' : null}
               </span>

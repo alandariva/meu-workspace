@@ -86,7 +86,7 @@ class SessionManager {
     }));
   }
 
-  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId }) {
+  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId, toolMode: askedMode, worktree }) {
     if (!PROVIDER_CLASSES[provider]) throw new Error(`Provedor desconhecido: ${provider}`);
     let agent = null;
     if (provider === 'api') {
@@ -95,14 +95,17 @@ class SessionManager {
     }
     const id = crypto.randomUUID();
     const now = Date.now();
-    // Tool Execution Mode: the provider's saved preference (settings.toolModes), fixed per session.
+    // Tool Execution Mode, fixed per session: the one asked for (the dialog or a profile), else
+    // the provider's saved preference (settings.toolModes), which asking does not change.
     const savedMode = (this.getSettings() || {}).toolModes?.[provider];
-    const toolMode = toolModes.adapterFor(provider) ? (toolModes.isMode(savedMode) ? savedMode : 'auto') : undefined;
+    const toolMode = toolModes.adapterFor(provider) ? [askedMode, savedMode].find(toolModes.isMode) || 'auto' : undefined;
     const meta = {
       id, provider, cwd, title: title || 'Nova sessão', model: model || 'default', effort: effort || 'default',
       ...(toolMode ? { toolMode } : {}),
       permissionMode: permissionMode || 'ask', remoteControl: provider === 'claude' && !!remoteControl, nativeId: null, createdAt: now, updatedAt: now, logFile: this.logFile(id),
       ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
+      // A git worktree made for this session (main.js): cwd is inside it, `from` is where it was asked.
+      ...(worktree ? { worktree } : {}),
     };
     this.metas.set(id, meta);
     this.writeData(id, { meta, snapshot: null });
@@ -368,6 +371,13 @@ class SessionManager {
     this.onProviderEvent(id, p, { kind: 'status', ts: Date.now(), state: 'stopped', detail });
   }
 
+  /** Sessions of this CLI whose process is running or starting (they keep the old version after an update). */
+  liveFor(provider) {
+    return [...this.metas.values()]
+      .filter((m) => m.provider === provider && (this.providers.has(m.id) || !!this.starting?.has(m.id)))
+      .map((m) => ({ id: m.id, title: m.title, busy: !!this.providers.get(m.id)?.busy }));
+  }
+
   /** Sessions working in `folder` or below it, with the state of their CLI process. */
   inFolder(folder) {
     return [...this.metas.values()].filter((m) => contains(folder, m.cwd)).map((m) => {
@@ -386,9 +396,19 @@ class SessionManager {
   relocate(from, to) {
     const changed = [];
     for (const meta of this.metas.values()) {
+      let touched = false;
       const next = remapPath(meta.cwd, from, to);
-      if (!next || next === meta.cwd) continue;
-      meta.cwd = next;
+      if (next && next !== meta.cwd) { meta.cwd = next; touched = true; }
+      // A worktree session belongs to the folder it was asked in (its repository), which may move.
+      const wt = meta.worktree;
+      if (wt) {
+        const moved = { from: remapPath(wt.from, from, to), repo: remapPath(wt.repo, from, to), path: remapPath(wt.path, from, to) };
+        if (moved.from || moved.repo || moved.path) {
+          meta.worktree = { ...wt, from: moved.from || wt.from, repo: moved.repo || wt.repo, path: moved.path || wt.path };
+          touched = true;
+        }
+      }
+      if (!touched) continue;
       try { this.writeMeta(meta.id); } catch (e) { console.error(`não foi possível salvar a sessão ${meta.id}: ${e.message}`); }
       changed.push(meta.id);
     }

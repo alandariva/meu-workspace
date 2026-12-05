@@ -1,13 +1,11 @@
 /* The renderer was written against the app's original variable names; shadcn reuses some of
    them (--muted, --accent) as background colors, so A2UI surfaces get their own scope. */
 .a2ui-scope {
-  --bg-1: #14171d; --bg-2: #1a1e26; --bg-3: #222733; --bg-hover: #262c39;
-  --border: #2a303c; --border-strong: #394152;
-  --text: #e6e8ee; --text-2: #b4bac6; --muted: #7d8595; --faint: #596070;
-  --accent: #7aa2ff; --warn: #f0b429; --err: #f0616d; --radius: 8px;
+  --bg-1: var(--surface-1); --bg-2: var(--surface-2); --bg-3: var(--surface-3); --bg-hover: var(--surface-hover);
+  --text: var(--foreground); --muted: var(--muted-foreground); --accent: var(--info); --radius: 8px;
   color: var(--text);
 }
-/* A2UI v1.0 renderer (src/renderer/a2ui). Dark theme, reuses the app variables from styles.css. */
+/* A2UI v1.0 renderer (src/renderer/a2ui). Colors come from the theme tokens (theme/tokens.css). */
 
 .a2ui-host { display: flex; flex-direction: column; gap: 14px; color: var(--text); font-size: 13px; line-height: 1.45; min-width: 0; }
 .a2ui-surface { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -52,7 +50,7 @@
 .a2ui-media-note { display: block; font-size: 12px; color: var(--muted); font-style: italic; }
 .a2ui-image:has(> .a2ui-img[hidden]) { width: auto; height: auto; } /* blocked/broken: fit the notice */
 .a2ui-video-box { min-width: 0; }
-.a2ui-video { display: block; width: 100%; max-width: 560px; border-radius: var(--radius); background: #000; }
+.a2ui-video { display: block; width: 100%; max-width: 560px; border-radius: var(--radius); background: var(--media); }
 .a2ui-audio-box { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .a2ui-audio-caption { font-size: 12px; color: var(--text-2); }
 .a2ui-audio { width: 100%; max-width: 420px; }
@@ -63,13 +61,13 @@
 
 /* ---------- buttons ---------- */
 .a2ui-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 5px 14px; background: var(--bg-3); border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); font: inherit; cursor: pointer; text-align: center; max-width: 100%; }
-.a2ui-btn:hover:not(:disabled) { background: var(--bg-hover, #262c39); }
+.a2ui-btn:hover:not(:disabled) { background: var(--bg-hover); }
 .a2ui-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .a2ui-btn:disabled { opacity: .45; cursor: default; }
-.a2ui-btn-primary { background: #3557c9; border-color: #4669dd; color: #fff; }
-.a2ui-btn-primary:hover:not(:disabled) { background: #3e62da; }
-.a2ui-btn-danger { background: #5b1f27; border-color: #7d2a35; color: #fff; }
-.a2ui-btn-danger:hover:not(:disabled) { background: #6f2530; }
+.a2ui-btn-primary { background: var(--primary); border-color: var(--ring); color: var(--primary-foreground); }
+.a2ui-btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.a2ui-btn-danger { background: var(--danger); border-color: var(--danger-line); color: var(--danger-foreground); }
+.a2ui-btn-danger:hover:not(:disabled) { background: var(--danger-hover); }
 .a2ui-btn-borderless { background: transparent; border-color: transparent; color: var(--accent); padding: 4px 6px; }
 .a2ui-btn-borderless:hover:not(:disabled) { background: var(--bg-3); }
 .a2ui-btn-borderless.a2ui-btn-danger { background: transparent; border-color: transparent; color: var(--err); }
@@ -85,13 +83,13 @@
 .a2ui-label:empty { display: none; }
 .a2ui-required { color: var(--err); }
 .a2ui-input { width: 100%; background: var(--bg-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; color: var(--text); font: inherit; outline: none; }
-.a2ui-input:focus { border-color: #4669dd; }
-.a2ui-input::placeholder { color: var(--faint, #596070); }
+.a2ui-input:focus { border-color: var(--ring); }
+.a2ui-input::placeholder { color: var(--faint); }
 .a2ui-input[aria-invalid="true"] { border-color: var(--err); }
 .a2ui-input:disabled { opacity: .6; cursor: default; }
 .a2ui-input[readonly] { color: var(--text-2); }
 .a2ui-textarea { resize: vertical; min-height: 64px; }
-.a2ui-datetime { color-scheme: dark; max-width: 260px; }
+.a2ui-datetime { max-width: 260px; }
 .a2ui-checks { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .a2ui-checks:empty { display: none; }
 .a2ui-check-error { color: var(--err); }
@@ -99,7 +97,7 @@
 .a2ui-check-info { color: var(--muted); }
 
 .a2ui-checkbox { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
-.a2ui-checkbox-input, .a2ui-option-input { accent-color: #4669dd; margin: 0; width: 15px; height: 15px; flex: none; }
+.a2ui-checkbox-input, .a2ui-option-input { accent-color: var(--ring); margin: 0; width: 15px; height: 15px; flex: none; }
 
 .a2ui-options { display: flex; flex-direction: column; gap: 2px; }
 .a2ui-option { display: flex; align-items: center; gap: 8px; padding: 3px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer; }
@@ -107,7 +105,7 @@
 .a2ui-choice-chips .a2ui-options { flex-direction: row; flex-wrap: wrap; gap: 6px; }
 .a2ui-chip { display: inline-flex; align-items: center; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--bg-2); color: var(--text-2); cursor: pointer; user-select: none; }
 .a2ui-chip:hover { background: var(--bg-3); color: var(--text); }
-.a2ui-chip.is-selected { background: #23387a; border-color: #4669dd; color: #fff; }
+.a2ui-chip.is-selected { background: var(--chip-selected); border-color: var(--ring); color: var(--chip-selected-foreground); }
 .a2ui-chip:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .a2ui-filter { max-width: 260px; padding: 4px 8px; font-size: 12px; }
 .a2ui-choice-empty { font-size: 12px; color: var(--muted); }
@@ -116,7 +114,7 @@
 
 .a2ui-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .a2ui-slider-value { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.a2ui-slider { width: 100%; accent-color: #4669dd; margin: 2px 0; }
+.a2ui-slider { width: 100%; accent-color: var(--ring); margin: 2px 0; }
 
 /* ---------- tabs & modal ---------- */
 .a2ui-tabs { display: flex; flex-direction: column; min-width: 0; }
@@ -129,15 +127,15 @@
 
 .a2ui-modal-wrap { display: contents; }
 .a2ui-modal-trigger { display: inline-flex; align-self: flex-start; }
-dialog.a2ui-modal { padding: 0; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-1); color: var(--text); width: min(640px, 92vw); max-height: 85vh; box-shadow: 0 16px 48px rgba(0, 0, 0, .5); }
-dialog.a2ui-modal::backdrop { background: rgba(0, 0, 0, .55); }
+dialog.a2ui-modal { padding: 0; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-1); color: var(--text); width: min(640px, 92vw); max-height: 85vh; box-shadow: 0 16px 48px var(--shadow-modal); }
+dialog.a2ui-modal::backdrop { background: var(--overlay); }
 .a2ui-modal-body { padding: 18px 20px; max-height: 85vh; overflow: auto; }
 .a2ui-modal-close { position: absolute; top: 6px; right: 8px; background: none; border: none; color: var(--muted); font-size: 14px; padding: 4px 6px; border-radius: 4px; cursor: pointer; z-index: 1; }
 .a2ui-modal-close:hover { color: var(--text); background: var(--bg-3); }
 
 /* ---------- problems ---------- */
-.a2ui-unknown { border: 1px dashed var(--err); background: rgba(240, 97, 109, .08); color: var(--err); padding: 6px 10px; border-radius: 6px; font-size: 12px; font-family: var(--mono); }
-.a2ui-missing { display: inline-block; color: var(--faint, #596070); font-size: 12px; line-height: 1; }
+.a2ui-unknown { border: 1px dashed var(--err); background: color-mix(in srgb, var(--err) 8%, transparent); color: var(--err); padding: 6px 10px; border-radius: 6px; font-size: 12px; font-family: var(--mono); }
+.a2ui-missing { display: inline-block; color: var(--faint); font-size: 12px; line-height: 1; }
 
 .a2ui-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
