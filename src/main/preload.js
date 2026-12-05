@@ -93,6 +93,8 @@ contextBridge.exposeInMainWorld('api', {
   readFile: (file) => call('fs:read', file),
   writeFile: (file, content) => call('fs:write', file, content),
   stat: (file) => call('fs:stat', file),
+  readImage: (file) => call('fs:readImage', file),
+  locate: (base, p) => call('fs:locate', base, p),
   reveal: (p) => call('shell:reveal', p),
   openPath: (p) => call('shell:openPath', p),
   openExternal: (url) => call('shell:openExternal', url),

@@ -24,6 +24,10 @@
 .mw-md strong { font-weight: 600; color: var(--foreground); }
 .mw-inline-code { background: var(--surface-3); padding: 1px 5px; border-radius: 4px; font-family: var(--mono); font-size: .9em; }
 .mw-code .mw-inline-code { background: none; padding: 0; }
+/* A path of a file found on disk (FileRef): click opens it, right click shows the file menu. */
+.mw-file-ref { color: var(--info); cursor: pointer; text-underline-offset: 2px; }
+.mw-file-ref:hover { text-decoration: underline; }
+.mw-file-ref .mw-inline-code { color: var(--info); }
 
 /* Syntax highlighting (highlight.ts): each token carries its color for both themes. */
 .mw-token { color: var(--shiki-light); font-style: var(--shiki-light-font-style); font-weight: var(--shiki-light-font-weight); }

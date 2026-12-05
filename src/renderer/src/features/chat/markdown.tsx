@@ -1,17 +1,25 @@
 // Markdown for assistant text (react-markdown + remark-gfm). Inside a message part it renders
 // through assistant-ui's MarkdownTextPrimitive (reads the part text from the runtime and
 // memoizes the parse); elsewhere (plan approvals) through react-markdown directly. Code blocks
-// are highlighted by shiki once complete, with a copy button; links open in the browser.
+// are highlighted by shiki once complete, with a copy button; links open in the browser. Paths of
+// files (in text, inline code or a link target) become file links once found on disk (FileRef).
 import { createContext, memo, useContext, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MarkdownTextPrimitive, type SyntaxHighlighterProps } from '@assistant-ui/react-markdown';
 import { Check, Copy } from 'lucide-react';
 import { api } from '@/store/api';
 import { cn } from '@/lib/utils';
+import { looksLikePath, remarkFileRefs } from '@/lib/file-refs.js';
+import { FileRef, InLinkContext } from '@/features/files/file-actions';
 import { useHighlight } from './highlight';
 
-const REMARK = [remarkGfm];
+const REMARK = [remarkGfm, remarkFileRefs];
+
+/** Keeps link targets that are local paths ("C:\\x\\a.ts", file:///…), which the default drops. */
+const urlTransform = (url: string) => (/^[A-Za-z]:[\\/]/.test(url) || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
+
+const decode = (s: string) => { try { return decodeURI(s); } catch { return s; } };
 
 /** The full text being rendered and whether it is final (to know if the last fence is open). */
 const MdStreamCtx = createContext<{ text: string; done: boolean }>({ text: '', done: true });
@@ -74,7 +82,14 @@ export const CodeBlock = memo(function CodeBlock({ language, code, node }: { lan
 });
 
 function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutRef<'a'> & { node?: unknown }) {
+  // a path found in plain text (remarkFileRefs) or a link to a local file: [x](src/a.ts:12)
+  const marked = (rest as Record<string, unknown>)['data-mw-file'];
+  if (typeof marked === 'string') return <FileRef raw={marked} variant="text">{children}</FileRef>;
+  if (href && !/^(https?:|mailto:|#)/i.test(href) && looksLikePath(decode(href))) {
+    return <FileRef raw={decode(href)} variant="text"><InLinkContext.Provider value={true}>{children}</InLinkContext.Provider></FileRef>;
+  }
   return (
+    <InLinkContext.Provider value={true}>
     <a
       {...rest}
       href={href}
@@ -87,11 +102,20 @@ function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutR
     >
       {children}
     </a>
+    </InLinkContext.Provider>
   );
 }
 
-function InlineCode({ node: _node, className, ...rest }: ComponentPropsWithoutRef<'code'> & { node?: unknown }) {
-  return <code {...rest} className={cn('mw-inline-code', className)} />;
+/** Inline code holding a path of a file (`src/a.ts:12`, `package.json`) is a file link once found. */
+function codeText(children: ReactNode): string | null {
+  const t = Array.isArray(children) && children.length === 1 ? children[0] : children;
+  return typeof t === 'string' && looksLikePath(t) ? t : null;
+}
+
+function InlineCode({ node: _node, className, children, ...rest }: ComponentPropsWithoutRef<'code'> & { node?: unknown }) {
+  const p = codeText(children);
+  if (p) return <FileRef raw={p} variant="code" className={className}>{children}</FileRef>;
+  return <code {...rest} className={cn('mw-inline-code', className)}>{children}</code>;
 }
 
 function PartSyntaxHighlighter({ language, code, node }: SyntaxHighlighterProps) {
@@ -113,6 +137,7 @@ export function PartMarkdown({ text, done, className }: { text: string; done: bo
         className={cn('mw-md', !done && 'mw-cursor', className)}
         smooth={false}
         remarkPlugins={REMARK}
+        urlTransform={urlTransform}
         components={PART_COMPONENTS}
       />
     </MdStreamCtx.Provider>
@@ -126,7 +151,7 @@ function StandalonePre({ children }: { children?: ReactNode }) {
 }
 function StandaloneCode({ className, children, node, ...rest }: ComponentPropsWithoutRef<'code'> & { node?: any }) {
   const inPre = useContext(InPre);
-  if (!inPre) return <code {...rest} className={cn('mw-inline-code', className)}>{children}</code>;
+  if (!inPre) return <InlineCode {...rest} className={className}>{children}</InlineCode>;
   const lang = /(?:^|\s)language-(\S+)/.exec(className || '')?.[1] || '';
   return <CodeBlock language={lang} code={String(children ?? '')} node={node} />;
 }
@@ -135,7 +160,7 @@ const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn('mw-md', className)}>
-      <ReactMarkdown remarkPlugins={REMARK} components={STANDALONE_COMPONENTS}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={REMARK} urlTransform={urlTransform} components={STANDALONE_COMPONENTS}>{text}</ReactMarkdown>
     </div>
   );
 });

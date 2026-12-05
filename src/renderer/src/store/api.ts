@@ -98,6 +98,10 @@ export interface WorkspaceApi {
   readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
   writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;
   stat(file: string): Promise<{ path: string; size: number; mtime: number; dir: boolean }>;
+  /** An image's bytes for the viewer (data null: too large). */
+  readImage(file: string): Promise<{ path: string; size: number; mtime: number; mime: string; data: Uint8Array | null; tooLarge?: boolean }>;
+  /** A path written in the chat (absolute or relative to base) that exists; null otherwise. */
+  locate(base: string | null, p: string): Promise<{ path: string; dir: boolean } | null>;
   reveal(p: string): Promise<void>;
   openPath(p: string): Promise<string>;
   openExternal(url: string): Promise<void>;

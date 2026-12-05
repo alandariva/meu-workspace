@@ -807,9 +807,22 @@ export async function openExternal(s: ExternalSession): Promise<string | null> {
 }
 
 // ------------------------------------------------------------------ files / tabs / layout
-export function openFile(path: string) {
+/** Opens the file in the center tabs (line: brought into view and given the cursor). */
+export function openFile(path: string, line?: number | null) {
   if (!path) return;
-  setApp((st) => ({ tabs: st.tabs.includes(path) ? st.tabs : [...st.tabs, path], activeTab: path }));
+  setApp((st) => ({
+    tabs: st.tabs.includes(path) ? st.tabs : [...st.tabs, path],
+    activeTab: path,
+    ...(line ? { editorLine: { path, line, nonce: (st.editorLine?.nonce || 0) + 1 } } : {}),
+  }));
+}
+
+/** Right panel on "Arquivos" with the tree opened down to this file or folder, which is selected. */
+export function revealInFiles(path: string) {
+  if (!path) return;
+  if (!getApp().panels.inspector) togglePanel('inspector');
+  setInspectorTab('files');
+  setApp((st) => ({ fileReveal: { path, nonce: (st.fileReveal?.nonce || 0) + 1 } }));
 }
 
 export function switchTab(tab: string) { setApp({ activeTab: tab }); }

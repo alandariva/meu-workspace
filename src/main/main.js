@@ -360,6 +360,8 @@ function registerIpc() {
   handle('fs:read', (file) => fsService.read(file));
   handle('fs:write', (file, content) => fsService.write(file, content));
   handle('fs:stat', (file) => fsService.stat(file));
+  handle('fs:readImage', (file) => fsService.readImage(file));
+  handle('fs:locate', (base, p) => fsService.locate(base, p));
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
   handle('shell:openPath', (p) => shell.openPath(p));
   handle('shell:openExternal', (url) => { if (/^https?:\/\//.test(url)) return shell.openExternal(url); throw new Error('URL não permitida'); });

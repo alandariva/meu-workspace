@@ -33,6 +33,10 @@ export interface AppState {
   diffView: null | { cwd: string; path: string };
   /** Right panel section to expand and scroll to (nonce: ask again for the same one). */
   reveal: null | { section: string; nonce: number };
+  /** "Mostrar em Arquivos": the file tree opens the folders down to this path and selects it. */
+  fileReveal: null | { path: string; nonce: number };
+  /** Line to bring into view when this file comes up in the editor. */
+  editorLine: null | { path: string; line: number; nonce: number };
   /** Text to append to a session's message box ("citar no chat"). */
   composerInsert: null | { sessionId: string; text: string };
   /** Sessions that finished or failed while the user was elsewhere. */
@@ -85,6 +89,8 @@ export const useApp = create<AppState>(() => ({
   kbOpen: false,
   diffView: null,
   reveal: null,
+  fileReveal: null,
+  editorLine: null,
   composerInsert: null,
   unseen: {},
   gitTick: 0,

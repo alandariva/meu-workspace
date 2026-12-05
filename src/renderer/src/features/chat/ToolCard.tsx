@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { expandedOutputs, openState } from './context';
 import { Pill, Spinner } from './pills';
 import { BgOutputView, bgStatus } from '@/features/session/BgTasks';
+import { FileRef } from '@/features/files/file-actions';
 import { sessions, useApp } from '@/store/app-store';
 
 const OUTPUT_LIMIT = 30000;
@@ -115,7 +116,7 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
       sections.push(
         <div key="file" data-mw-col="file" className="flex items-baseline gap-2">
           <span className="text-[10.5px] tracking-[.6px] text-muted-foreground uppercase">Arquivo</span>
-          <button type="button" className="min-w-0 truncate text-left font-mono text-[12px] text-info hover:underline" title="Abrir no editor" onClick={() => A.openFile(file)}>{file}</button>
+          <FileRef raw={file} variant="text" className="min-w-0 truncate font-mono text-[12px]">{file}</FileRef>
         </div>,
       );
     }

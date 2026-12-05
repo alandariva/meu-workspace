@@ -1,10 +1,10 @@
 // The heavy half of the editor (lazy-loaded): one Monaco editor instance, one text model per open
 // file tab. Models live in a module-level registry so they survive the editor being hidden or
-// remounted; they are disposed when their tab closes.
+// remounted; they are disposed when their tab closes. Images open in a viewer instead (ImageView).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
-import { ExternalLink, FileWarning, FolderOpen, Loader2, RotateCw, Save } from 'lucide-react';
+import { ExternalLink, FileWarning, FolderOpen, Loader2, Maximize, Minus, Plus, RotateCw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
@@ -17,8 +17,12 @@ type TextEntry = {
   kind: 'text'; path: string; uri: string; model: monaco.editor.ITextModel; saved: number; dirty: boolean;
   mtime?: number; size: number; applying: boolean; sub: monaco.IDisposable;
 };
+type ImageEntry = { kind: 'image'; path: string; size: number; mtime: number; mime: string; url: string };
 type OtherEntry = { kind: 'binary' | 'tooLarge'; path: string; size: number } | { kind: 'error'; path: string; message: string };
-type Entry = TextEntry | OtherEntry;
+type Entry = TextEntry | ImageEntry | OtherEntry;
+
+/** Shown as a picture, not as text (SVG stays text: it is code people edit). */
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|bmp|ico|avif)$/i;
 
 // ------------------------------------------------------------------ model registry
 const entries = new Map<string, Entry>();
@@ -48,6 +52,26 @@ function disposeEntry(path: string) {
   if (!e) return;
   entries.delete(path);
   if (e.kind === 'text') { e.sub.dispose(); e.model.dispose(); }
+  if (e.kind === 'image') URL.revokeObjectURL(e.url);
+}
+
+async function loadText(path: string): Promise<Entry> {
+  const file = await window.api.readFile(path);
+  if (file.binary) return { kind: 'binary', path, size: file.size };
+  if (file.tooLarge || file.content == null) return { kind: 'tooLarge', path, size: file.size };
+  const uri = monaco.Uri.file(path);
+  monaco.editor.getModel(uri)?.dispose(); // stale model from a previous tab of the same file
+  const model = monaco.editor.createModel(file.content, languageFor(path), uri);
+  const e: TextEntry = { kind: 'text', path, uri: uri.toString(), model, saved: model.getAlternativeVersionId(), dirty: false, mtime: file.mtime, size: file.size, applying: false, sub: null as any };
+  e.sub = model.onDidChangeContent(() => { if (!e.applying) setEntryDirty(e, model.getAlternativeVersionId() !== e.saved); });
+  return e;
+}
+
+async function loadImage(path: string): Promise<Entry> {
+  const img = await window.api.readImage(path);
+  if (!img.data) return { kind: 'tooLarge', path, size: img.size };
+  const url = URL.createObjectURL(new Blob([img.data as BlobPart], { type: img.mime }));
+  return { kind: 'image', path, size: img.size, mtime: img.mtime, mime: img.mime, url };
 }
 
 async function load(path: string) {
@@ -56,22 +80,16 @@ async function load(path: string) {
   const p = (async () => {
     let entry: Entry;
     try {
-      const file = await window.api.readFile(path);
-      if (file.binary) entry = { kind: 'binary', path, size: file.size };
-      else if (file.tooLarge || file.content == null) entry = { kind: 'tooLarge', path, size: file.size };
-      else {
-        const uri = monaco.Uri.file(path);
-        monaco.editor.getModel(uri)?.dispose(); // stale model from a previous tab of the same file
-        const model = monaco.editor.createModel(file.content, languageFor(path), uri);
-        const e: TextEntry = { kind: 'text', path, uri: uri.toString(), model, saved: model.getAlternativeVersionId(), dirty: false, mtime: file.mtime, size: file.size, applying: false, sub: null as any };
-        e.sub = model.onDidChangeContent(() => { if (!e.applying) setEntryDirty(e, model.getAlternativeVersionId() !== e.saved); });
-        entry = e;
-      }
+      entry = IMAGE_FILE.test(path) ? await loadImage(path) : await loadText(path);
     } catch (err: any) {
       entry = { kind: 'error', path, message: err?.message || String(err) };
     }
     loading.delete(path);
-    if (!stillOpen(path)) { if (entry.kind === 'text') { entry.sub.dispose(); entry.model.dispose(); } return; }
+    if (!stillOpen(path)) {
+      if (entry.kind === 'text') { entry.sub.dispose(); entry.model.dispose(); }
+      if (entry.kind === 'image') URL.revokeObjectURL(entry.url);
+      return;
+    }
     entries.set(path, entry);
     bump();
   })();
@@ -102,7 +120,7 @@ function applyDisk(e: TextEntry, content: string, mtime?: number, size?: number)
 async function reloadFromDisk(path: string, opts: { quiet?: boolean } = {}) {
   const e = entries.get(path);
   if (!e) return;
-  if (e.kind !== 'text') { entries.delete(path); bump(); await load(path); return; }
+  if (e.kind !== 'text') { disposeEntry(path); bump(); await load(path); return; }
   try {
     const file = await window.api.readFile(path);
     if (file.content == null) { disposeEntry(path); bump(); await load(path); return; }
@@ -143,6 +161,13 @@ async function checkExternal(named: string[]) {
   try {
     const wanted = new Set(named.map((p) => norm(isAbsolute(p) ? p : `${A.currentFolder() || ''}${isWin ? '\\' : '/'}${p}`)));
     for (const e of [...entries.values()]) {
+      if (e.kind === 'image') {
+        try {
+          const st = await window.api.stat(e.path);
+          if (st.mtime !== e.mtime || st.size !== e.size) await reloadFromDisk(e.path, { quiet: true });
+        } catch { /* deleted: keep showing it */ }
+        continue;
+      }
       if (e.kind !== 'text' || e.dirty) continue;
       if (wanted.has(norm(e.path))) { await reloadFromDisk(e.path, { quiet: true }); continue; }
       try {
@@ -171,7 +196,62 @@ if (import.meta.hot) {
 }
 
 // ------------------------------------------------------------------ component
-const fmtSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${n.toLocaleString('pt-BR')} bytes`);
+const fmtSize = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e4 ? `${Math.round(n / 1e3)} KB` : `${n.toLocaleString('pt-BR')} bytes`);
+
+const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16];
+const CHECKER: React.CSSProperties = { background: 'repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface-1) 0 50%) 50% / 16px 16px' };
+
+/** An image tab: fitted to the pane, or at a zoom (click: fit ↔ 100%; Ctrl+wheel or +/−: zoom). */
+function ImageView({ entry }: { entry: ImageEntry }) {
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [zoom, setZoom] = useState<number | null>(null); // null: fit to the pane
+  const img = useRef<HTMLImageElement>(null);
+  const shown = () => (zoom ?? (img.current && dims ? img.current.clientWidth / dims.w : 1));
+  const step = (dir: 1 | -1) => {
+    const z = shown();
+    const next = dir > 0 ? ZOOMS.find((v) => v > z + 1e-3) : [...ZOOMS].reverse().find((v) => v < z - 1e-3);
+    setZoom(next ?? z);
+  };
+  const onWheel = (e: React.WheelEvent) => { if (!e.ctrlKey || !dims) return; e.preventDefault(); step(e.deltaY < 0 ? 1 : -1); };
+  const imgProps = {
+    ref: img,
+    src: entry.url,
+    alt: basename(entry.path),
+    draggable: false,
+    onLoad: (e: React.SyntheticEvent<HTMLImageElement>) => setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight }),
+  };
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="relative min-h-0 flex-1 overflow-auto" style={CHECKER} onWheel={onWheel}>
+        {zoom == null ? (
+          <div className="absolute inset-0 flex items-center justify-center p-4">
+            <img {...imgProps} className="max-h-full max-w-full cursor-zoom-in object-contain shadow-sm" onClick={() => setZoom(1)} />
+          </div>
+        ) : (
+          <div className="flex min-h-full w-max min-w-full items-center justify-center p-4">
+            <img
+              {...imgProps}
+              className="max-w-none cursor-zoom-out shadow-sm"
+              style={dims ? { width: dims.w * zoom, height: dims.h * zoom, imageRendering: zoom >= 2 ? 'pixelated' : 'auto' } : undefined}
+              onClick={() => setZoom(null)}
+            />
+          </div>
+        )}
+      </div>
+      <div className="flex h-7 shrink-0 items-center gap-3 border-t border-border bg-surface-1 px-3 text-[11.5px] text-muted-foreground tabular-nums">
+        <span>{dims ? `${dims.w} × ${dims.h} px` : '…'}</span>
+        <span>{fmtSize(entry.size)}</span>
+        <span className="text-faint">{entry.mime}</span>
+        <span className="flex-1" />
+        <Button variant="ghost" size="xs" title="Diminuir (Ctrl+roda)" disabled={!dims} onClick={() => step(-1)}><Minus /></Button>
+        <span className="w-14 text-center">{zoom == null ? 'ajustada' : `${Math.round(zoom * 100)}%`}</span>
+        <Button variant="ghost" size="xs" title="Aumentar (Ctrl+roda)" disabled={!dims} onClick={() => step(1)}><Plus /></Button>
+        <Button variant="ghost" size="xs" title="Ajustar à área" disabled={zoom == null} onClick={() => setZoom(null)}><Maximize /></Button>
+        <Button variant="ghost" size="xs" title="Tamanho real" disabled={zoom === 1} onClick={() => setZoom(1)}>100%</Button>
+      </div>
+    </div>
+  );
+}
 
 export default function MonacoPane({ path }: { path: string }) {
   const theme = useMonacoTheme();
@@ -192,6 +272,25 @@ export default function MonacoPane({ path }: { path: string }) {
   saveRef.current = () => { save(path); };
 
   useEffect(() => { if (!entries.has(path)) load(path); }, [path]);
+  // A link to "file:line" (chat): the line comes into view with the cursor on it.
+  const editorLine = useApp((s) => s.editorLine);
+  useEffect(() => {
+    if (!editorLine || editorLine.path !== path || entry?.kind !== 'text') return;
+    let tries = 0;
+    let raf = 0;
+    const go = () => {
+      const ed = currentEditor;
+      if (ed && ed.getModel() === entry.model) {
+        const line = Math.min(editorLine.line, entry.model.getLineCount());
+        ed.setPosition({ lineNumber: line, column: 1 });
+        ed.revealLineInCenter(line);
+        ed.focus();
+        useApp.setState({ editorLine: null });
+      } else if (tries++ < 30) raf = requestAnimationFrame(go);
+    };
+    go();
+    return () => cancelAnimationFrame(raf);
+  }, [editorLine?.nonce, path, entry?.kind]);
   useEffect(() => { if (entry?.kind === 'text') currentEditor?.focus(); }, [path, entry?.kind]);
   useEffect(() => () => { currentEditor = null; }, []);
 
@@ -243,6 +342,9 @@ export default function MonacoPane({ path }: { path: string }) {
         <Button variant="ghost" size="xs" onClick={() => window.api.reveal(path).catch((e) => toast.error(e.message))} title={`Mostrar no ${FILE_MANAGER}`}>
           <FolderOpen /> Mostrar na pasta
         </Button>
+        <Button variant="ghost" size="xs" onClick={() => window.api.openPath(path).then((err) => { if (err) toast.error(err); }).catch((e) => toast.error(e.message))} title="Abrir com o programa padrão do sistema">
+          <ExternalLink /> Abrir fora
+        </Button>
         {entry?.kind === 'text' && (
           <Button size="xs" className={cn(!dirty && 'opacity-80')} onClick={() => saveRef.current()} title="Salvar (Ctrl+S)">
             <Save /> Salvar
@@ -253,7 +355,8 @@ export default function MonacoPane({ path }: { path: string }) {
         {!entry && (
           <div className="flex h-full items-center justify-center gap-2 text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Abrindo {basename(path)}…</div>
         )}
-        {entry && entry.kind !== 'text' && (
+        {entry?.kind === 'image' && <ImageView key={entry.url} entry={entry} />}
+        {entry && entry.kind !== 'text' && entry.kind !== 'image' && (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-10 text-center text-muted-foreground">
             <FileWarning className="size-8 text-faint" />
             <div className="max-w-xl text-sm">
