@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { ProjectStore } = require('../src/main/projects.js');
 // Node has its own read-only navigator; the renderer helper only looks at userAgent.
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: process.platform === 'win32' ? 'Windows' : 'Linux' }, configurable: true });
-const { projectFor, groupSessions, relativeTo, remapPath } = await import('../src/renderer/src/lib/projects.js');
+const { projectFor, groupSessions, relativeTo, remapPath, recentSplit } = await import('../src/renderer/src/lib/projects.js');
 
 let passed = 0;
 const test = (name, fn) => { try { fn(); passed++; console.log(`  ok  ${name}`); } catch (e) { console.error(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; } };
@@ -63,6 +63,22 @@ test('groupSessions groups by project and keeps orphans', () => {
   assert.deepStrictEqual(g.orphans.map((m) => m.id), [3]);
 });
 test('relativeTo gives the subfolder inside the project', () => assert.strictEqual(relativeTo(app, path.join(app, 'web', 'src')), 'web/src'));
+
+console.log('Sessions shown in the sidebar (last 24 h, at least 3)');
+{
+  const H = 60 * 60 * 1000;
+  const now = 1000 * H;
+  const at = (...hours) => hours.map((h, i) => ({ id: `s${i}`, t: now - h * H }));
+  const split = (list, keep) => {
+    const r = recentSplit(list, { now, recency: (m) => m.t, keep });
+    return [r.shown.map((m) => m.id), r.hidden.map((m) => m.id)];
+  };
+  test('every session of the last 24 h, the older ones behind the +', () => assert.deepStrictEqual(split(at(1, 2, 5, 20, 23, 30, 100)), [['s0', 's1', 's2', 's3', 's4'], ['s5', 's6']]));
+  test('fewer than 3 in the last 24 h: the 3 most recent', () => assert.deepStrictEqual(split(at(2, 48, 72, 96, 200)), [['s0', 's1', 's2'], ['s3', 's4']]));
+  test('nothing recent: still the 3 most recent', () => assert.deepStrictEqual(split(at(50, 60, 70, 80)), [['s0', 's1', 's2'], ['s3']]));
+  test('3 or fewer sessions: all of them, nothing behind the +', () => assert.deepStrictEqual(split(at(100, 200)), [['s0', 's1'], []]));
+  test('the open session (or one at work) is shown even when old', () => assert.deepStrictEqual(split(at(1, 2, 3, 40, 50), (m) => m.id === 's4'), [['s0', 's1', 's2', 's4'], ['s3']]));
+}
 
 console.log('Sorting by latest session activity');
 const { projectActivity, sortProjects } = await import('../src/renderer/src/lib/project-sort.js');

@@ -290,15 +290,20 @@ class SessionManager {
   async update(id, patch) {
     const meta = this.metas.get(id);
     if (!meta) return null;
-    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl', 'toolMode'];
+    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl', 'toolMode', 'archivedAt'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
     if ('toolMode' in clean && (!toolModes.adapterFor(meta.provider) || !toolModes.isMode(clean.toolMode))) delete clean.toolMode;
+    // Archived (out of the sidebar, listed on the project page): when it was, or null to bring it back.
+    if ('archivedAt' in clean && clean.archivedAt !== null && !(Number.isFinite(clean.archivedAt) && clean.archivedAt > 0)) delete clean.archivedAt;
     Object.assign(meta, clean);
+    if (meta.archivedAt === null) delete meta.archivedAt;
     this.writeMeta(id);
+    // Archiving is the app's own business: the CLI never hears about it.
+    const { archivedAt: _archived, ...forProvider } = clean;
     // A provider still starting was built from the old metadata: it gets the patch once ready.
     let p = this.providers.get(id);
     if (!p && this.starting?.has(id)) p = await this.starting.get(id).catch(() => null);
-    if (p) await p.update(clean);
+    if (p && Object.keys(forProvider).length) await p.update(forProvider);
     return meta;
   }
 

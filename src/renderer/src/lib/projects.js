@@ -51,6 +51,21 @@ export function remapPath(p, from, to) {
   return rest ? base + (WIN ? '\\' : '/') + (WIN ? rest.replace(/\//g, '\\') : rest) : base;
 }
 
+// A sidebar group shows by default the sessions active in the last 24 h, or the 3 most recent when
+// there are fewer; keep(meta) is shown anyway (the open session, one at work). The rest stays behind
+// the group's "+". list: newest first. { shown, hidden }, both in the order of the list.
+export const RECENT_MS = 24 * 60 * 60 * 1000;
+export const MIN_SHOWN = 3;
+export function recentSplit(list, { now, recency, keep = () => false, windowMs = RECENT_MS, min = MIN_SHOWN }) {
+  const shown = [];
+  const hidden = [];
+  (list || []).forEach((m, i) => {
+    if (i < min || now - recency(m) <= windowMs || keep(m)) shown.push(m);
+    else hidden.push(m);
+  });
+  return { shown, hidden };
+}
+
 // Path of a session folder relative to its project ("" when it is the project folder).
 export function relativeTo(folder, cwd) {
   if (!inFolder(folder, cwd)) return cwd || '';

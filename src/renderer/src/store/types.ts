@@ -28,6 +28,8 @@ export interface SessionMeta {
   imported?: { from: ProviderId; nativeId: string; at: number; messages: number | null; fork: boolean };
   forkOnResume?: boolean;
   forkedFrom?: string;
+  /** Archived: out of the sidebar, listed under "Arquivadas" on the project page (null: not archived). */
+  archivedAt?: number | null;
   logFile?: string;
   // provider 'api': the API agent this session uses (name/kind copied for display)
   agentId?: string;

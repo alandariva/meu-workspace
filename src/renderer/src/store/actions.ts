@@ -307,6 +307,7 @@ export async function send(text: string, attachments: Attachment[] = []) {
 
 async function sendTo(s: SessionState, text: string, attachments: Attachment[] = [], via?: UserItem['via']): Promise<boolean> {
   if (!text.trim() && !attachments.length) return false;
+  unarchive(s);
   addUserMessage(s, text, attachments, via);
   s.awaitingTurn = true; // until the turn starts, Enter queues instead of sending a second prompt
   bumpSessions([s.meta.id]);
@@ -342,6 +343,7 @@ export async function submit(text: string, attachments: Attachment[], how: 'queu
 }
 
 async function steerTo(s: SessionState, text: string, attachments: Attachment[], fromQueue?: QueuedMessage): Promise<boolean> {
+  unarchive(s);
   const label = PROVIDER_SHORT[s.meta.provider] || s.meta.provider;
   // Back to (or into) the queue — at its head: the user wanted this one before the others.
   const toQueue = (why: string, level: 'info' | 'error' = 'info') => {
@@ -433,6 +435,31 @@ export async function interrupt() {
   // Esc stops the work: queued messages wait for the user instead of starting the next turn.
   if (s.queue.length && !s.queuePaused) { s.queuePaused = true; s.version++; bumpSessions([s.meta.id]); }
   await api.interrupt(s.meta.id).catch((e) => toast.error(e.message));
+}
+
+// ------------------------------------------------------------------ archive
+/**
+ * Archived sessions leave the sidebar; the project page lists them under "Arquivadas". A message
+ * sent in one brings it back (unarchive).
+ */
+export async function setArchived(id: string, archived: boolean, opts: { quiet?: boolean } = {}) {
+  const archivedAt = archived ? Date.now() : null;
+  const s = sessions.get(id);
+  if (s) s.meta.archivedAt = archivedAt;
+  setApp((st) => ({ metas: st.metas.map((m) => (m.id === id ? { ...m, archivedAt } : m)), listTick: st.listTick + 1 }));
+  try { await api.updateSession(id, { archivedAt }); } catch (e: any) { toast.error(e.message); }
+  await refreshMetas();
+  if (opts.quiet) return;
+  if (archived) {
+    toast.success('Sessão arquivada', {
+      description: 'Ela sai da barra lateral e fica na página do projeto, em "Arquivadas".',
+      action: { label: 'Desfazer', onClick: () => { void setArchived(id, false, { quiet: true }); } },
+    });
+  } else toast.success('Sessão desarquivada');
+}
+
+function unarchive(s: SessionState) {
+  if (s.meta.archivedAt || getApp().metas.find((m) => m.id === s.meta.id)?.archivedAt) void setArchived(s.meta.id, false, { quiet: true });
 }
 
 export async function updateSession(patch: Partial<SessionMeta>) {

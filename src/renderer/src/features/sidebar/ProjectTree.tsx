@@ -1,11 +1,13 @@
 // Sidebar tree: one visually separate group per project (header row + its sessions hanging from a
 // thin guide line), then the sessions outside any project as their own group at the bottom.
+// Each group shows the sessions of the last 24 h (at least the 3 most recent, plus the open one and
+// any at work); the rest sits behind a "+" row. Archived sessions are left out (project page).
 // One shared context menu serves every row (rows record what was right-clicked).
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { groupSessions, homeOf, projectFor, relativeTo } from '@/lib/projects.js';
+import { groupSessions, homeOf, projectFor, recentSplit, relativeTo } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
 import { getApp, sessions, useApp } from '@/store/app-store';
@@ -64,11 +66,11 @@ const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 foc
 
 interface SessionRowProps {
   id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
-  dot: string | null; state: string; active: boolean;
+  dot: string | null; state: string; active: boolean; archived: boolean;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
   return (
@@ -77,7 +79,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${STATE_LABEL[state] || state}`}
+      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
       onClick={open}
       onKeyDown={onKeyActivate(open)}
       onContextMenu={() => onMenu(id)}
@@ -93,6 +95,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
           {time && <span className="shrink-0">· {time}</span>}
           {sub && <span className="min-w-0 truncate">· ↳ {sub}</span>}
           {branch && <span className="min-w-0 truncate text-info/80">· ⎇ {branch}</span>}
+          {archived && <span className="shrink-0">· arquivada</span>}
         </div>
       </div>
       {dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
@@ -152,15 +155,34 @@ function GroupHeader({
   );
 }
 
+/** The "+" of a group: its older sessions, and back to only the recent ones. */
+function MoreRow({ open, count, onClick }: { open: boolean; count: number; onClick: () => void }) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-tree-row=""
+      aria-expanded={open}
+      title={open ? 'Mostrar só as sessões recentes' : 'Mostrar também as sessões mais antigas'}
+      onClick={onClick}
+      onKeyDown={onKeyActivate(onClick)}
+      className={cn(rowBase, 'flex items-center gap-1.5 py-[3px] pl-2 text-[11.5px] text-faint hover:bg-surface-2 hover:text-text-2')}
+    >
+      {open ? <Minus className="size-3 shrink-0" /> : <Plus className="size-3 shrink-0" />}
+      {open ? 'mostrar só as recentes' : `${count} ${count === 1 ? 'sessão mais antiga' : 'sessões mais antigas'}`}
+    </div>
+  );
+}
+
 interface ProjectHeadProps {
-  project: Project; open: boolean; count: number; busy: 'waiting' | 'running' | null;
+  project: Project; open: boolean; count: number; archived: number; busy: 'waiting' | 'running' | null;
   lastAt: number; active: boolean; current: boolean;
   onMenu: (id: string) => void;
 }
 
-const ProjectHead = memo(function ProjectHead({ project: p, open, count, busy, lastAt, active, current, onMenu }: ProjectHeadProps) {
+const ProjectHead = memo(function ProjectHead({ project: p, open, count, archived, busy, lastAt, active, current, onMenu }: ProjectHeadProps) {
   const Icon = open ? FolderOpen : Folder;
-  const n = `${count} ${count === 1 ? 'sessão' : 'sessões'}`;
+  const n = `${count} ${count === 1 ? 'sessão' : 'sessões'}${archived ? ` (+${archived} ${archived === 1 ? 'arquivada' : 'arquivadas'})` : ''}`;
   return (
     <GroupHeader
       open={open}
@@ -225,6 +247,13 @@ export function ProjectTree() {
   const activeId = useApp((s) => s.activeId);
   const activeProjectId = useApp((s) => s.activeProjectId);
   const orphansOpen = useOrphansOpen();
+  // Groups showing all their sessions (the "+" was clicked), by project id ('' = "Sem projeto").
+  const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleAll = useCallback((key: string) => setShowAll((cur) => {
+    const next = new Set(cur);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  }), []);
   // Relative times refresh every 30 s; while a session runs, re-sort by live activity every ~10 s.
   const now = useNow(30000);
   const liveTick = useApp((s) => Math.floor(s.clock / 20));
@@ -277,8 +306,21 @@ export function ProjectTree() {
         dot={liveDot(m.id)}
         state={st?.status?.state || 'idle'}
         active={m.id === activeId}
+        archived={!!m.archivedAt}
         onMenu={onSessionMenu}
       />
+    );
+  };
+
+  /** A group's rows: the recent sessions (or all of them), then its "+". */
+  const groupRows = (key: string, list: SessionMeta[], project: Project | null) => {
+    const { shown, hidden } = recentSplit(list, { now, recency, keep: (m) => m.id === activeId || !!liveDot(m.id) });
+    const all = showAll.has(key);
+    return (
+      <>
+        {(all ? list : shown).map((m) => sessionRow(m, project))}
+        {hidden.length > 0 && <MoreRow open={all} count={hidden.length} onClick={() => toggleAll(key)} />}
+      </>
     );
   };
 
@@ -293,14 +335,18 @@ export function ProjectTree() {
             <div className="px-3 py-2 text-xs text-muted-foreground">Nenhum projeto ainda. Use <Plus className="inline size-3" /> para abrir uma pasta como projeto.</div>
           )}
           {tree.sorted.map((p) => {
-            const list = tree.byProject.get(p.id) || [];
+            const every = tree.byProject.get(p.id) || [];
+            // Archived ones live on the project page; the open session stays in sight anyway.
+            const list = every.filter((m) => !m.archivedAt || m.id === activeId);
+            const archived = every.filter((m) => m.archivedAt).length;
             const open = expanded.includes(p.id);
             return (
               <div key={p.id} data-tree-group="" className={cn('mb-1', open && 'mb-2.5')}>
                 <ProjectHead
                   project={p}
                   open={open}
-                  count={list.length}
+                  count={every.length - archived}
+                  archived={archived}
                   busy={groupBusy(list)}
                   lastAt={tree.activity.get(p.id) || 0}
                   active={p.id === activeProjectId && !activeId}
@@ -309,9 +355,9 @@ export function ProjectTree() {
                 />
                 {open && (
                   <Branch>
-                    {list.length ? list.map((m) => sessionRow(m, p)) : (
+                    {list.length ? groupRows(p.id, list, p) : (
                       <div className="flex items-center gap-1 py-1 pl-2 text-[11.5px] text-faint">
-                        Sem sessões ·
+                        {archived ? `${archived} ${archived === 1 ? 'arquivada' : 'arquivadas'}` : 'Sem sessões'} ·
                         <button type="button" className="text-muted-foreground hover:text-foreground hover:underline" onClick={() => A.openNewSession({ cwd: p.path })}>
                           iniciar uma
                         </button>
@@ -335,7 +381,7 @@ export function ProjectTree() {
                 title="Sessões cuja pasta não pertence a nenhum projeto (clique direito numa sessão para criar um projeto com a pasta dela)"
                 muted
               />
-              {orphansOpen && <Branch>{orphans.map((m) => sessionRow(m, null))}</Branch>}
+              {orphansOpen && <Branch>{groupRows('', orphans, null)}</Branch>}
             </div>
           )}
         </div>
@@ -379,6 +425,12 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
       {orphan && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.openLog(meta.id); }}><FileText />Mostrar arquivo de log</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.stopSession(meta.id); }}><Power />Parar processo do CLI</ContextMenuItem>
+      {/* The archive lives on the project page: a session without a project has none. */}
+      {(!orphan || meta.archivedAt) && (
+        <ContextMenuItem className={itemCls} onSelect={() => { void A.setArchived(meta.id, !meta.archivedAt); }}>
+          {meta.archivedAt ? <><ArchiveRestore />Desarquivar</> : <><Archive />Arquivar</>}
+        </ContextMenuItem>
+      )}
       <ContextMenuSeparator />
       <ContextMenuItem className={itemCls} variant="destructive" onSelect={() => { A.removeSession(meta); }}><Trash2 />Excluir sessão</ContextMenuItem>
       {meta.worktree && <ContextMenuItem className={itemCls} variant="destructive" onSelect={() => { A.removeSessionWithWorktree(meta); }}><Trash2 />Excluir sessão e worktree…</ContextMenuItem>}

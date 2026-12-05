@@ -1,9 +1,10 @@
 // Project overview: shown in the main area when a project (a folder) is selected and no session
 // is open. Header with inline rename, new-session buttons per CLI, numbers, the app's sessions
-// and the sessions found in the CLIs' own history ("Sessões nos CLIs").
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+// (with "Arquivar" on hover), the archived ones ("Arquivadas") and the sessions found in the
+// CLIs' own history ("Sessões nos CLIs").
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Virtuoso } from 'react-virtuoso';
-import { FolderOpen, FolderPen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, FolderOpen, FolderPen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
 import { homeOf, projectFor } from '@/lib/projects.js';
@@ -26,6 +27,7 @@ const VIRTUAL_MIN = 40; // virtualize the external list above this many rows
 const filterText = new Map<string, string>();
 const extFilter = new Map<string, string>();
 const extExpanded = new Set<string>();
+const archivedOpen = new Set<string>();
 
 type Summary = SessionMeta & { state: string };
 const EMPTY_EXT: ExternalState = { loading: true, sessions: [] };
@@ -329,7 +331,12 @@ function Stats({ list }: { list: Summary[] }) {
 const rowCls = 'grid w-full items-center gap-3 px-3 py-[9px] text-left text-text-2 outline-none hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:shadow-[inset_2px_0_0_var(--info)]';
 const subSep = '[&>span+span]:before:mx-1.5 [&>span+span]:before:text-faint [&>span+span]:before:content-["·"]';
 
-const SessionRow = memo(function SessionRow({ s, rootPath, first }: { s: Summary; rootPath: string; first: boolean; v: number }) {
+/** A button shown over the end of a row on hover (stable objects: the rows are memoized). */
+interface RowAction { label: string; icon: ReactNode; run: (id: string) => void }
+const ARCHIVE: RowAction = { label: 'Arquivar', icon: <Archive className="size-3.5" />, run: (id) => { void A.setArchived(id, true); } };
+const UNARCHIVE: RowAction = { label: 'Desarquivar', icon: <ArchiveRestore className="size-3.5" />, run: (id) => { void A.setArchived(id, false); } };
+
+const SessionRow = memo(function SessionRow({ s, rootPath, first, action }: { s: Summary; rootPath: string; first: boolean; action?: RowAction; v: number }) {
   const state = s.state || 'idle';
   const stateText = STATE_LABEL[state] || state;
   const showState = BUSY_STATES.has(state) || state === 'waiting' || state === 'error';
@@ -339,11 +346,12 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first }: { s: Summary
   const when = s.updatedAt || s.createdAt;
   const title = s.title || 'Sessão sem título';
   return (
+    <div className={cn('group/row relative', !first && 'border-t border-border')}>
     <button
       type="button"
       title={[title, s.worktree ? `worktree ⎇ ${s.worktree.branch}: ${s.cwd}` : s.cwd, model, stateText].filter(Boolean).join('\n')}
       onClick={() => A.selectSession(s.id)}
-      className={cn(rowCls, 'grid-cols-[60px_minmax(0,1fr)_auto_58px_10px] @max-[600px]:grid-cols-[60px_minmax(0,1fr)_50px_10px]', !first && 'border-t border-border')}
+      className={cn(rowCls, 'grid-cols-[60px_minmax(0,1fr)_auto_58px_10px] @max-[600px]:grid-cols-[60px_minmax(0,1fr)_50px_10px]')}
     >
       <ProviderBadge provider={s.provider} className="min-w-14 justify-self-start" />
       <span className="flex min-w-0 flex-col gap-px">
@@ -363,6 +371,17 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first }: { s: Summary
       <span className="text-right text-[11.5px] whitespace-nowrap text-muted-foreground" title={when ? fullDate(when) : undefined}>{when ? fmtRelative(when) : ''}</span>
       <StateDot state={state} title={stateText} className="justify-self-center" />
     </button>
+    {action && (
+      <button
+        type="button"
+        title={`${action.label} esta sessão`}
+        onClick={() => action.run(s.id)}
+        className="absolute top-1/2 right-2 hidden -translate-y-1/2 items-center gap-1 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11.5px] text-text-2 outline-none group-focus-within/row:flex group-hover/row:flex hover:border-border-strong hover:text-foreground focus-visible:border-ring"
+      >
+        {action.icon}{action.label}
+      </button>
+    )}
+    </div>
   );
 });
 
@@ -381,9 +400,39 @@ function SessionsSection({ list, project, liveKey }: { list: Summary[]; project:
         {withFilter && <FilterInput value={q} onChange={change} label="Filtrar sessões" placeholder="Filtrar por título, modelo ou agente" />}
       </div>
       <div className="flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface-1">
-        {!items.length && <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">Nenhuma sessão corresponde a “{query}”.</div>}
-        {items.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} v={liveKey} />)}
+        {!items.length && (
+          <div className="px-3 py-4 text-center text-[12.5px] text-muted-foreground">
+            {sorted.length ? `Nenhuma sessão corresponde a “${query}”.` : 'Todas as sessões deste projeto estão arquivadas.'}
+          </div>
+        )}
+        {items.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} action={ARCHIVE} v={liveKey} />)}
       </div>
+    </section>
+  );
+}
+
+/** Archived sessions: out of the sidebar; open one from here, or bring it back. */
+function ArchivedSection({ list, project, liveKey }: { list: Summary[]; project: Project; liveKey: number }) {
+  const [open, setOpen] = useState(() => archivedOpen.has(project.id));
+  const sorted = useMemo(() => [...list].sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0)), [list]);
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) archivedOpen.add(project.id); else archivedOpen.delete(project.id);
+  };
+  return (
+    <section className="flex min-w-0 flex-col" data-section="archived">
+      <div className="mb-2 flex min-h-7 flex-wrap items-center gap-2">
+        <span className={sectionTitle}>Arquivadas</span>
+        <span className="font-mono text-[11px] text-faint">{sorted.length}</span>
+        <span className="text-[11.5px] text-faint">fora da barra lateral · voltam ao desarquivar ou ao enviar uma mensagem nelas</span>
+        <Button size="sm" variant="outline" className="ml-auto h-7 text-xs" aria-expanded={open} onClick={toggle}>{open ? 'Ocultar' : 'Mostrar'}</Button>
+      </div>
+      {open && (
+        <div className="flex flex-col overflow-hidden rounded-[10px] border border-border bg-surface-1">
+          {sorted.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} action={UNARCHIVE} v={liveKey} />)}
+        </div>
+      )}
     </section>
   );
 }
@@ -516,6 +565,8 @@ function ProjectHome({ project }: { project: Project }) {
   // listTick: live session states changed.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   [metas, projects, project.id, listTick]);
+  const current = useMemo(() => list.filter((s) => !s.archivedAt), [list]);
+  const archived = useMemo(() => list.filter((s) => s.archivedAt), [list]);
 
   return (
     <div ref={setScrollEl} className="h-full min-h-0 flex-1 overflow-y-auto">
@@ -525,7 +576,8 @@ function ProjectHome({ project }: { project: Project }) {
         {list.length ? (
           <>
             <Stats list={list} />
-            <SessionsSection list={list} project={project} liveKey={listTick * 1e6 + now} />
+            <SessionsSection list={current} project={project} liveKey={listTick * 1e6 + now} />
+            {archived.length > 0 && <ArchivedSection list={archived} project={project} liveKey={listTick * 1e6 + now} />}
           </>
         ) : (
           <div className="rounded-[10px] border border-dashed border-border-strong px-5 py-[26px] text-center text-muted-foreground">

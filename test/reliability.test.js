@@ -97,6 +97,16 @@ const fail = (code) => { const e = new Error(code); e.code = code; throw e; };
     assert.strictEqual(again.load(meta.id).snapshot.items[0].id, 'u1');
     assert.deepStrictEqual(leftovers(path.join(userData, 'sessions')), []);
   });
+  await test('archiving is kept in the session metadata and undone with null', async () => {
+    const m = make();
+    const meta = m.create({ provider: 'claude', cwd: tmp });
+    await m.update(meta.id, { archivedAt: 1234 });
+    assert.strictEqual(make().metas.get(meta.id).archivedAt, 1234);
+    await m.update(meta.id, { archivedAt: 'ontem' });
+    assert.strictEqual(make().metas.get(meta.id).archivedAt, 1234, 'not a time: ignored');
+    await m.update(meta.id, { archivedAt: null });
+    assert.ok(!('archivedAt' in make().metas.get(meta.id)));
+  });
   await test('a session that cannot be read is never replaced by an empty one', async () => {
     const m = make();
     const meta = m.create({ provider: 'claude', cwd: tmp });
