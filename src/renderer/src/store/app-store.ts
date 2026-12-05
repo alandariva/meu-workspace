@@ -7,7 +7,7 @@
 import { create } from 'zustand';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { themePreference, type ThemePreference } from '@/theme/preference';
-import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, Unseen, UpdatesState } from './types';
+import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, SkillsState, Unseen, UpdatesState } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
@@ -64,6 +64,9 @@ export interface AppState {
   clock: number;                  // bumps every 500 ms while something runs (live timers)
   tasks: AppTask[];               // app tasks (drawer "Tarefas"), oldest first
   updates: UpdatesState | null;   // last CLI update check
+  skills: SkillsState | null;     // skills manager (src/main/skills-manager.js)
+  /** "Skills" dialog and its tab. */
+  skillsDialog: null | { tab: 'installed' | 'search' | 'library' };
 }
 
 export const useApp = create<AppState>(() => ({
@@ -108,6 +111,8 @@ export const useApp = create<AppState>(() => ({
   clock: 0,
   tasks: [],
   updates: null,
+  skills: null,
+  skillsDialog: null,
 }));
 
 export const getApp = () => useApp.getState();

@@ -1,6 +1,6 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
-import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, UpdatePreflight, UpdatesState, WsEvent } from './types';
+import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, SkillItem, SkillOp, SkillPreviewItem, SkillScope, SkillSearchResult, SkillsLibraryConfig, SkillsLibraryStatus, SkillsPreflight, SkillsState, UpdatePreflight, UpdatesState, WsEvent } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -22,6 +22,22 @@ export interface WorkspaceApi {
   /** Runs the CLI's update command as a task; returns its id. */
   runUpdate(cli: CliId): Promise<string>;
   onUpdatesState(cb: (s: UpdatesState) => void): () => void;
+
+  // skills of the agents (skills.sh CLI) — changes only through runSkills, after a confirmation
+  skillsState(): Promise<SkillsState>;
+  listSkills(scope: SkillScope, cwd?: string): Promise<SkillItem[]>;
+  searchSkills(q: string): Promise<SkillSearchResult[]>;
+  previewSkills(source: string): Promise<SkillPreviewItem[]>;
+  /** Names with an update waiting (read only). */
+  checkSkills(scope: SkillScope, cwd?: string): Promise<string[]>;
+  skillsPreflight(op: SkillOp): Promise<SkillsPreflight>;
+  /** Runs install / update / remove as a task; returns its id. */
+  runSkills(op: SkillOp): Promise<string>;
+  skillsLibrary(): Promise<SkillsLibraryStatus>;
+  configureSkillsLibrary(patch: { dir?: string | null; agents?: CliId[]; syncOnStartup?: boolean }): Promise<SkillsLibraryConfig>;
+  /** Starts a library sync (null: no library folder); returns its task id. */
+  syncSkillsLibrary(): Promise<string | null>;
+  onSkillsState(cb: (s: SkillsState) => void): () => void;
 
   listSessions(): Promise<SessionMeta[]>;
   createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; toolMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string; worktree?: { branch: string; base?: string } }): Promise<SessionMeta>;

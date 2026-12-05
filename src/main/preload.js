@@ -31,6 +31,19 @@ contextBridge.exposeInMainWorld('api', {
   runUpdate: (cli) => call('updates:run', cli),
   onUpdatesState: (cb) => listen('updates:state', cb),
 
+  // Skills of the agents through the skills.sh CLI (src/main/skills-manager.js).
+  skillsState: () => call('skills:state'),
+  listSkills: (scope, cwd) => call('skills:list', scope, cwd),
+  searchSkills: (q) => call('skills:search', q),
+  previewSkills: (source) => call('skills:preview', source),
+  checkSkills: (scope, cwd) => call('skills:check', scope, cwd),
+  skillsPreflight: (op) => call('skills:preflight', op),
+  runSkills: (op) => call('skills:run', op),
+  skillsLibrary: () => call('skills:library'),
+  configureSkillsLibrary: (patch) => call('skills:configureLibrary', patch),
+  syncSkillsLibrary: () => call('skills:syncLibrary'),
+  onSkillsState: (cb) => listen('skills:state', cb),
+
   listSessions: () => call('session:list'),
   createSession: (opts) => call('session:create', opts),
   loadSession: (id) => call('session:load', id),

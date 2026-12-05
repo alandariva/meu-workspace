@@ -19,6 +19,8 @@ export function installTaskListeners() {
   api.onTaskOutput(appendOutput);
   api.onUpdatesState((u) => onUpdates(u, false));
   api.onProvidersChanged((providers) => setApp({ providers }));
+  api.onSkillsState((skills) => setApp({ skills }));
+  api.skillsState().then((skills) => setApp({ skills })).catch(() => {});
   void resync();
   api.getUpdates().then((u) => onUpdates(u, true)).catch(() => {});
 }
@@ -76,7 +78,14 @@ function resync() {
 }
 
 function taskFinished(t: AppTaskMeta) {
-  if (t.kind !== 'cli-update') return; // the check reports through onUpdates
+  if (t.kind === 'skills-sync') {
+    // The library sync only speaks up when something needs attention.
+    const see = { label: 'Ver', onClick: () => A.openDrawer('tasks') };
+    if (t.status === 'failed') toast.error('Biblioteca de skills: a sincronização falhou', { description: t.summary || undefined, action: see });
+    else if (/conflito/.test(t.summary || '')) toast.warning('Biblioteca de skills sincronizada com avisos', { description: t.summary || undefined, action: see });
+    return;
+  }
+  if (t.kind !== 'cli-update' && t.kind !== 'skills') return; // the check reports through onUpdates
   const opts = { description: t.summary || undefined, action: { label: 'Ver', onClick: () => A.openDrawer('tasks') } };
   if (t.status === 'completed') toast.success(`${t.title}: concluída`, opts);
   else if (t.status === 'failed') toast.error(`${t.title}: falhou`, opts);

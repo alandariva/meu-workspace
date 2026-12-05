@@ -52,6 +52,26 @@ const VALIDATED = {
   },
 };
 
+// Ferramentas que o app empacota (dependência fixa no package.json) e cujo comportamento ele usa.
+const TOOLS = {
+  skills: {
+    name: 'skills (skills.sh)',
+    version: '1.10.1',
+    validatedAt: '2026-12-04',
+    covers: [
+      'Roda com o Node do próprio Electron (ELECTRON_RUN_AS_NODE=1); exige Node 22.20+',
+      'ls [-g] --json: lista com name, path, scope, agents (nomes de exibição), source, sourceType (github | local | null), status (tracked | modified | untracked | missing); inclui pastas de outros agentes (Cursor, Zed, Hermes)',
+      'add <origem> -s <skill> -a <agente> [-g] -y --json: imprime texto e depois o JSON (status installed | failed); --json é recusado junto com --list',
+      'Origem local: a skill é COPIADA para .agents/skills/<nome> e ligada por symlink em .claude/skills (funciona no Windows sem modo de desenvolvedor); check/update ignoram origens locais; rodar add de novo atualiza a cópia',
+      'Codex e Gemini CLI usam a pasta universal .agents/skills (global: ~/.agents/skills); o lock global fica em ~/.agents/.skill-lock.json (version 3), o do projeto em skills-lock.json',
+      'remove <skill> -a claude-code -a codex -a gemini-cli só tira o link do Claude (a cópia em .agents/skills fica para os outros agentes); -a "*" remove tudo, inclusive do lock',
+      'find <termo> sem TTY imprime "dono/repo@skill  N installs" + "└ https://skills.sh/…"; a API https://skills.sh/api/v1 exige token OIDC da Vercel (401)',
+      'check sai com código 1 quando há atualização ("↑ <nome> has an update")',
+      'DISABLE_TELEMETRY=1 / DO_NOT_TRACK=1 desligam telemetria e a auditoria de segurança',
+    ],
+  },
+};
+
 /** "2.1.330 (Claude Code)", "codex-cli 0.167.0", "meu_workspace/0.167.0 (...)" -> "2.1.330". */
 function parseVersion(text) {
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
@@ -108,4 +128,4 @@ function checkVersion(cli, installedText) {
   };
 }
 
-module.exports = { VALIDATED, parseVersion, parseFullVersion, compareVersions, checkVersion };
+module.exports = { VALIDATED, TOOLS, parseVersion, parseFullVersion, compareVersions, checkVersion };

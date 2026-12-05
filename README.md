@@ -277,6 +277,21 @@ Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
 - **Retomar:** a conversa no formato da API fica em `api-conversations\<id>.json`, então a sessão continua depois de reiniciar o app. Trocar o modelo na sessão vale a partir da próxima mensagem.
 - Não há servidores MCP, Remote Control nem limites de assinatura nesses agentes.
 
+## Skills dos agentes
+
+O diálogo **Skills** (pílula "Skills" na barra lateral ou `Ctrl+K` → "Skills dos agentes") gerencia as skills do Claude Code, do Codex e do Gemini CLI pelo CLI do [skills.sh](https://skills.sh). O pacote `skills` vem como dependência fixa do app e roda com o Node do próprio Electron, então não precisa de Node instalado. O app não copia nem apaga pastas de skills por conta própria: toda mudança é um comando `skills`, mostrado antes de rodar e acompanhado na aba **Tarefas**.
+
+- **Instaladas:** as skills globais ou as do projeto aberto (`skills ls --json`), com a origem, os agentes e o estado (manual, alterada, faltando). Skills só de outros agentes (Cursor, Zed, Hermes…) ficam escondidas. "Verificar atualizações" roda `skills check`; dá para atualizar uma ou todas e remover. Remover tira a skill de **todos** os agentes (`-a '*'`), porque Codex e Gemini dividem a pasta `~/.agents/skills` com outros agentes.
+- **Buscar e instalar:** busca no catálogo do skills.sh (`skills find`) ou lê uma origem (`dono/repo`, URL do git ou pasta local, com `skills add --list`) e instala as skills escolhidas, no escopo global ou no projeto, para os agentes marcados.
+- **Biblioteca:** uma pasta sua, com uma subpasta com `SKILL.md` por skill, que vira skill global dos agentes escolhidos. Ela é sincronizada **sempre que o app abre** (dá para desligar) e pelo botão "Sincronizar agora":
+  - o app roda `skills add <pasta> -g` com as skills da pasta, porque o skills **copia** skills de pasta local e o `check`/`update` as ignoram; uma edição na biblioteca chega aos agentes na sincronização seguinte;
+  - as skills que vieram da biblioteca e saíram da pasta são removidas;
+  - skills de outras origens não são tocadas; uma skill da biblioteca com o mesmo nome de outra já instalada é pulada e aparece como conflito;
+  - se a pasta não existir (um disco desconectado, por exemplo), nada é instalado nem removido.
+- **Telemetria e auditoria:** o app roda o skills com `DISABLE_TELEMETRY=1` e `DO_NOT_TRACK=1`, o que também desliga a auditoria de segurança do skills.sh. Skills são instruções e scripts de terceiros: confira o conteúdo antes de usar.
+- **Sessões abertas** só veem skills novas ou removidas quando o CLI reinicia.
+- **Onde ficam:** global em `~/.claude/skills` (links), `~/.agents/skills` (Codex, Gemini e a cópia canônica) e no controle `~/.agents/.skill-lock.json`; no projeto, em `.claude/skills`, `.agents/skills` e `skills-lock.json`. A versão validada do skills e o comportamento observado estão em `src/main/validated-versions.js` (`TOOLS`).
+
 ## Projetos
 
 Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta, ou uma subpasta dela, aparece agrupada no projeto. Se houver projetos aninhados, vale a pasta mais interna. No Windows, a comparação ignora maiúsculas e minúsculas.
@@ -294,7 +309,7 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
   - **De onde vêm:** do Claude Code, os arquivos `~/.claude/projects/<pasta>/<id>.jsonl`, lidos só pelo começo e pelo fim de cada arquivo (~20–70 ms por projeto). Inclui pastas que foram renomeadas, sessões em subpastas e títulos dados pelo próprio CLI. Do Codex, `thread/list` e `thread/turns/list` de um `codex app-server` só de leitura, que nunca retoma nem altera conversas (~0,4 s na primeira vez, ~50 ms depois).
   - **Sessão em uso:** se o arquivo foi gravado nos últimos 2 min, ou se uma janela do Claude Desktop está com ela aberta, ela aparece como "em uso". Abrir cria uma **cópia (fork)**, com `--fork-session` no Claude e `thread/fork` no Codex, e a original fica intacta.
   - **Já importada:** uma sessão já trazida para o app aparece como "abrir" e não é duplicada.
-  - **Nada é alterado** em `~/.claude` nem em `~/.codex`; há testes que verificam isso.
+  - **Nada é alterado** em `~/.claude` nem em `~/.codex`; há testes que verificam isso. (A única parte do app que grava nessas pastas é o [gestor de skills](#skills-dos-agentes), e só nas pastas de skills.)
 - **Renomear ou mover a pasta:** pelo botão direito no projeto ("Renomear ou mover pasta…") ou pelo botão **Renomear/mover pasta** na página dele. O diálogo tem dois modos:
   - **Renomear ou mover:** o app renomeia ou move a pasta no disco. Na mesma unidade é instantâneo; para outra unidade, copia tudo e só apaga a original depois que a cópia termina (se a cópia falhar, o que foi copiado é removido e a original fica intacta).
   - **A pasta já foi movida:** você moveu ou renomeou fora do app; nada é movido, só o caminho é atualizado.

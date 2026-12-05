@@ -4,7 +4,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { VALIDATED, checkVersion, parseVersion } = require('../src/main/validated-versions');
+const { VALIDATED, TOOLS, checkVersion, parseVersion } = require('../src/main/validated-versions');
 
 let passed = 0;
 function test(name, fn) {
@@ -30,7 +30,7 @@ test('installed vs validated', () => {
 });
 
 test('every validated entry says when and what', () => {
-  for (const [id, v] of Object.entries(VALIDATED)) {
+  for (const [id, v] of Object.entries({ ...VALIDATED, ...TOOLS })) {
     if (!v.version) continue;
     assert.match(v.version, /^\d+\.\d+\.\d+$/, id);
     assert.match(v.validatedAt, /^\d{4}-\d{2}-\d{2}$/, id);
@@ -40,7 +40,7 @@ test('every validated entry says when and what', () => {
 
 test('validated versions are written only in validated-versions.js', () => {
   const root = path.join(__dirname, '..');
-  const versions = Object.values(VALIDATED).map((v) => v.version).filter(Boolean);
+  const versions = Object.values({ ...VALIDATED, ...TOOLS }).map((v) => v.version).filter(Boolean);
   const files = [path.join(root, 'README.md')];
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

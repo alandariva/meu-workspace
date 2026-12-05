@@ -15,6 +15,7 @@ import { PROVIDERS } from '@/features/project/shared';
 import { openKb } from '@/features/knowledge/kb-store';
 import { openSearch } from '@/features/search/search-store';
 import { ThemeMenu } from '@/features/theme/ThemeMenu';
+import { openSkills } from '@/store/skills';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
 import { FileExplorer, selectCurrentFolder, type FileExplorerHandle } from './FileExplorer';
@@ -68,7 +69,34 @@ function ProviderPills() {
           <br /><span className="opacity-70">Agentes via API (OpenAI, Anthropic, Ollama): clique para gerenciar</span>
         </TooltipContent>
       </Tooltip>
+      <SkillsPill />
     </div>
+  );
+}
+
+function SkillsPill() {
+  const lib = useApp((s) => s.skills?.library);
+  const busy = useApp((s) => !!s.skills?.library.syncing || !!s.skills?.running.length);
+  const failed = lib?.lastSync?.status === 'failed';
+  const warn = lib?.lastSync?.status === 'warning';
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          onClick={() => openSkills('installed')}
+          className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface-2 px-2 py-px text-[11px] text-text-2 transition-colors hover:border-border-strong hover:text-foreground"
+        >
+          <span className={cn('size-[7px] rounded-full', busy ? 'animate-pulse bg-api' : failed ? 'bg-err' : warn ? 'bg-warn' : lib?.dir ? 'bg-ok' : 'bg-faint')} />
+          Skills
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {busy ? 'Rodando o skills…' : lib?.dir ? `Biblioteca: ${lib.dir}` : 'Nenhuma biblioteca de skills'}
+        {lib?.lastSync && <><br /><span className={failed ? 'text-err' : warn ? 'text-warn' : undefined}>{lib.lastSync.summary}</span></>}
+        <br /><span className="opacity-70">Skills do Claude, Codex e Gemini (skills.sh): clique para gerenciar</span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

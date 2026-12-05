@@ -7,6 +7,7 @@ const { detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
 const { spawnLogged } = require('./providers/base');
 const { TaskRegistry } = require('./app-tasks');
 const { CliUpdates } = require('./cli-updates');
+const { SkillsManager } = require('./skills-manager');
 const { claudeConfigDir } = require('./history/claude-history');
 const fsService = require('./fs-service');
 const gitService = require('./git-service');
@@ -57,6 +58,7 @@ let search = null;
 let mover = null;
 let tasks = null;
 let updates = null;
+let skills = null;
 
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
@@ -168,7 +170,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'session:removeWithWorktree']);
+const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -200,6 +202,22 @@ function registerIpc() {
   handle('updates:check', () => updates.checkAll('manual').taskId);
   handle('updates:preflight', (cli) => updates.preflight(cli));
   handle('updates:run', async (cli) => (await updates.update(cli)).taskId);
+
+  // Skills of the agents, through the skills.sh CLI (src/main/skills-manager.js). Reads run at once;
+  // changes run as tasks, only after the window's confirmation. The library syncs at startup.
+  handle('skills:state', () => skills.state());
+  handle('skills:list', (scope, cwd) => skills.list(scope, cwd));
+  handle('skills:search', (q) => skills.search(q));
+  handle('skills:preview', (source) => skills.preview(source));
+  handle('skills:check', (scope, cwd) => skills.check(scope, cwd));
+  handle('skills:preflight', (op) => ({
+    ...skills.preflight(op),
+    liveSessions: ['claude', 'codex', 'gemini'].flatMap((cli) => sessions.liveFor(cli).map((s) => ({ ...s, provider: cli }))),
+  }));
+  handle('skills:run', (op) => skills.run(op).taskId);
+  handle('skills:library', () => skills.libraryStatus());
+  handle('skills:configureLibrary', (patch) => skills.configureLibrary(patch || {}));
+  handle('skills:syncLibrary', () => { const s = skills.syncLibrary('manual'); return s ? s.taskId : null; });
 
   handle('session:list', () => sessions.list());
   handle('session:create', async (opts) => {
@@ -448,9 +466,21 @@ app.whenReady().then(() => {
       return { status: r.status, ok: r.ok, json };
     },
   });
+  skills = new SkillsManager({
+    tasks,
+    spawnLogged,
+    getSettings: readSettings,
+    saveSettings: (patch) => writeSettings({ ...readSettings(), ...patch }),
+    getProviders: () => getProviders(),
+    send: sendToWindow,
+  });
   registerIpc();
-  // Detect the CLIs, then look for updates (read only: nothing is installed without the user's click).
-  getProviders().then(() => updates.checkAll('startup')).catch(() => {});
+  // Detect the CLIs, then look for updates (read only: nothing is installed without the user's click)
+  // and bring the agents' global skills in line with the skills library folder (when there is one).
+  getProviders().then(() => {
+    updates.checkAll('startup');
+    if (skills.libraryConfig().syncOnStartup) skills.syncLibrary('startup');
+  }).catch(() => {});
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });

@@ -144,6 +144,37 @@ export interface UpdatePreflight {
   liveSessions: { id: string; title: string; busy: boolean }[]; running: string | null;
 }
 
+// ---- skills (src/main/skills-manager.js): the skills.sh CLI, bundled with the app ---------------
+export type SkillScope = 'global' | 'project';
+export interface SkillItem {
+  name: string; path: string | null; scope: string; agents: string[]; source: string | null; sourceUrl: string | null;
+  sourceType: string | null; status: 'tracked' | 'modified' | 'untracked' | 'missing' | null;
+  library: boolean; // installed from the skills library folder
+}
+export interface SkillSearchResult { source: string; skill: string; installs: string; url: string | null }
+export interface SkillPreviewItem { name: string; description: string }
+export type SkillOp =
+  | { kind: 'install'; scope: SkillScope; cwd?: string; source: string; skills?: string[]; agents: CliId[] }
+  | { kind: 'update'; scope: SkillScope; cwd?: string; skills?: string[] }
+  | { kind: 'remove'; scope: SkillScope; cwd?: string; skills: string[] };
+export interface SkillsPreflight {
+  command: string; cwd: string; scope: SkillScope; folders: string[];
+  liveSessions: { id: string; title: string; busy: boolean; provider: CliId }[];
+}
+export interface SkillsLibrarySync {
+  at: number; status: 'completed' | 'warning' | 'failed'; summary: string; reason: string;
+  added: string[]; removed: string[]; conflicts: string[];
+}
+export interface SkillsLibraryConfig { dir: string | null; agents: CliId[] | null; syncOnStartup: boolean; syncing: string | null; lastSync: SkillsLibrarySync | null }
+export interface SkillsLibraryStatus extends Omit<SkillsLibraryConfig, 'agents'> {
+  agents: CliId[]; exists: boolean; stale: string[];
+  skills: { name: string; folder: string; installed: boolean; conflict: string | null }[];
+}
+export interface SkillsState {
+  version: string | null; rev: number; library: SkillsLibraryConfig;
+  running: { taskId: string; title: string; scope: SkillScope; cwd: string }[];
+}
+
 // ---- git (src/main/git-service.js): what is not committed, read only ------------------------
 export type GitFileStatus = 'modified' | 'new' | 'deleted' | 'renamed' | 'conflict';
 /** `path` and `from` are relative to the repository root, with '/'. */

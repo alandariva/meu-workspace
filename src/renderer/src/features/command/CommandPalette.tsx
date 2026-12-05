@@ -5,7 +5,7 @@
 // in the entry's text; label matches and prefixes rank first, and groups are ordered by their
 // best match. (cmdk's own group sorting does not find groups under React 19 ids.)
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
+import { ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Sparkles, Library, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { homeOf, projectFor } from '@/lib/projects.js';
@@ -16,6 +16,7 @@ import { THEME_OPTIONS } from '@/theme/preference';
 import { THEME_ICONS } from '@/features/theme/icons';
 import * as A from '@/store/actions';
 import * as T from '@/store/tasks';
+import { openSkills, syncSkillsLibrary } from '@/store/skills';
 import { readProfiles } from '@/lib/profiles';
 import { describeProfile } from '@/features/dialogs/profile-fields';
 import { openSearch, searchFor } from '@/features/search/search-store';
@@ -111,6 +112,10 @@ function useEntries(): Entry[] {
   if (proj) act('search-project', `Buscar no projeto ${proj.name}`, <Search />, () => openSearch('project'), ['pesquisar', 'procurar', 'conversas']);
   act('search', 'Buscar em todas as conversas', <Search />, () => openSearch(), ['pesquisar', 'procurar', 'historico', 'mensagens', 'comandos', 'erro'], 'Ctrl+Shift+F');
   act('api-agents', 'Agentes de API', <Bot />, () => setApp({ apiAgentDialog: { mode: 'list' } }), ['openai', 'anthropic', 'ollama', 'chave', 'api key', 'adicionar agente']);
+  act('skills', 'Skills dos agentes', <Sparkles />, () => openSkills('installed'), ['skills.sh', 'instalar skill', 'claude codex gemini', 'remover skill', 'atualizar skill']);
+  act('skills-search', 'Buscar e instalar skills', <Search />, () => openSkills('search'), ['skills.sh', 'catálogo', 'instalar skill']);
+  act('skills-library', 'Biblioteca de skills', <Library />, () => openSkills('library'), ['pasta compartilhada', 'sincronizar skills']);
+  if (getApp().skills?.library.dir) act('skills-sync', 'Sincronizar a biblioteca de skills', <RefreshCw />, () => syncSkillsLibrary(), ['skills', 'biblioteca', 'pasta']);
   act('open-folder', 'Abrir pasta como projeto', <FolderPlus />, () => A.addProjectFromFolder(), ['adicionar projeto', 'folder']);
   act('sort', `Ordenar projetos ${sortMode === 'activity' ? 'por nome' : 'por atividade recente'}`, sortMode === 'activity' ? <ArrowDownAZ /> : <Clock />,
     () => A.setProjectSort(sortMode === 'activity' ? 'name' : 'activity'));
