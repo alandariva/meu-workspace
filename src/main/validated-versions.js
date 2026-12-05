@@ -16,12 +16,15 @@
 const VALIDATED = {
   claude: {
     name: 'Claude Code',
-    version: '2.1.330',
-    validatedAt: '2026-12-03',
+    version: '2.1.336',
+    validatedAt: '2026-12-04',
     covers: [
-      'Protocolo: claude -p --input-format/--output-format stream-json, --include-partial-messages, control requests do SDK (initialize, interrupt, set_model, set_permission_mode, get_context_usage, get_usage, stop_task), --permission-prompt-tool stdio',
+      'Protocolo: claude -p --input-format/--output-format stream-json, --include-partial-messages, control requests do SDK (initialize, interrupt, set_model, set_permission_mode, get_context_usage, get_usage, stop_task, mcp_status, remote_control), --permission-prompt-tool stdio (permitir e negar), --thinking-display summarized, --effort aplicado ao retomar, --fork-session',
+      'Remote Control: remote_control liga e desliga a sessão (session_url, bridge_session_id); system/bridge_state ready → connected',
+      'Janela de contexto: get_context_usage pode dar maxTokens 400 mil (autocompactSource "experiment", limite de autocompactar em liberação gradual) enquanto result.modelUsage.contextWindow diz 1 milhão (o app mostra o do get_context_usage, relido após set_model); modelUsage é cumulativo por processo',
+      'Mensagens do CLI: system/notification (key "code-mode-opt-in": por que a sessão não usa Code Mode) e system/informational (nível warning) aparecem como avisos na conversa',
       'Code Mode (experimental): pedido só por --settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"|"0"}} em modo -p; ferramenta REPL; sem modo híbrido',
-      'Code Mode: modelos aceitos = 5.5+ (Fable/Mythos 5.2+); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
+      'Code Mode: modelos aceitos = 5.5+, Fable/Mythos 5.2+ (conferido: Haiku 5.5 e Fable 5.2 aceitos, Haiku 4.5 e Fable 5.1 recusados); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
       'Code Mode: a sessão mantém o modo em que começou (retomar sessão de Code Mode sem ele falha; sessão direta continua direta)',
       'Retomar por id (--resume) funciona a partir de outro cwd, mesmo com a pasta original renomeada ou apagada: o transcript continua em projects/<pasta antiga> e as linhas novas gravam o cwd novo (base de "Renomear ou mover pasta" do projeto)',
       'Transcript movido para projects/<pasta nova> (com a pasta <id>/) + linha {"type":"relocated","sessionId","relocatedCwd"}, como o próprio CLI faz ao trocar de pasta: --resume continua no arquivo movido e nada é recriado na pasta antiga (cli-relocate.js)',

@@ -50,7 +50,9 @@ class ClaudeProvider extends BaseProvider {
     this.toolNames = new Map();      // toolId -> name
     this.taskOutputs = new Map();    // background task id -> output file (from the CLI, never from the renderer)
     this.currentMsgId = null;
-    this.contextWindow = null;
+    this.contextWindow = null;       // the window shown: /context's when known (see turnWindow)
+    this.cliContext = null;          // last get_context_usage: { model, max }
+    this.notified = new Set();       // CLI notifications already shown by this process
     this.lastCost = 0;
     this.needsRestart = false;
     // Tool Execution Mode (see tool-modes/claude.js). sessionMode: the mode the CLI session
@@ -115,6 +117,7 @@ class ClaudeProvider extends BaseProvider {
   async start() {
     if (this.alive()) return;
     this.lastCost = 0; // cost counters restart with each CLI process
+    this.notified.clear();
     this.status('starting', 'Iniciando claude CLI…');
     await this.readSessionToolMode();
     this.proc = this.spawnProcess(this.buildArgs(), {
@@ -363,6 +366,7 @@ class ClaudeProvider extends BaseProvider {
       try {
         await this.control({ subtype: 'set_model', model: patch.model === 'default' ? undefined : patch.model });
         this.event('notice', { level: 'info', text: `Modelo alterado para ${patch.model}` });
+        this.refresh(); // the new model's context window, before its first turn ends
       } catch (e) { this.needsRestart = true; this.log('warn', `set_model falhou, reiniciando no próximo envio: ${e.message}`); }
     }
     if (patch.permissionMode !== undefined && patch.permissionMode !== prev.permissionMode) {
@@ -524,6 +528,7 @@ class ClaudeProvider extends BaseProvider {
   emitContext(c) {
     if (!c) return;
     this.contextWindow = c.maxTokens || this.contextWindow;
+    if (c.maxTokens) this.cliContext = { model: c.model, max: c.maxTokens };
     this.event('context', {
       total: c.totalTokens,
       max: c.maxTokens,
@@ -749,6 +754,12 @@ class ClaudeProvider extends BaseProvider {
         this.event('bg.list', {
           tasks: (Array.isArray(m.tasks) ? m.tasks : []).filter((t) => t && t.task_id).map((t) => compact({ taskId: t.task_id, taskType: t.task_type, description: t.description })),
         });
+        return;
+      case 'notification':
+        this.onNotification(m);
+        return;
+      case 'informational':
+        this.onInformational(m);
         return;
       case 'thinking_tokens':
         this.log('debug', `thinking_tokens: ${JSON.stringify(m).slice(0, 300)}`);
@@ -1042,9 +1053,11 @@ class ClaudeProvider extends BaseProvider {
     this.busy = false;
     this.closePrograms(null);
     setTimeout(() => { this.linkPrograms().catch((e) => this.log('debug', `tool mode: vínculo REPL: ${e.message}`)); }, 400);
-    const model = Object.keys(m.modelUsage || {})[0];
+    // modelUsage lists every model this process has used (set_model, subagents): pick the current one.
+    const used = Object.keys(m.modelUsage || {});
+    const model = used.find((k) => k === this.tm.model) || used[0];
     const mu = model ? m.modelUsage[model] : null;
-    if (mu?.contextWindow) this.contextWindow = mu.contextWindow;
+    this.contextWindow = this.turnWindow(model, mu) || this.contextWindow;
     // total_cost_usd and modelUsage are cumulative for this CLI process (they restart
     // at zero after --resume); `usage` is per turn. Report the turn's own cost.
     const processCost = typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null;
@@ -1082,6 +1095,38 @@ class ClaudeProvider extends BaseProvider {
     this.msgState.clear();
     this.blocks.clear();
     this.refresh().catch(() => {});
+  }
+
+  /**
+   * The context window after a turn. /context's maximum counts the auto-compact limit (e.g. 400k
+   * on a 1M model), while result.modelUsage reports the model's whole capacity: the latter is only
+   * used until the CLI has answered get_context_usage for this model.
+   */
+  turnWindow(model, usage) {
+    const base = (id) => String(id || '').replace(/\[.*\]$/, '');
+    if (this.cliContext && base(this.cliContext.model) === base(model)) return this.cliContext.max;
+    return usage?.contextWindow || null;
+  }
+
+  // Messages the CLI writes for the user. Code Mode ones (why a session is not using it) and
+  // warnings go to the conversation; the rest to the logs.
+  onNotification(m) {
+    const text = String(m.text || '');
+    if (!text) return;
+    if (m.key !== 'code-mode-opt-in') {
+      this.log('info', `notificação (${m.key || '?'}): ${text}`, 'claude');
+      return;
+    }
+    if (this.notified.has(text)) return;
+    this.notified.add(text);
+    this.event('notice', { level: m.code_mode_refusal || m.priority === 'high' ? 'warn' : 'info', text: `Claude Code: ${text}` });
+  }
+
+  onInformational(m) {
+    const text = String(m.content || '');
+    if (!text) return;
+    if (m.level === 'warning' || m.level === 'error') this.event('notice', { level: m.level === 'error' ? 'error' : 'warn', text: `Claude Code: ${text}` });
+    else this.log('info', text, 'claude');
   }
 
   onRateLimit(m) {

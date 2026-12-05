@@ -129,6 +129,53 @@ console.log('Claude (thinking summary, --thinking-display summarized)');
   });
 }
 
+console.log('Claude (context window, CLI messages)');
+{
+  const p = new ClaudeProvider(meta('claude'), {});
+  const ev = [];
+  p.on('event', (e) => ev.push(e));
+  p.refresh = async () => {};
+  p.pollMcp = async () => {};
+  p.linkPrograms = async () => {};
+  const result = () => p.onMessage({ type: 'result', subtype: 'success', usage: {}, modelUsage: { 'claude-haiku-5-5': { contextWindow: 200000 }, 'claude-sonnet-5-5': { contextWindow: 1000000 } } });
+  const turnUsage = () => kinds(ev, 'usage').filter((e) => e.scope === 'turn').pop();
+  p.tm.model = 'claude-sonnet-5-5';
+  result();
+  test('turn usage is the current model’s, not the first one the process used', () => {
+    assert.strictEqual(turnUsage().model, 'claude-sonnet-5-5');
+    assert.strictEqual(turnUsage().contextWindow, 1000000);
+  });
+  p.emitContext({ model: 'claude-sonnet-5-5', totalTokens: 30000, maxTokens: 400000 });
+  result();
+  test('the /context window (auto-compact limit) is not replaced by the model’s capacity', () => assert.strictEqual(turnUsage().contextWindow, 400000));
+  p.tm.model = 'claude-haiku-5-5';
+  result();
+  test('after a model change the old /context window is not reused', () => assert.strictEqual(turnUsage().contextWindow, 200000));
+  const note = { type: 'system', subtype: 'notification', key: 'code-mode-opt-in', text: "Code Mode (experimental) isn't available: for now it only works with Opus 5.5, Sonnet 5.5 and later models. Starting with the ordinary tools.", code_mode_refusal: 'model', priority: 'high' };
+  p.onMessage(note);
+  p.onMessage(note);
+  p.onMessage({ type: 'system', subtype: 'notification', key: 'outra', text: 'qualquer aviso' });
+  p.onMessage({ type: 'system', subtype: 'informational', level: 'warning', content: "Code that Claude ran failed with this error: A command wasn't run: a value was refused" });
+  p.onMessage({ type: 'system', subtype: 'informational', level: 'info', content: 'só informação' });
+  test('Code Mode refusal and CLI warnings become notices, once; the rest goes to the logs', () => {
+    const notices = kinds(ev, 'notice');
+    assert.deepStrictEqual(notices.map((e) => e.level), ['warn', 'warn']);
+    assert.match(notices[0].text, /Code Mode \(experimental\) isn't available/);
+    assert.match(notices[1].text, /a value was refused/);
+    for (const t of ['qualquer aviso', 'só informação']) assert.ok(kinds(ev, 'log').some((e) => e.text.includes(t)), t);
+  });
+}
+
+{
+  const p = new ClaudeProvider(meta('claude'), {});
+  let refreshed = 0;
+  p.alive = () => true;
+  p.control = async () => ({});
+  p.refresh = async () => { refreshed++; };
+  p.update({ model: 'claude-sonnet-5-5' });
+  setImmediate(() => test('a model change reads the context window again', () => assert.strictEqual(refreshed, 1)));
+}
+
 console.log('Codex (app-server turn)');
 {
   const p = new CodexProvider(meta('codex'), {});

@@ -11,8 +11,10 @@
 //    passed with --settings: {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}. "0" turns it
 //    off. Asked any other way, print mode refuses it ("not_passed").
 //  - The CLI accepts it only for some models: Fable/Mythos 5.2 or later, other families 5.5 or
-//    later (isAcceptedModel in the binary). It can also refuse it for other reasons it does not
-//    report on the stream (provider, credentials, telemetry, Remote Control, a remote gate...).
+//    later (isAcceptedModel in the binary). It can also refuse it for other reasons (provider,
+//    credentials, telemetry, Remote Control, a remote gate...). A refusal arrives as
+//    system/notification, key "code-mode-opt-in" (code_mode_refusal seen: "model"); the app
+//    shows its text in the conversation.
 //  - The stream never shows the REPL call itself: each tool it runs arrives as a synthetic
 //    tool_use with an id `toolu_cc_*`, inside the assistant message of the request that made the
 //    REPL call. The CLI's transcript (<config>/projects/<cwd>/<id>.jsonl) has the real REPL call
