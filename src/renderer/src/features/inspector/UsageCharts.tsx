@@ -70,6 +70,7 @@ export function turnPoints(provider: ProviderId, turns: RawTurn[]): TurnPoint[] 
 function contextPoints(s: SessionState) {
   const pts: { ts: number; used: number; window?: number }[] = [];
   for (const p of s.contextHistory) {
+    if (!(p.used > 0)) continue; // zeros from Code Mode's replayed tool calls (saved before the fix)
     const last = pts[pts.length - 1];
     if (last && last.used === p.used && (p.ts - last.ts < 1000)) continue; // duplicates from the same update
     pts.push({ ts: p.ts, used: p.used, window: p.window });

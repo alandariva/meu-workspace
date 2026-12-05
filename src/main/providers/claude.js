@@ -945,7 +945,12 @@ class ClaudeProvider extends BaseProvider {
         this.msg(this.currentMsgId);
         const u = msg.usage || {};
         const ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-        this.event('usage', {
+        // Code Mode replays each tool call a REPL script makes as a message of its own: same id
+        // as the request that ran the script, usage all zeros. No request was sent, so its usage
+        // (and its message_delta's) is not a sample: it would drop the context chart to 0.
+        const synthetic = ctx === 0;
+        (this.syntheticStream ||= new Map()).set(parentToolId, synthetic);
+        if (!synthetic) this.event('usage', {
           scope: 'request', model: msg.model, parentToolId,
           input: u.input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
           output: u.output_tokens || 0, contextUsed: parentToolId ? undefined : ctx, contextWindow: this.contextWindow, ttftMs: m.ttft_ms,
@@ -1012,7 +1017,7 @@ class ClaudeProvider extends BaseProvider {
       }
       case 'message_delta': {
         const u = e.usage || {};
-        this.event('usage', {
+        if (!this.syntheticStream?.get(parentToolId)) this.event('usage', {
           scope: 'request-final', parentToolId,
           input: u.input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
           output: u.output_tokens || 0, reasoning: u.output_tokens_details?.thinking_tokens || 0,

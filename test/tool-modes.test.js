@@ -252,6 +252,27 @@ test('claude: virtual calls of one request are grouped under a live REPL part', 
   assert.ok(evs.some((e) => e.kind === 'tool.end' && e.toolId === 'repl-msg:msg_A')); // closed by the next request
   assert.strictEqual(evs.filter((e) => e.kind === 'toolmode').pop().effective, 'code_only');
 });
+test('claude: Code Mode replays of a REPL script\'s tool calls are not context samples', () => {
+  const p = new ClaudeProvider({ id: 's', provider: 'claude', cwd: '.', model: 'claude-opus-5-5', permissionMode: 'ask', toolMode: 'code_only' }, {});
+  const evs = [];
+  p.on('event', (e) => evs.push(e));
+  p.busy = true;
+  const real = { input_tokens: 2, cache_read_input_tokens: 145138, cache_creation_input_tokens: 1139, output_tokens: 1 };
+  p.onStreamEvent({ ttft_ms: 900, event: { type: 'message_start', message: { id: 'msg_A', usage: real } } });
+  p.onStreamEvent({ event: { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { ...real, output_tokens: 320 } } });
+  // the CLI then replays each call the script makes: same id, usage all zeros
+  p.onStreamEvent({ event: { type: 'message_start', message: { id: 'msg_A', usage: { input_tokens: 0, output_tokens: 0 } } } });
+  p.onStreamEvent({ event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_cc_9', name: 'Bash', input: {} } } });
+  p.onStreamEvent({ event: { type: 'message_delta', usage: { input_tokens: 0, output_tokens: 0 } } });
+  const usage = evs.filter((e) => e.kind === 'usage');
+  assert.deepStrictEqual(usage.map((e) => e.scope), ['request', 'request-final']);
+  assert.strictEqual(usage[0].contextUsed, 146279);
+  assert.strictEqual(usage[1].output, 320);
+  assert.ok(evs.some((e) => e.kind === 'tool.start' && e.toolId === 'toolu_cc_9')); // the call itself still shows
+  // the next real request is sampled again
+  p.onStreamEvent({ event: { type: 'message_start', message: { id: 'msg_B', usage: { ...real, cache_read_input_tokens: 146277 } } } });
+  assert.strictEqual(evs.filter((e) => e.kind === 'usage').pop().contextUsed, 147418);
+});
 test('claude: a resumed session keeps the mode it started in', () => {
   const p = new ClaudeProvider({ id: 's', provider: 'claude', cwd: '.', model: 'claude-opus-5-5', permissionMode: 'ask', toolMode: 'direct', nativeId: 'abc' }, {});
   p.tm.sessionMode = 'code_only';

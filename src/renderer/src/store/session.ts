@@ -412,7 +412,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
     case 'usage': {
       if (ev.scope === 'request') {
         s.usage.request = { ...ev };
-        if (ev.contextUsed != null && !ev.parentToolId) {
+        if (ev.contextUsed && !ev.parentToolId) {
           s.contextLive = { used: ev.contextUsed, window: ev.contextWindow || s.contextLive?.window || s.context?.max, ts: ev.ts };
           pushSeries(s.contextHistory, { ts: ev.ts, used: ev.contextUsed, window: s.contextLive.window });
         }
