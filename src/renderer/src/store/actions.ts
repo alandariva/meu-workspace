@@ -983,6 +983,30 @@ export async function closeTab(path: string) {
   });
 }
 
+/**
+ * Closes several tabs at once ('kb', 'diff' or file paths), asking once about the unsaved ones.
+ * When the active tab is among them, `fallback` (if still open) becomes active.
+ */
+export async function closeTabs(ids: string[], fallback?: string) {
+  const st = getApp();
+  const gone = new Set(ids);
+  const dirty = st.tabs.filter((t) => gone.has(t) && st.dirtyFiles.includes(t));
+  if (dirty.length) {
+    const names = dirty.map((d) => d.split(/[\\/]/).pop()).join(', ');
+    const msg = dirty.length === 1 ? `${names} tem alterações não salvas.` : `Estes arquivos têm alterações não salvas: ${names}.`;
+    if (!(await confirm('Descartar alterações?', msg, 'Descartar'))) return;
+  }
+  setApp((s) => {
+    const tabs = s.tabs.filter((t) => !gone.has(t));
+    const kbOpen = s.kbOpen && !gone.has('kb');
+    const diffView = gone.has('diff') ? null : s.diffView;
+    const open = (t: string) => t === 'chat' || (t === 'kb' ? kbOpen : t === 'diff' ? !!diffView : tabs.includes(t));
+    const activeTab = !gone.has(s.activeTab) ? s.activeTab
+      : fallback && open(fallback) ? fallback : tabs[tabs.length - 1] || (kbOpen ? 'kb' : 'chat');
+    return { tabs, kbOpen, diffView, activeTab, dirtyFiles: s.dirtyFiles.filter((d) => !gone.has(d)) };
+  });
+}
+
 export function setDirty(path: string, dirty: boolean) {
   setApp((st) => ({ dirtyFiles: dirty ? (st.dirtyFiles.includes(path) ? st.dirtyFiles : [...st.dirtyFiles, path]) : st.dirtyFiles.filter((d) => d !== path) }));
 }
