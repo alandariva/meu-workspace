@@ -79,6 +79,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     queuePaused: false,
     awaitingTurn: false,
     autoResume: false,
+    autoResumeText: '',
     limitWait: null,
     limitResumes: 0,
     contextHistory: [],
@@ -109,6 +110,7 @@ function restore(s: SessionState, snap: any) {
   s.queue = Array.isArray(snap.queue) ? snap.queue.filter((m: any) => m && typeof m.id === 'string') : [];
   s.queuePaused = s.queue.length > 0;
   s.autoResume = snap.autoResume === true;
+  s.autoResumeText = typeof snap.autoResumeText === 'string' ? snap.autoResumeText : '';
   s.limitWait = snap.limitWait && typeof snap.limitWait.since === 'number' ? snap.limitWait : null;
   s.limitResumes = typeof snap.limitResumes === 'number' ? snap.limitResumes : 0;
   // Anything that was running when the app closed is finished now.
@@ -121,6 +123,7 @@ function restore(s: SessionState, snap: any) {
       for (const c of p.children || []) if (!c.done) { c.done = true; c.interrupted = true; }
     }
   }
+  markUnconfirmedDeliveries(s);
 }
 
 export function snapshotOf(s: SessionState) {
@@ -138,6 +141,7 @@ export function snapshotOf(s: SessionState) {
     bgTasks: s.bgTasks,
     queue: s.queue,
     autoResume: s.autoResume,
+    autoResumeText: s.autoResumeText,
     limitWait: s.limitWait,
     limitResumes: s.limitResumes,
     info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
@@ -279,7 +283,7 @@ function bump(s: SessionState, part: Part) {
  */
 export function isNews(ev: WsEvent) {
   return ev.kind === 'turn.start' || ev.kind === 'turn.end' || ev.kind === 'permission' || ev.kind === 'user.external'
-    || (ev.kind === 'ui.request' && ev.wait !== false) || (ev.kind === 'status' && ev.state === 'error');
+    || (ev.kind === 'ui.request' && ev.tool === 'ask_user') || (ev.kind === 'status' && ev.state === 'error');
 }
 
 export function applyEvent(s: SessionState, ev: WsEvent) {
@@ -300,6 +304,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
     case 'status':
       if (s.status.state !== ev.state) s.status = { state: ev.state, detail: ev.detail, since: ev.ts };
       else s.status.detail = ev.detail;
+      if (ev.state === 'stopped') markUnconfirmedDeliveries(s);
       return;
     case 'info': {
       const { kind, ts, sessionId, mcpServer, ...rest } = ev;
@@ -364,7 +369,9 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       s.awaitingTurn = false;
       s.permissions = [];
       // An interrupted or failed turn holds the queue: the user decides whether to go on.
-      if (s.queue.length && (ev.isError || /interrupt/i.test(String(ev.stopReason || '')))) s.queuePaused = true;
+      const interrupted = /interrupt/i.test(String(ev.stopReason || ''));
+      if (s.queue.length && (ev.isError || interrupted)) s.queuePaused = true;
+      if (ev.isError || interrupted || /abort/i.test(String(ev.stopReason || ''))) markUnconfirmedDeliveries(s);
       noteTurnEnd(s, ev);
       return;
     }
@@ -553,20 +560,24 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       return;
     }
     case 'ui.request': {
-      // The agent called the workspace_ui MCP tool: an A2UI surface shown inline in the chat.
+      if (ev.tool !== 'ask_user' || !Array.isArray(ev.questions)) return;
       const item: UiItem = {
-        type: 'ui', id: `ui_${ev.requestId}`, requestId: ev.requestId, tool: ev.tool, title: ev.title || null,
-        messages: ev.messages || null, questions: ev.questions || null, wait: ev.wait !== false,
-        status: ev.wait === false ? 'shown' : 'pending', ts: ev.ts, v: 0,
+        type: 'ui', id: `ui_${ev.requestId}`, requestId: ev.requestId, title: ev.title || null,
+        questions: ev.questions, status: 'pending', ts: ev.ts, v: 0,
       };
       s.items.push(item);
       s.current = null;
-      tl(s, ev, '🧩', `Interface pedida pelo agente (${ev.tool})${ev.title ? ': ' + ev.title : ''}`);
+      tl(s, ev, '🧩', ev.title || 'Pergunta do agente');
       return;
     }
     case 'ui.cancel': {
       const item = s.items.find((i) => i.type === 'ui' && i.requestId === ev.requestId) as UiItem | undefined;
       if (item && item.status === 'pending') { item.status = ev.reason === 'timeout' ? 'timeout' : 'cancelled'; item.v++; }
+      return;
+    }
+    case 'user.delivered': {
+      const item = s.items.find((it): it is UserItem => it.type === 'user' && it.id === ev.messageId);
+      if (item?.via === 'steer' && item.delivery !== 'delivered') setUserDelivery(s, item, 'delivered', ev.ts);
       return;
     }
     case 'user.external':
@@ -576,6 +587,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       return;
     case 'exit':
       s.awaitingTurn = false;
+      markUnconfirmedDeliveries(s);
       if (s.turn) { s.turn = null; s.current = null; if (s.queue.length) s.queuePaused = true; }
       for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
       return;
@@ -690,15 +702,32 @@ export function markUiAnswered(s: SessionState, requestId: string, status: UiIte
   s.version++;
 }
 
-export function addUserMessage(s: SessionState, text: string, attachments?: Attachment[], via?: UserItem['via']): UserItem {
+export function addUserMessage(s: SessionState, text: string, attachments?: Attachment[], via?: UserItem['via'], origin?: UserItem['origin']): UserItem {
   s.lastEventAt = Date.now();
-  const item: UserItem = { type: 'user', id: nid('u'), text, ts: Date.now(), v: 0 };
+  const item: UserItem = { type: 'user', id: via === 'steer' ? crypto.randomUUID() : nid('u'), text, ts: Date.now(), v: 0 };
   if (attachments?.length) item.attachments = attachments;
   if (via) item.via = via;
+  if (origin) item.origin = origin;
+  if (via === 'steer') item.delivery = 'sending';
   s.items.push(item);
   s.current = null;
   s.version++;
   return item;
+}
+
+export function setUserDelivery(s: SessionState, item: UserItem, delivery: NonNullable<UserItem['delivery']>, ts = Date.now()) {
+  item.delivery = delivery;
+  if (delivery === 'delivered' || delivery === 'new-turn') item.deliveredAt = ts;
+  item.v++;
+  s.version++;
+}
+
+function markUnconfirmedDeliveries(s: SessionState) {
+  for (const item of s.items) {
+    if (item.type === 'user' && (item.delivery === 'sending' || item.delivery === 'waiting')) {
+      setUserDelivery(s, item, 'unconfirmed');
+    }
+  }
 }
 
 /** Takes back a user message the agent never received (e.g. a redirect that failed). */

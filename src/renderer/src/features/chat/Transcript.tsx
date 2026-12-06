@@ -176,7 +176,11 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
     const index = refs.findIndex((r) => r.item.id === jump!.itemId);
     if (index < 0) return; // the runtime does not have it yet
     revealing.current?.stop();
-    const toRow = () => { stick.current = false; virtuoso.current?.scrollToIndex({ index, align: 'start' }); };
+    const toRow = () => {
+      stick.current = false;
+      towardsEnd.current = false;
+      virtuoso.current?.scrollToIndex({ index, align: 'start' });
+    };
     toRow();
     revealing.current = { nonce: jump!.nonce, stop: revealJump(() => scroller.current, jump!, toRow) };
   }, [jump, refs]);
@@ -209,6 +213,7 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
           title="Ir para o fim"
           className="absolute right-6 bottom-3 inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface-2 px-2.5 py-1 text-xs text-text-2 shadow-lg hover:bg-surface-hover hover:text-foreground"
           onClick={() => {
+            revealing.current?.stop();
             stick.current = true;
             virtuoso.current?.scrollToIndex({ index: 'LAST', align: 'end' });
             requestAnimationFrame(follow);

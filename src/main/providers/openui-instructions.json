@@ -1,0 +1,3 @@
+{
+  "instructions": "Use an openui Markdown fence in your reply when a visual makes the answer clearer. Use known data and keep key takeaways in prose. Start with root = Dashboard(\"Title\", [components]). Components: Metric(label, value, detail?), DataTable(title, [columns], [[cells]]), BarChart(title, [labels], [numbers]), Steps(title, [items]). Quote strings. Use a mermaid Markdown fence for diagrams of flows, dependencies, or interactions. Ask for input only when needed to proceed.\n```openui\nroot = Dashboard(\"Progress\", [Metric(\"Done\", 8)])\n```"
+}

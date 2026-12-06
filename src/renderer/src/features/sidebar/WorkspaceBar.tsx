@@ -7,7 +7,6 @@ import type { ReactNode } from 'react';
 import { ArrowUp, Bot, Loader2, Plus, Puzzle, RefreshCw, Settings2, SquareTerminal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { PROVIDER_META } from '@/lib/format';
-import { projectFor } from '@/lib/projects.js';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import * as T from '@/store/tasks';
@@ -19,7 +18,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { PROVIDERS } from '@/features/project/shared';
 import { selectCurrentFolder } from '@/features/files/file-actions';
-import { loadTerminalRuntime, shellName, showTerminal, terminalProject, useTerms, type TermMeta } from '@/features/terminal/term-store';
+import { currentTerminalContext, loadTerminalRuntime, shellName, showTerminal, terminalProject, useTerms, type TermMeta } from '@/features/terminal/term-store';
 
 const ITEM = 'gap-2 text-[12.5px]';
 const LABEL = 'text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase';
@@ -170,16 +169,17 @@ function groupByProject(list: TermMeta[], projects: Project[], hereId: string | 
     if (!map.has(k)) map.set(k, { project: p, terms: [] });
     map.get(k)!.terms.push(t);
   }
-  const rank = (g: TermGroup) => (g.project ? (g.project.id === hereId ? 0 : 1) : 2);
+  const rank = (g: TermGroup) => ((g.project?.id ?? null) === hereId ? 0 : g.project ? 1 : 2);
   return [...map.values()].sort((a, b) => rank(a) - rank(b) || (a.project?.name || '').localeCompare(b.project?.name || '', 'pt-BR'));
 }
 
 function TerminalsMenu() {
   const list = useTerms((s) => s.list);
   const projects = useApp((s) => s.projects);
+  const projectId = useApp((s) => s.activeProjectId);
   const folder = useApp(selectCurrentFolder);
-  const here = folder ? projectFor(folder, projects) : null;
-  const groups = groupByProject(list, projects, here?.id ?? null);
+  const here = projects.find((p) => p.id === projectId);
+  const groups = groupByProject(list, projects, projectId);
   const running = list.filter(live).length;
   const mark = list.length ? <span className={cn('text-[11px] tabular-nums', running ? 'text-ok' : 'text-faint')}>{list.length}</span> : null;
   const tip = list.length
@@ -205,7 +205,10 @@ function TerminalsMenu() {
       ))}
       {!groups.length && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">Nenhum terminal aberto.</div>}
       <DropdownMenuSeparator />
-      <DropdownMenuItem className={ITEM} title={folder || 'Na pasta pessoal'} onSelect={() => { void loadTerminalRuntime().then((r) => showTerminal(r.newTerminal())); }}>
+      <DropdownMenuItem className={ITEM} title={folder || 'Na pasta pessoal'} onSelect={() => {
+        const context = currentTerminalContext();
+        void loadTerminalRuntime().then((r) => showTerminal(r.newTerminal(context)));
+      }}>
         <Plus className="size-3.5" /> Novo terminal{here ? ` em ${here.name}` : ''}
       </DropdownMenuItem>
     </BarMenu>

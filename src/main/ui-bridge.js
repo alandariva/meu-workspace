@@ -1,5 +1,5 @@
 'use strict';
-// Local HTTP bridge that lets AI agents show interactive UI to the user.
+// Local HTTP bridge for agents' workspace questions.
 //
 //   agent (inside claude / codex) -> CLI -> workspace_ui MCP server (stdio,
 //   src/main/mcp/workspace-ui-mcp.js, spawned by the CLI with mcpServerSpec())
@@ -7,20 +7,15 @@
 //   -> UiBridge emits 'request' -> main process shows the UI in the renderer
 //   -> UiBridge.resolve(requestId, result) -> HTTP response -> MCP tool result
 //
-// The UI payload (A2UI messages or ask_user questions) is passed through as-is.
-//
 // Events:
-//   'request' { requestId, sessionId, tool: 'render_ui'|'ask_user', title, messages, questions, wait, timeoutMs, ts }
-//             title/messages/questions are null when absent (messages only for render_ui, questions only for ask_user).
-//             Only requests with wait === true become pending and can be resolve()d.
+//   'request' { requestId, sessionId, tool: 'ask_user', title, questions, timeoutMs, ts }
 //   'cancel'  { requestId, sessionId, reason: 'timeout'|'disconnected'|'session closed'|'stopped' }
 //             The UI for that request should be closed; resolve() for it now returns false.
 //
 // HTTP API (the only route):
-//   POST /v1/ui  body { sessionId, tool, title?, messages?, questions?, wait, timeoutMs }
-//     wait=false -> 200 { status: 'shown', requestId }
-//     wait=true  -> held until resolve(): 200 { ...result, requestId }
-//                   or timeout:           200 { status: 'timeout', requestId }
+//   POST /v1/ui  body { sessionId, tool: 'ask_user', title?, questions, timeoutMs }
+//     held until resolve(): 200 { ...result, requestId }
+//     or timeout:          200 { status: 'timeout', requestId }
 //   401 bad/missing token, 413 body > 2 MB, 400 invalid body, 404 anything else.
 
 const http = require('http');
@@ -35,7 +30,6 @@ const MCP_SERVER_SCRIPT = path.join(__dirname, 'mcp', 'workspace-ui-mcp.js')
 // The kb MCP server (knowledge base) talks to the app through this same bridge (POST /v1/kb).
 const KB_MCP_SCRIPT = path.join(__dirname, 'mcp', 'kb-mcp.js')
   .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
-const TOOLS = new Set(['render_ui', 'ask_user']);
 
 const DEFAULTS = {
   minTimeoutMs: 5 * 1000,
@@ -216,9 +210,10 @@ class UiBridge extends EventEmitter {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return this._reply(res, 400, { error: 'body must be a JSON object' });
     const { sessionId, tool } = body;
     if (typeof sessionId !== 'string' || !sessionId) return this._reply(res, 400, { error: 'sessionId is required' });
-    if (!TOOLS.has(tool)) return this._reply(res, 400, { error: `unknown tool: ${String(tool)}` });
-    if (tool === 'render_ui' && !Array.isArray(body.messages)) return this._reply(res, 400, { error: 'messages must be an array' });
-    if (tool === 'ask_user' && !Array.isArray(body.questions)) return this._reply(res, 400, { error: 'questions must be an array' });
+    if (tool !== 'ask_user') return this._reply(res, 400, { error: `unknown tool: ${String(tool)}` });
+    if (!Array.isArray(body.questions) || !body.questions.length) {
+      return this._reply(res, 400, { error: 'questions must be a non-empty array' });
+    }
 
     const requestId = crypto.randomUUID();
     const desc = {
@@ -226,18 +221,10 @@ class UiBridge extends EventEmitter {
       sessionId,
       tool,
       title: typeof body.title === 'string' ? body.title : null,
-      messages: tool === 'render_ui' ? body.messages : null,
-      questions: tool === 'ask_user' ? body.questions : null,
-      wait: body.wait !== false,
+      questions: body.questions,
       timeoutMs: this._clampTimeout(body.timeoutMs),
       ts: Date.now(),
     };
-
-    if (!desc.wait) {
-      this._reply(res, 200, { status: 'shown', requestId });
-      this._emitSafe('request', { ...desc });
-      return;
-    }
 
     const entry = { desc, res, timer: null };
     entry.timer = setTimeout(() => this._settle(requestId, { status: 'timeout' }, 'timeout'), desc.timeoutMs);

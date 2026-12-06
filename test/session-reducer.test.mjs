@@ -294,6 +294,23 @@ check('steer: the redirect message is marked in the transcript', () => {
   assert.ok(s.items[2].stats);
 });
 
+check('steer: confirms only the matching message and keeps the first confirmation time', () => {
+  const { s, ev } = session('claude');
+  const first = addUserMessage(s, 'mesmo texto', [], 'steer');
+  const second = addUserMessage(s, 'mesmo texto', [], 'steer');
+  assert.equal(first.delivery, 'sending');
+  ev('user.delivered', { messageId: second.id, ts: 1800 });
+  ev('user.delivered', { messageId: second.id, ts: 1900 });
+  assert.equal(first.delivery, 'sending');
+  assert.equal(second.delivery, 'delivered');
+  assert.equal(second.deliveredAt, 1800);
+  const restored = createSessionState(s.meta, JSON.parse(JSON.stringify(snapshotOf(s))));
+  assert.equal(restored.items[0].delivery, 'unconfirmed');
+  assert.equal(restored.items[1].deliveredAt, 1800);
+  ev('status', { state: 'stopped' });
+  assert.equal(first.delivery, 'unconfirmed');
+});
+
 check('program.link: one live REPL group split into the exact executions', () => {
   const { s, ev } = session('claude');
   ev('turn.start', { turnId: 't1' });
@@ -372,10 +389,14 @@ check('news: a turn, an approval, a question or an error moves the session up; s
   ev('permission', { requestId: 'p1', toolName: 'Bash' });
   assert.ok(s.lastEventAt > started);
   const asked = s.lastEventAt;
-  ev('ui.request', { requestId: 'u1', wait: false });
-  assert.equal(s.lastEventAt, asked, 'a display-only interface is not a question');
-  ev('status', { state: 'error', detail: 'x' });
+  ev('ui.request', { requestId: 'u1', tool: 'render_ui', wait: false });
+  assert.equal(s.lastEventAt, asked, 'a legacy display-only interface is not a question');
+  ev('ui.request', { requestId: 'u2', tool: 'ask_user', questions: [{ id: 'q', question: 'Which option?' }] });
   assert.ok(s.lastEventAt > asked);
+  assert.equal(s.items.find((item) => item.type === 'ui')?.requestId, 'u2');
+  const workspaceAsked = s.lastEventAt;
+  ev('status', { state: 'error', detail: 'x' });
+  assert.ok(s.lastEventAt > workspaceAsked);
 });
 
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

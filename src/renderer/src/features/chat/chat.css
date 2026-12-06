@@ -22,6 +22,9 @@
 .mw-md hr { border: none; border-top: 1px solid var(--border); margin: .8em 0; }
 .mw-md img { max-width: 100%; }
 .mw-md strong { font-weight: 600; color: var(--foreground); }
+.mw-md .mw-openui table { display: table; margin: 0; }
+.mw-md .mw-openui th, .mw-md .mw-openui td { border-width: 0 0 1px; padding: 6px 12px; }
+.mw-md .mw-openui tbody tr:last-child td { border-bottom: 0; }
 .mw-inline-code { background: var(--surface-3); padding: 1px 5px; border-radius: 4px; font-family: var(--mono); font-size: .9em; }
 .mw-code .mw-inline-code { background: none; padding: 0; }
 /* A path of a file found on disk (FileRef): click opens it, right click shows the file menu. */
@@ -57,8 +60,6 @@
 /* Thin scrollbars inside nested scroll boxes. */
 .mw-codebox::-webkit-scrollbar, .mw-thinking-body::-webkit-scrollbar { width: 8px; height: 8px; }
 
-/* A2UI hosts inside cards inherit our font size. */
-.mw-a2ui-host { font-size: 13px; }
 
 
 

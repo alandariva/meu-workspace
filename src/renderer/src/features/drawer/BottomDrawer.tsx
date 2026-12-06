@@ -6,7 +6,7 @@ import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 're
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { create } from 'zustand';
 import { Activity, ArrowDown, ChevronDown, ChevronUp, Copy, FileText, Pause, Play, ScrollText, Search, TerminalSquare } from 'lucide-react';
-import { useTerms } from '@/features/terminal/term-store';
+import { useProjectTerminals } from '@/features/terminal/term-store';
 import { NewTerminalButton, TerminalArea, TerminalTabs } from '@/features/terminal/TerminalPane';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -182,8 +182,8 @@ const TABS: { id: DrawerTab; label: string; icon: typeof Activity }[] = [
 
 function useCounts(): Record<DrawerTab, number | null> {
   const s = useActiveSession();
-  const terms = useTerms((st) => st.list.length);
-  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: terms || null };
+  const { list } = useProjectTerminals();
+  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: list.length || null };
 }
 
 function TabButton({ id, label, icon: Icon, count, active, onClick, extra }: { id: DrawerTab; label: string; icon: typeof Activity; count: number | null; active: boolean; onClick: () => void; extra?: ReactNode }) {
@@ -231,9 +231,7 @@ export function BottomDrawer() {
     else useDrawerUi.setState({ frozen: { sid: s.meta.id, raw: s.raw.slice(), logs: s.logs.slice() } });
   };
   const selectTab = (t: DrawerTab) => { if (t !== tab) A.toggleDrawer(t); };
-  // The terminal area mounts the first time it is needed and then stays mounted (hidden).
-  const termCount = useTerms((st) => st.list.length);
-  const termMounted = tab === 'terminal' || termCount > 0;
+  const termMounted = tab === 'terminal' || counts.terminal !== null;
 
   return (
     <div className="flex h-full min-h-0 flex-col border-t border-border bg-surface-1">

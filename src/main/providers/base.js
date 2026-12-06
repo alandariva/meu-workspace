@@ -156,7 +156,7 @@ class BaseProvider extends EventEmitter {
     this.event('raw', { dir, line });
   }
 
-  spawnProcess(args, { onLine, onExit, env = {}, stdin = 'pipe' } = {}) {
+  spawnProcess(args, { onLine, onExit, showIncoming, env = {}, stdin = 'pipe' } = {}) {
     const spec = resolveSpawn(this.options.commandPath);
     if (!spec) throw new Error(`CLI do ${this.meta.provider} não encontrado. Configure o caminho em Configurações.`);
     const fullArgs = [...spec.prefixArgs, ...args];
@@ -176,14 +176,13 @@ class BaseProvider extends EventEmitter {
     const err = new LineSplitter();
     proc.stdout.setEncoding('utf8');
     proc.stderr.setEncoding('utf8');
-    proc.stdout.on('data', (chunk) => {
-      for (const line of out.push(chunk)) {
-        this.raw('in', capRaw(line));
-        let msg = null;
-        try { msg = JSON.parse(line); } catch { /* not json */ }
-        try { onLine && onLine(msg, line); } catch (e) { this.log('error', `Falha ao processar evento: ${e.stack || e}`); }
-      }
-    });
+    const readLine = (line) => {
+      let msg = null;
+      try { msg = JSON.parse(line); } catch { /* not json */ }
+      this.raw('in', capRaw(showIncoming?.(msg) ?? line));
+      try { onLine?.(msg, line); } catch (e) { this.log('error', `Falha ao processar evento: ${e.stack || e}`); }
+    };
+    proc.stdout.on('data', (chunk) => out.push(chunk).forEach(readLine));
     proc.stderr.on('data', (chunk) => {
       for (const line of err.push(chunk)) {
         this.raw('err', capRaw(line));
@@ -196,12 +195,7 @@ class BaseProvider extends EventEmitter {
       this.status('error', e.message);
     });
     proc.on('exit', (code, signal) => {
-      for (const line of out.flush()) {
-        this.raw('in', capRaw(line));
-        let msg = null;
-        try { msg = JSON.parse(line); } catch { /* ignore */ }
-        try { onLine && onLine(msg, line); } catch { /* ignore */ }
-      }
+      out.flush().forEach(readLine);
       this.log(code === 0 ? 'info' : 'warn', `processo encerrado (code=${code}, signal=${signal || '-'})`, 'spawn');
       this.event('exit', { code, signal });
       onExit && onExit(code, signal);

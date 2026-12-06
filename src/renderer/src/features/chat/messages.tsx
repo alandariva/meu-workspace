@@ -1,6 +1,6 @@
 // Message components rendered by assistant-ui (ThreadPrimitive.Unstable_MessageById picks one by
 // role). Each reads our own transcript item from ItemCtx for what assistant-ui does not model:
-// origin labels, per-turn statistics, notices and agent-requested A2UI surfaces.
+// origin labels, per-turn statistics, notices and agent-requested OpenUI surfaces.
 import type { ReactNode } from 'react';
 import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { splitUsage } from '@/lib/usage';
 import { useChatSession, useItemCtx } from './context';
 import { ASSISTANT_PARTS, USER_PARTS } from './parts';
-import { UiSurface } from './a2ui';
+import { UiSurface } from './AgentSurfaces';
 import { AttachmentList } from './attachments';
 import { GroupedParts, hasMinimalContent } from './ActivityView';
 import { sessions, useApp, useMessageStyle, useTranscriptMode } from '@/store/app-store';
@@ -37,16 +37,28 @@ export function UserMessage() {
   const look = USER_MESSAGE_LOOK[useMessageStyle()];
   if (!ctx || ctx.item.type !== 'user') return null;
   const item = ctx.item as UserItem;
+  const delivery = item.delivery && {
+    sending: 'Enviando…',
+    waiting: 'Aguardando o Claude Code',
+    delivered: 'Envio confirmado',
+    'new-turn': 'Enviada em novo turno',
+    unconfirmed: 'Envio sem confirmação',
+  }[item.delivery];
   const who = item.origin === 'remote'
     ? <span className="inline-flex items-center gap-1">Você, via Remote Control <RadioTower className="size-3 text-ok" /></span>
-    : item.origin ? 'Mensagem externa' : 'Você';
+    : item.origin === 'auto-resume' ? 'Retomada automática' : item.origin ? 'Mensagem externa' : 'Você';
   return (
     <MessagePrimitive.Root className={cn('group/msg mt-[18px] mb-1.5', look.root)}>
       <div className={cn('mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground', look.header)}>
         {look.showIcon && <UserRound className="size-3 text-primary" aria-hidden />}
         <span className={look.who}>{who}</span><span>· {fmtClock(item.ts)}</span>
-        {item.via === 'steer' ? (
-          <span className="inline-flex items-center gap-0.5 text-info" title="Enviada com o turno em andamento (Enviar agora): o agente a recebeu sem que o turno fosse cancelado">
+        {delivery ? (
+          <span role="status" className={cn('inline-flex items-center gap-0.5', item.deliveredAt ? 'text-ok' : 'text-warn')}
+            title={item.delivery === 'waiting' ? 'O Claude Code pode processar a mensagem no próximo passo ou em um novo turno.' : undefined}>
+            <Zap className="size-3" aria-hidden /> {delivery}{item.deliveredAt ? ` às ${fmtClock(item.deliveredAt)}` : ''}
+          </span>
+        ) : item.via === 'steer' ? (
+          <span className="inline-flex items-center gap-0.5 text-info">
             <Zap className="size-3" /> no turno em andamento
           </span>
         ) : item.via === 'queue' ? (
@@ -144,7 +156,6 @@ function Notice({ item }: { item: NoticeItem }) {
 
 const UI_STATUS: Record<string, { icon: typeof Info; text: (it: UiItem) => string; cls?: string }> = {
   pending: { icon: Hourglass, text: () => 'O agente está aguardando sua resposta.', cls: 'text-warn' },
-  shown: { icon: Info, text: () => 'Exibido pelo agente (não aguarda resposta).' },
   submitted: { icon: Check, text: (it) => `Respondido${it.answer ? ': ' + truncate(it.answer, 300) : ''}`, cls: 'text-ok' },
   dismissed: { icon: X, text: () => 'Dispensado — o agente foi avisado.' },
   timeout: { icon: TimerOff, text: () => 'Tempo esgotado — o agente seguiu sem resposta.' },
@@ -154,13 +165,16 @@ const UI_STATUS: Record<string, { icon: typeof Info; text: (it: UiItem) => strin
 };
 
 function UiMessage({ item }: { item: UiItem; sig: number }) {
+  if (!Array.isArray(item.questions)) {
+    return <div className="my-3 text-xs text-muted-foreground">{item.title || 'Interface'} de uma versão anterior.</div>;
+  }
   const st = UI_STATUS[item.status] || { icon: Info, text: () => item.status };
   const Icon = st.icon;
   return (
     <div className="my-3">
       <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <Puzzle className="size-3" />
-        <span>Interface do agente{item.title ? ` · ${item.title}` : ''} · {fmtClock(item.ts)}</span>
+        <span>Pergunta do agente{item.title ? ` · ${item.title}` : ''} · {fmtClock(item.ts)}</span>
       </div>
       <div className="rounded-[10px] border border-note-line bg-note px-3.5 py-3">
         <UiSurface item={item} status={item.status} />

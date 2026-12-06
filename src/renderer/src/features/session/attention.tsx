@@ -14,7 +14,7 @@ function pendingUi(s: SessionState): UiItem | null {
   if (!s.turn) return null;
   for (let i = s.items.length - 1; i >= 0 && i >= s.items.length - 60; i--) {
     const it = s.items[i];
-    if (it.type === 'ui' && it.status === 'pending' && it.wait) return it;
+    if (it.type === 'ui' && it.status === 'pending' && Array.isArray(it.questions)) return it;
   }
   return null;
 }

@@ -2,10 +2,10 @@
 // 'list') and one profile's form (mode 'edit'). A scope's default profile comes applied in
 // "Nova sessão". Opened through actions.openProfiles().
 import { useRef, useState } from 'react';
-import { Copy, Pencil, Plus, Sparkles, Star, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Copy, Pencil, Plus, Sparkles, Star, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { EFFORTS, PERMISSION_MODES, PROVIDER_META } from '@/lib/format';
-import { exampleProfiles, readProfiles, removeProfile, saveProfile, scopeOf, toolModeOr } from '@/lib/profiles';
+import { exampleProfiles, moveProfile, readProfiles, removeProfile, saveProfile, scopeOf, toolModeOr } from '@/lib/profiles';
 import { setApp, useApp, type AppState } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { ApiAgent, PermissionMode, ProviderId, SessionProfile, ToolModeId } from '@/store/types';
@@ -29,9 +29,9 @@ function scopes(agents: ApiAgent[], list: SessionProfile[]) {
   return [...known, ...[...new Set(lost.map((p) => scopeOf(p.provider, p.agentId)))].map((scope) => ({ scope, provider: 'api' as ProviderId, name: 'Agente de API removido', missing: true }))];
 }
 
-function IconAction({ title, onClick, children, className }: { title: string; onClick: () => void; children: React.ReactNode; className?: string }) {
+function IconAction({ title, onClick, children, className, disabled }: { title: string; onClick: () => void; children: React.ReactNode; className?: string; disabled?: boolean }) {
   return (
-    <Button type="button" size="icon-xs" variant="ghost" title={title} aria-label={title} onClick={onClick} className={cn('text-muted-foreground', className)}>
+    <Button type="button" size="icon-xs" variant="ghost" title={title} aria-label={title} onClick={onClick} disabled={disabled} className={cn('text-muted-foreground', className)}>
       {children}
     </Button>
   );
@@ -46,9 +46,14 @@ function ProfileList({ back }: { back: Request['back'] }) {
     if (await A.confirm('Excluir perfil', `Excluir o perfil "${p.name}"? As sessões já criadas não mudam.`, 'Excluir')) A.saveSessionProfiles(removeProfile(readProfiles(useApp.getState().settings.sessionProfiles), p.id));
   };
   const copy = (p: SessionProfile) => A.saveSessionProfiles(saveProfile(list, { ...p, id: crypto.randomUUID(), name: `${p.name} (cópia)`, isDefault: false }));
+  const move = (id: string, step: -1 | 1) => {
+    const current = readProfiles(useApp.getState().settings.sessionProfiles);
+    const next = moveProfile(current, id, step);
+    if (next !== current) A.saveSessionProfiles(next);
+  };
   const use = (p: SessionProfile) => {
     setApp({ profilesDialog: null });
-    A.openNewSession({ profileId: p.id, cwd: back?.cwd });
+    A.openNewSession({ ...back, profileId: p.id });
   };
   return (
     <>
@@ -75,7 +80,7 @@ function ProfileList({ back }: { back: Request['back'] }) {
           return (
             <section key={g.scope} className="flex flex-col gap-1.5">
               <div className={cn(fieldLabel, 'flex items-center gap-1.5')}><ProviderDot provider={g.provider} className="size-1.5" />{g.name}</div>
-              {mine.map((p) => (
+              {mine.map((p, index) => (
                 <div key={p.id} data-mw-profile={p.name} className="flex items-center gap-2.5 rounded-[10px] border border-border bg-surface-2 py-2 pr-2 pl-1.5">
                   <IconAction
                     title={p.isDefault ? 'Perfil padrão (clique para desmarcar)' : 'Usar como padrão'}
@@ -88,6 +93,12 @@ function ProfileList({ back }: { back: Request['back'] }) {
                     <div className="truncate font-semibold text-foreground">{p.name}</div>
                     <div className="truncate text-[11.5px] text-muted-foreground" title={describeProfile(p)}>{describeProfile(p)}</div>
                   </div>
+                  {mine.length > 1 && (
+                    <div className="flex shrink-0 items-center">
+                      <IconAction title={`Subir perfil ${p.name}`} disabled={index === 0} onClick={() => move(p.id, -1)}><ArrowUp /></IconAction>
+                      <IconAction title={`Descer perfil ${p.name}`} disabled={index === mine.length - 1} onClick={() => move(p.id, 1)}><ArrowDown /></IconAction>
+                    </div>
+                  )}
                   {!g.missing && <Button type="button" size="xs" variant="outline" className="text-xs" onClick={() => use(p)}>Usar</Button>}
                   {!g.missing && <IconAction title="Editar" onClick={() => edit(p.id)}><Pencil /></IconAction>}
                   {!g.missing && <IconAction title="Duplicar" onClick={() => copy(p)}><Copy /></IconAction>}

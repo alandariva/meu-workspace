@@ -2,10 +2,12 @@
 // counts without loading the terminal code). The xterm instances live in terminal-runtime.ts,
 // which is loaded on demand.
 import { create } from 'zustand';
-import { projectFor } from '@/lib/projects.js';
-import { getApp } from '@/store/app-store';
+import { useMemo } from 'react';
+import { getApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { Project } from '@/store/types';
+import { activeTerminalKey, terminalProject, terminalsInProject } from './term-scope';
+
+export { terminalProject } from './term-scope';
 
 export type TermStatus = 'starting' | 'running' | 'exited' | 'error';
 
@@ -15,24 +17,59 @@ export interface TermMeta {
   id: string | null;      // pty id in the main process (null until started / after exit)
   shell: string;          // executable (full path once started)
   cwd: string;
+  projectId: string | null; // selected project when the shell was created, independent of cwd
   pid?: number;
   status: TermStatus;
   exitCode?: number | null;
   error?: string;
 }
 
-export const useTerms = create<{ list: TermMeta[]; active: string | null }>(() => ({ list: [], active: null }));
+export const useTerms = create<{ list: TermMeta[]; activeByProject: ReadonlyMap<string | null, string> }>(() => ({
+  list: [], activeByProject: new Map(),
+}));
+
+export function useProjectTerminals() {
+  const projects = useApp((s) => s.projects);
+  const projectId = useApp((s) => s.activeProjectId);
+  const terminals = useTerms((s) => s.list);
+  const selection = useTerms((s) => s.activeByProject.get(projectId));
+  const list = useMemo(() => terminalsInProject(terminals, projectId, projects), [terminals, projectId, projects]);
+  return { list, active: activeTerminalKey(list, selection) };
+}
+
+/** Capture the context before loading xterm, since the user can switch projects while it loads. */
+export function currentTerminalContext() {
+  return { projectId: getApp().activeProjectId, cwd: A.currentFolder() || '' };
+}
+
+export function selectTerminal(key: string) {
+  const terminal = useTerms.getState().list.find((t) => t.key === key);
+  if (!terminal) return;
+  const projectId = terminalProject(terminal, getApp().projects)?.id ?? null;
+  useTerms.setState((s) => ({ activeByProject: new Map(s.activeByProject).set(projectId, key) }));
+}
+
+export function forgetTerminal(key: string) {
+  const projects = getApp().projects;
+  useTerms.setState((s) => {
+    const activeByProject = new Map(s.activeByProject);
+    for (const [projectId, active] of activeByProject) {
+      if (active !== key) continue;
+      const group = terminalsInProject(s.list, projectId, projects);
+      const index = group.findIndex((t) => t.key === key);
+      const next = index < 0 ? null : group[index + 1] || group[index - 1];
+      if (next) activeByProject.set(projectId, next.key);
+      else activeByProject.delete(projectId);
+    }
+    return { list: s.list.filter((t) => t.key !== key), activeByProject };
+  });
+}
 
 export function patchTerm(key: string, patch: Partial<TermMeta>) {
   useTerms.setState((s) => ({ list: s.list.map((t) => (t.key === key ? { ...t, ...patch } : t)) }));
 }
 
 export const loadTerminalRuntime = () => import('./terminal-runtime');
-
-/** The project a terminal works in (by its folder), or null when it is outside every project. */
-export function terminalProject(t: TermMeta, projects: Project[]): Project | null {
-  return t.cwd ? projectFor(t.cwd, projects) : null;
-}
 
 /**
  * Brings a terminal into view: its project selected (unless the open session already works there),
@@ -42,11 +79,9 @@ export function showTerminal(key: string) {
   const t = useTerms.getState().list.find((x) => x.key === key);
   if (!t) return;
   const st = getApp();
-  const p = terminalProject(t, st.projects);
-  const here = A.currentFolder();
-  const hereProject = here ? projectFor(here, st.projects) : null;
-  if (p && hereProject?.id !== p.id) A.selectProject(p.id);
-  useTerms.setState({ active: key });
+  const projectId = terminalProject(t, st.projects)?.id ?? null;
+  if (projectId !== st.activeProjectId) A.selectProject(projectId);
+  selectTerminal(key);
   A.openDrawer('terminal');
 }
 

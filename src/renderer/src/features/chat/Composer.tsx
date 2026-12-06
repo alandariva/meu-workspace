@@ -8,7 +8,7 @@ import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import { Command, CommandItem, CommandList } from '@/components/ui/command';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
-import { ArrowUp, Brain, ListPlus, Lightbulb, Lock, Paperclip, ShieldAlert, ShieldCheck, Square, TriangleAlert, Wrench, Zap } from 'lucide-react';
+import { ArrowUp, Brain, ChartColumn, ListPlus, Lightbulb, Lock, Paperclip, ShieldAlert, ShieldCheck, Square, TriangleAlert, Wrench, Zap } from 'lucide-react';
 import * as A from '@/store/actions';
 import { useApp } from '@/store/app-store';
 import type { SessionState, ToolModeId } from '@/store/types';
@@ -21,6 +21,7 @@ import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments
 import { QueuePanel } from './QueuePanel';
 import { LimitBanner } from './LimitBanner';
 import { matches as isShortcut, useShortcutLabel } from '@/features/shortcuts/keymap';
+import openUi from '../../../../main/providers/openui-instructions.json';
 
 /** label: the text in the list; short: the text on the bar (defaults to the label). */
 interface Opt { id: string; label: string; short?: string; hint?: string }
@@ -348,6 +349,18 @@ export function Composer({ s }: { s: SessionState }) {
               onClick={() => { void pickAttachments(id, s.meta.cwd).then(() => inputRef.current?.focus()); }}
             >
               <Paperclip />
+            </Button>
+            <Button type="button" size="icon-xs" variant="ghost" aria-label="Pedir visualização"
+              title="Adicionar ao rascunho um pedido de visualização OpenUI"
+              className="text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3.5"
+              onClick={() => {
+                const current = aui.composer().getState().text.trimEnd();
+                const request = 'Inclua uma visualização OpenUI com os dados mais úteis para esta resposta.';
+                if (current.includes(request)) return;
+                const native = s.meta.provider === 'claude' || s.meta.provider === 'codex';
+                setText([current, request, native ? '' : openUi.instructions].filter(Boolean).join('\n\n'));
+              }}>
+              <ChartColumn />
             </Button>
             <BarSelect
               value={s.meta.model}

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  claudeCodeModeModel, cleanProfile, defaultProfile, exampleProfiles, profileWarnings, profilesFor, readProfiles,
+  claudeCodeModeModel, cleanProfile, defaultProfile, exampleProfiles, moveProfile, profileWarnings, profilesFor, readProfiles,
   removeProfile, sameChoices, saveProfile, toolModesFor,
 } from '../src/renderer/src/lib/profiles.ts';
 
@@ -55,6 +55,18 @@ test('the choices of a profile are compared as the dialog shows them', () => {
   assert.equal(sameChoices(low, { ...same, remoteControl: true }), false);
   const gemini = cleanProfile(p('g', { provider: 'gemini' }));
   assert.equal(sameChoices(gemini, { ...same, toolMode: 'auto', remoteControl: true }), true);
+});
+
+test('moving a profile changes only its own agent order and keeps the default', () => {
+  const list = [
+    p('a', { isDefault: true }), p('api1', { provider: 'api', agentId: '1' }),
+    p('b'), p('api2', { provider: 'api', agentId: '2' }), p('api3', { provider: 'api', agentId: '1' }),
+  ];
+  const moved = moveProfile(list, 'b', -1);
+  assert.deepEqual(moved.map((x) => x.id), ['b', 'api1', 'a', 'api2', 'api3']);
+  assert.equal(defaultProfile(readProfiles(moved), 'claude').id, 'a');
+  assert.equal(moveProfile(moved, 'b', -1), moved);
+  assert.deepEqual(moveProfile(moved, 'api1', 1).map((x) => x.id), ['b', 'api3', 'a', 'api2', 'api1']);
 });
 
 test('Claude Code Mode warnings agree with the main process on which models take it', () => {

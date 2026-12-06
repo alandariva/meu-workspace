@@ -22,6 +22,7 @@ const { VALIDATED } = require('../validated-versions');
 const toolModes = require('../tool-modes');
 const { findTranscriptFile } = require('../history/claude-history');
 const { looksLikeLimit, resetFromText } = require('../limit-reset');
+const { instructions: openUiInstructions } = require('./openui-instructions.json');
 
 const clip = (t, n) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}… [${(t.length - n).toLocaleString('pt-BR')} caracteres omitidos]` : t);
 
@@ -74,10 +75,11 @@ class ClaudeProvider extends BaseProvider {
   buildArgs() {
     const args = [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--include-partial-messages', '--permission-prompt-tool', 'stdio',
+      '--include-partial-messages', '--replay-user-messages', '--permission-prompt-tool', 'stdio',
       // In print mode the CLI omits thinking text by default (only token counts arrive).
       // "summarized" streams the model's reasoning summary as thinking_delta events.
       '--thinking-display', 'summarized',
+      '--append-system-prompt', openUiInstructions,
     ];
     const mode = MODE_FLAGS[this.meta.permissionMode];
     if (this.meta.permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
@@ -90,7 +92,8 @@ class ClaudeProvider extends BaseProvider {
     const tmSettings = TM.settingsFor(this.tm.launched);
     if (tmSettings) args.push('--settings', JSON.stringify(tmSettings));
     if (this.meta.nativeId) {
-      args.push('--resume', this.meta.nativeId);
+      // Resumes otherwise reuse the recorded prompt, which may predate this integration.
+      args.push('--resume', this.meta.nativeId, '--system-prompt-snapshot', 'off');
       // The original is in use elsewhere (e.g. an open Claude Code window): continue in a copy.
       if (this.meta.forkOnResume) args.push('--fork-session');
     }
@@ -99,10 +102,9 @@ class ClaudeProvider extends BaseProvider {
     const servers = {};
     const allowed = [];
     if (ui) {
-      // workspace_ui: lets the agent show A2UI forms/cards in the app and wait for the answer.
       servers.workspace_ui = { type: 'stdio', command: ui.command, args: ui.args, env: ui.env };
       // Asking the user a question should not itself need a permission prompt.
-      allowed.push('mcp__workspace_ui__render_ui', 'mcp__workspace_ui__ask_user');
+      allowed.push('mcp__workspace_ui__ask_user');
     }
     if (kb) {
       // kb: the user's knowledge base; the agent reads and records notes on its own.
@@ -125,6 +127,10 @@ class ClaudeProvider extends BaseProvider {
     this.status('starting', 'Iniciando claude CLI…');
     await this.readSessionToolMode();
     this.proc = this.spawnProcess(this.buildArgs(), {
+      // The outbound message is logged already, with attachments elided.
+      showIncoming: (msg) => msg?.type === 'user' && msg.isReplay
+        ? JSON.stringify({ ...msg, message: { role: 'user', content: '[confirmação de envio]' } })
+        : null,
       env: {
         // A form the agent shows can wait for the user for a long time.
         ...(this.options.uiServer ? { MCP_TOOL_TIMEOUT: String(6 * 3600 * 1000) } : {}),
@@ -309,8 +315,11 @@ class ClaudeProvider extends BaseProvider {
     this.startPrepWatch();
   }
 
-  writeUser(content, shown) {
-    const msg = (c) => ({ type: 'user', message: { role: 'user', content: c }, parent_tool_use_id: null, session_id: this.meta.nativeId || '' });
+  writeUser(content, shown, messageId) {
+    const msg = (c) => ({
+      type: 'user', message: { role: 'user', content: c }, parent_tool_use_id: null, session_id: this.meta.nativeId || '',
+      ...(messageId ? { uuid: messageId } : {}),
+    });
     this.writeLine(this.proc, msg(content), shown && msg(shown));
   }
 
@@ -319,16 +328,16 @@ class ClaudeProvider extends BaseProvider {
   // interruption). With no tool call left in the turn, the CLI runs it as a turn of its own right
   // after (it then shows up as a turn we did not start, see message_start).
   // Returns { mode: 'steered' | 'started' }.
-  async steer(text, attachments = []) {
+  async steer(text, attachments = [], messageId) {
     if (!this.alive() || !this.busy) {
       await this.send(text, attachments);
       return { mode: 'started' };
     }
     const { content, shown } = this.userContent(text, attachments);
-    this.writeUser(content, shown);
+    this.writeUser(content, shown, messageId);
     this.log('info', 'mensagem escrita no stdin durante o turno: o CLI a entrega com o próximo resultado de ferramenta');
-    this.status('running', 'Mensagem entregue: o agente a lê no próximo passo…');
-    return { mode: 'steered' };
+    this.status('running', 'Aguardando o Claude Code processar a mensagem…');
+    return { mode: 'steered', awaitingDelivery: !!messageId };
   }
 
   // Prompt content: plain text, or (with attachments) image/PDF blocks in base64 plus a text block
@@ -1088,6 +1097,11 @@ class ClaudeProvider extends BaseProvider {
   }
 
   onUser(m) {
+    // Echoes acknowledge a local input. They are not external messages or tool results.
+    if (m.isReplay) {
+      if (m.uuid) this.event('user.delivered', { messageId: m.uuid });
+      return;
+    }
     const content = m.message?.content;
     // A user prompt we did not write on stdin: typed in claude.ai / the mobile app
     // through Remote Control, or injected by the CLI itself.
@@ -1125,6 +1139,9 @@ class ClaudeProvider extends BaseProvider {
   }
 
   onResult(m) {
+    if (Array.isArray(m.user_message_uuids)) {
+      for (const messageId of m.user_message_uuids) this.event('user.delivered', { messageId });
+    }
     this.busy = false;
     this.closePrograms(null);
     setTimeout(() => { this.linkPrograms().catch((e) => this.log('debug', `tool mode: vínculo REPL: ${e.message}`)); }, 400);

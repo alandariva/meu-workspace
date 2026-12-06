@@ -12,6 +12,7 @@ const { GeminiProvider } = require('./providers/gemini');
 const { ApiProvider } = require('./providers/api');
 const attach = require('./attachments');
 const { writeFileAtomic, removeLeftovers } = require('./atomic-write');
+const { changePlanningNotes } = require('./planning-notes');
 const toolModes = require('./tool-modes');
 const { contains, remapPath } = require('./projects');
 const { ownedConversation } = require('./cli-relocate');
@@ -32,7 +33,7 @@ class SessionManager {
     fs.mkdirSync(this.logDir, { recursive: true });
     this.emitToRenderer = emit;
     this.getCommandPath = getCommandPath;
-    this.uiBridge = uiBridge || null; // lets agents show A2UI surfaces (see ui-bridge.js)
+    this.uiBridge = uiBridge || null; // lets agents show OpenUI surfaces (see ui-bridge.js)
     this.kbServerSpec = kbServerSpec || (() => null); // id -> kb MCP server spec, or null when the KB is off
     this.getSettings = getSettings || (() => ({}));
     this.metas = new Map();
@@ -115,20 +116,26 @@ class SessionManager {
   // A session found in a CLI's own history (created outside the app): register it with its
   // native id so it resumes, and keep the converted history as the transcript snapshot.
   // fork: the original looks in use elsewhere, so the first resume creates a copy.
-  createImported(desc, transcript) {
+  createImported(desc, transcript, options = {}) {
     const existing = [...this.metas.values()].find((m) => m.provider === desc.provider && (m.nativeId === desc.nativeId || m.imported?.nativeId === desc.nativeId));
     if (existing && !desc.fork) return existing;
     const id = crypto.randomUUID();
     const now = Date.now();
     const meta = {
       id, provider: desc.provider, cwd: desc.cwd, title: (desc.title || 'Sessão importada').slice(0, 100),
-      model: 'default', effort: 'default', permissionMode: 'ask',
+      model: options.model || 'default', effort: options.effort || 'default', permissionMode: options.permissionMode || 'ask',
+      ...(toolModes.isMode(options.toolMode) ? { toolMode: options.toolMode } : {}),
+      ...(desc.provider === 'claude' && options.remoteControl ? { remoteControl: true } : {}),
       nativeId: desc.nativeId, forkOnResume: !!desc.fork,
-      imported: { from: desc.provider, nativeId: desc.nativeId, at: now, messages: transcript?.totalMessages ?? desc.messageCount ?? null, fork: !!desc.fork },
+      imported: {
+        from: desc.provider, nativeId: desc.nativeId, at: now,
+        messages: transcript?.totalMessages ?? desc.messageCount ?? null, fork: !!desc.fork,
+        ...(desc.transferredFrom ? { transferredFrom: desc.transferredFrom } : {}),
+      },
       createdAt: desc.createdAt || now, updatedAt: desc.updatedAt || now, logFile: this.logFile(id),
     };
-    this.metas.set(id, meta);
     this.writeData(id, { meta, snapshot: { items: transcript?.items || [] } });
+    this.metas.set(id, meta);
     return meta;
   }
 
@@ -142,6 +149,16 @@ class SessionManager {
     data.meta = this.metas.get(id) || data.meta;
     data.snapshot = snapshot;
     this.writeData(id, data);
+  }
+
+  updatePlanningNote(id, change) {
+    const meta = this.metas.get(id);
+    if (!meta) throw new Error('Sessão não encontrada');
+    const notes = changePlanningNotes(meta.planningNotes, change);
+    const data = this.readFile(id);
+    this.writeData(id, { ...data, meta: { ...meta, planningNotes: notes } });
+    meta.planningNotes = notes;
+    return notes;
   }
 
   async ensureProvider(id) {
@@ -262,13 +279,13 @@ class SessionManager {
    * running turn), 'started' (no turn was running: sent normally) or 'unsupported' (nothing was
    * sent: the provider has no native way to do it; the app queues the message instead).
    */
-  async steer(id, text, attachments) {
+  async steer(id, text, attachments, messageId) {
     if (!this.canSteer(id)) return { mode: 'unsupported', meta: this.metas.get(id) };
     const running = this.providers.get(id);
     if (!running || !running.busy) return { mode: 'started', meta: await this.send(id, text, attachments) };
     const msg = this.prepareMessage(id, text, attachments);
-    const r = await running.steer(msg.text, msg.files);
-    return { mode: r?.mode || 'steered', meta: this.metas.get(id) };
+    const r = await running.steer(msg.text, msg.files, messageId);
+    return { mode: r?.mode || 'steered', awaitingDelivery: r?.awaitingDelivery, meta: this.metas.get(id) };
   }
 
   /** Pasted bytes (a clipboard image) saved as a file of this session, ready to attach. */
@@ -338,13 +355,13 @@ class SessionManager {
     throw new Error(`Ação desconhecida: ${name}`);
   }
 
-  // ---- A2UI requests coming from the agent's workspace_ui MCP tool -------------
+  // ---- Questions from workspace_ui.ask_user --------------------------------------------
   uiRequest(req) {
     this.uiRequests = this.uiRequests || new Map();
     this.uiRequests.set(req.requestId, req.sessionId);
     const p = this.providers.get(req.sessionId) || { meta: {} };
     this.onProviderEvent(req.sessionId, p, { kind: 'ui.request', ts: Date.now(), ...req, ts0: req.ts });
-    this.onProviderEvent(req.sessionId, p, { kind: 'log', ts: Date.now(), level: 'info', source: 'a2ui', text: `${req.tool} pedido pelo agente (${req.wait ? 'aguardando resposta' : 'só exibição'})${req.title ? ': ' + req.title : ''}` });
+    this.onProviderEvent(req.sessionId, p, { kind: 'log', ts: Date.now(), level: 'info', source: 'workspace_ui', text: `ask_user aguardando resposta${req.title ? ': ' + req.title : ''}` });
   }
 
   uiCancel({ requestId, reason }) {
@@ -361,7 +378,7 @@ class SessionManager {
     if (sessionId) {
       this.uiRequests.delete(requestId);
       const p = this.providers.get(sessionId) || { meta: {} };
-      this.onProviderEvent(sessionId, p, { kind: 'log', ts: Date.now(), level: 'info', source: 'a2ui', text: `resposta enviada ao agente: ${JSON.stringify(result).slice(0, 400)}` });
+      this.onProviderEvent(sessionId, p, { kind: 'log', ts: Date.now(), level: 'info', source: 'workspace_ui', text: `resposta enviada ao agente: ${JSON.stringify(result).slice(0, 400)}` });
     }
     return ok;
   }

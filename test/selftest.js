@@ -8,6 +8,7 @@ const { ClaudeProvider } = require('../src/main/providers/claude');
 const { CodexProvider } = require('../src/main/providers/codex');
 const { GeminiProvider } = require('../src/main/providers/gemini');
 const { LineSplitter, resolveSpawn, cleanEnv } = require('../src/main/providers/base');
+const { instructions: openUiInstructions } = require('../src/main/providers/openui-instructions.json');
 
 function replay(provider, fixture) {
   const events = [];
@@ -229,7 +230,9 @@ console.log('workspace_ui MCP server injection');
     assert.strictEqual(cfg.mcpServers.workspace_ui.command, uiServer.command);
     assert.strictEqual(cfg.mcpServers.workspace_ui.env.MW_SESSION_ID, 's1');
   });
-  test('claude pre-allows the workspace_ui tools', () => assert.ok(claudeArgs[claudeArgs.indexOf('--allowedTools') + 1].includes('mcp__workspace_ui__ask_user')));
+  test('claude pre-allows only ask_user in workspace_ui', () => {
+    assert.equal(claudeArgs[claudeArgs.indexOf('--allowedTools') + 1], 'mcp__workspace_ui__ask_user');
+  });
   const codexArgs = new CodexProvider(meta('codex'), { uiServer }).uiServerArgs();
   test('codex gets TOML -c overrides for workspace_ui', () => {
     const joined = codexArgs.join(' ');
@@ -246,6 +249,44 @@ console.log('workspace_ui MCP server injection');
   });
 }
 
+console.log('OpenUI instructions at startup');
+{
+  test('Claude appends the shared instructions to its native prompt, including on resume', () => {
+    for (const nativeId of [undefined, 'existing-session']) {
+      const args = new ClaudeProvider({ ...meta('claude'), nativeId }).buildArgs();
+      assert.equal(args[args.indexOf('--append-system-prompt') + 1], openUiInstructions);
+      assert.ok(!args.includes('--system-prompt'));
+      if (nativeId) assert.equal(args[args.indexOf('--system-prompt-snapshot') + 1], 'off');
+    }
+  });
+
+  (async () => {
+    for (const [method, nativeId, forkOnResume] of [
+      ['thread/start', null, false], ['thread/resume', 'existing-thread', false], ['thread/fork', 'existing-thread', true],
+    ]) {
+      const p = new CodexProvider({ ...meta('codex'), nativeId, forkOnResume });
+      const existing = 'Follow the existing developer guidance.';
+      const calls = [];
+      p.spawnProcess = () => ({ exitCode: null, killed: false });
+      p.notify = () => {};
+      p.toolModeArgs = () => [];
+      p.rpc = async (name, params) => {
+        calls.push({ name, params });
+        if (name === 'config/read') return { config: { developer_instructions: existing } };
+        if (name === method) return { thread: { id: 'opened-thread' } };
+        return {};
+      };
+      await p.start();
+      test(`Codex adds OpenUI to configured developer instructions on ${method}`, () => {
+        assert.equal(calls.find((call) => call.name === 'config/read').params.cwd, p.meta.cwd);
+        const { params } = calls.find((call) => call.name === method);
+        assert.deepEqual(params.config, { developer_instructions: existing + '\n\n' + openUiInstructions });
+        assert.equal(params.baseInstructions, undefined);
+      });
+    }
+  })().catch((e) => { console.error('  FAIL Codex instructions', e); process.exitCode = 1; });
+}
+
 console.log('Codex MCP tool approvals');
 {
   const p = new CodexProvider(meta('codex'), {});
@@ -253,9 +294,9 @@ console.log('Codex MCP tool approvals');
   const ev = [];
   p.writeLine = (_proc, obj) => sent.push(obj);
   p.on('event', (e) => ev.push(e));
-  const approval = (id, serverName) => p.onMessage({ id, method: 'mcpServer/elicitation/request', params: { threadId: 't', turnId: 'u', serverName, mode: 'form', message: `Allow ${serverName}?`, requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'do_it', tool_params: { a: 1 } } } });
-  approval(7, 'workspace_ui');
-  test('workspace_ui tool approval is accepted automatically', () => {
+  const approval = (id, serverName, toolName = 'do_it') => p.onMessage({ id, method: 'mcpServer/elicitation/request', params: { threadId: 't', turnId: 'u', serverName, mode: 'form', message: `Allow ${serverName}?`, requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: toolName, tool_params: { a: 1 } } } });
+  approval(7, 'workspace_ui', 'ask_user');
+  test('workspace_ui ask_user is accepted automatically', () => {
     assert.strictEqual(sent[0].id, 7);
     assert.strictEqual(sent[0].result.action, 'accept');
     assert.strictEqual(kinds(ev, 'permission').length, 0);
@@ -270,6 +311,10 @@ console.log('Codex MCP tool approvals');
     p.respondPermission('8', { decision: 'always' }); // replies synchronously before any await
     const r = sent.find((x) => x.id === 8);
     assert.deepStrictEqual(r.result, { action: 'accept', content: {}, _meta: { persist: 'session' } });
+  });
+  approval(9, 'workspace_ui');
+  test('workspace_ui auto-approval is limited to ask_user', () => {
+    assert.ok(kinds(ev, 'permission').some((event) => event.requestId === '9'));
   });
 }
 
@@ -754,6 +799,21 @@ console.log('Claude steer (stdin durante o turno)');
         assert.deepStrictEqual(lines[1], { type: 'user', message: { role: 'user', content: 'mude o plano' }, parent_tool_use_id: null, session_id: 'sess-1' });
         assert.strictEqual(kinds(ev, 'turn.start').length, 1); // no new turn, no interrupt
         assert.ok(p.busy);
+      });
+    }
+    {
+      const { p, lines, ev } = mk();
+      const id = 'aeeae1f7-c953-4fb0-b42d-8131456b4881';
+      await p.send('primeira');
+      const r = await p.steer('mude o plano', [], id);
+      test('Claude steer waits for its replay and keeps that echo out of the chat', () => {
+        assert.ok(p.buildArgs().includes('--replay-user-messages'));
+        assert.strictEqual(lines[1].uuid, id);
+        assert.strictEqual(r.awaitingDelivery, true);
+        assert.strictEqual(kinds(ev, 'user.delivered').length, 0);
+        p.onMessage({ ...lines[1], isReplay: true });
+        assert.strictEqual(kinds(ev, 'user.delivered')[0].messageId, id);
+        assert.strictEqual(kinds(ev, 'user.external').length, 0);
       });
     }
     {

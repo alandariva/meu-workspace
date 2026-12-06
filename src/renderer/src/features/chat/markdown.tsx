@@ -3,7 +3,7 @@
 // memoizes the parse); elsewhere (plan approvals) through react-markdown directly. Code blocks
 // are highlighted by shiki once complete, with a copy button; links open in the browser. Paths of
 // files (in text, inline code or a link target) become file links once found on disk (FileRef).
-import { createContext, memo, useContext, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
+import { Component, createContext, lazy, memo, Suspense, useContext, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MarkdownTextPrimitive, type SyntaxHighlighterProps } from '@assistant-ui/react-markdown';
@@ -15,6 +15,9 @@ import { FileRef, InLinkContext } from '@/features/files/file-actions';
 import { useHighlight } from './highlight';
 
 const REMARK = [remarkGfm, remarkFileRefs];
+const OpenUiVisual = lazy(() => import('./OpenUiVisual'));
+const MermaidDiagram = lazy(() => import('./MermaidDiagram'));
+const MAX_VISUAL_SOURCE = 20_000;
 
 /** Keeps link targets that are local paths ("C:\\x\\a.ts", file:///…), which the default drops. */
 const urlTransform = (url: string) => (/^[A-Za-z]:[\\/]/.test(url) || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
@@ -121,9 +124,66 @@ function InlineCode({ node: _node, className, children, ...rest }: ComponentProp
 function PartSyntaxHighlighter({ language, code, node }: SyntaxHighlighterProps) {
   return <CodeBlock language={language} code={code} node={node} />;
 }
+
+class VisualBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <div role="status" className="text-xs text-warn">Não foi possível abrir a visualização. Consulte o código abaixo.</div>
+      : this.props.children;
+  }
+}
+
+function OpenUiFence({ language, code, node }: SyntaxHighlighterProps) {
+  const stream = useContext(MdStreamCtx);
+  const source = code.trim();
+  const streaming = blockIsOpen(stream.text, stream.done, node);
+  if (source.length > MAX_VISUAL_SOURCE) return <CodeBlock language={language} code={code} node={node} />;
+  return (
+    <div className="mw-openui my-2 min-w-0 rounded-xl border border-border bg-background px-3 py-3">
+      <VisualBoundary>
+        <Suspense fallback={<div className="text-xs text-muted-foreground">Carregando visualização…</div>}>
+          <OpenUiVisual source={source} streaming={streaming} />
+        </Suspense>
+      </VisualBoundary>
+      <details className="mt-2 text-xs text-muted-foreground">
+        <summary className="w-fit cursor-pointer hover:text-foreground">Código OpenUI</summary>
+        <CodeBlock language={language} code={code} node={node} />
+      </details>
+    </div>
+  );
+}
+
+function MermaidFence({ language, code, node }: Pick<SyntaxHighlighterProps, 'language' | 'code' | 'node'>) {
+  const { text, done } = useContext(MdStreamCtx);
+  const source = code.trim();
+  if (!source || source.length > MAX_VISUAL_SOURCE || blockIsOpen(text, done, node)) {
+    return <CodeBlock language={language} code={code} node={node} />;
+  }
+  return (
+    <div className="my-2 min-w-0 rounded-xl border border-border bg-background px-3 py-3">
+      <VisualBoundary>
+        <Suspense fallback={<div className="text-xs text-muted-foreground">Carregando diagrama…</div>}>
+          <MermaidDiagram source={source} />
+        </Suspense>
+      </VisualBoundary>
+      <details className="mt-2 text-xs text-muted-foreground">
+        <summary className="w-fit cursor-pointer hover:text-foreground">Código Mermaid</summary>
+        <CodeBlock language={language} code={code} node={node} />
+      </details>
+    </div>
+  );
+}
+
 const NoHeader = () => null;
 
 const PART_COMPONENTS = { a: MdLink, code: InlineCode, SyntaxHighlighter: PartSyntaxHighlighter, CodeHeader: NoHeader };
+const FENCED_COMPONENTS = {
+  openui: { SyntaxHighlighter: OpenUiFence },
+  'openui-lang': { SyntaxHighlighter: OpenUiFence },
+  mermaid: { SyntaxHighlighter: MermaidFence },
+};
 
 /**
  * Markdown of the current assistant-ui text part (must render inside MessagePrimitive.Parts).
@@ -139,6 +199,7 @@ export function PartMarkdown({ text, done, className }: { text: string; done: bo
         remarkPlugins={REMARK}
         urlTransform={urlTransform}
         components={PART_COMPONENTS}
+        componentsByLanguage={FENCED_COMPONENTS}
       />
     </MdStreamCtx.Provider>
   );
@@ -153,14 +214,17 @@ function StandaloneCode({ className, children, node, ...rest }: ComponentPropsWi
   const inPre = useContext(InPre);
   if (!inPre) return <InlineCode {...rest} className={className}>{children}</InlineCode>;
   const lang = /(?:^|\s)language-(\S+)/.exec(className || '')?.[1] || '';
+  if (lang.toLowerCase() === 'mermaid') return <MermaidFence language={lang} code={String(children ?? '')} node={node} />;
   return <CodeBlock language={lang} code={String(children ?? '')} node={node} />;
 }
 const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre as any, code: StandaloneCode as any };
+const TEXT_ONLY_COMPONENTS: Components = { ...STANDALONE_COMPONENTS, img: ({ alt }) => <>{alt}</> };
 
-export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, className, allowImages = true }: { text: string; className?: string; allowImages?: boolean }) {
   return (
     <div className={cn('mw-md', className)}>
-      <ReactMarkdown remarkPlugins={REMARK} urlTransform={urlTransform} components={STANDALONE_COMPONENTS}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={REMARK} urlTransform={urlTransform}
+        components={allowImages ? STANDALONE_COMPONENTS : TEXT_ONLY_COMPONENTS}>{text}</ReactMarkdown>
     </div>
   );
 });

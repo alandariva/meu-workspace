@@ -5,7 +5,7 @@ import { memo, useEffect, useRef } from 'react';
 import { Plus, TerminalSquare } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { useTerms } from './term-store';
+import { useProjectTerminals } from './term-store';
 import { attachTerminal, fitTerminal, focusTerminal, newTerminal } from './terminal-runtime';
 
 const TermHost = memo(function TermHost({ termKey, active, visible }: { termKey: string; active: boolean; visible: boolean }) {
@@ -34,15 +34,14 @@ const TermHost = memo(function TermHost({ termKey, active, visible }: { termKey:
 });
 
 export default function TerminalPanel({ visible }: { visible: boolean }) {
-  const list = useTerms((s) => s.list);
-  const active = useTerms((s) => s.active);
+  const { list, active } = useProjectTerminals();
 
-  // Opening the terminal tab with no terminal starts one (closing the last one does not).
+  // Opening the terminal tab starts one if this project has none. Switching projects does not.
   const wasVisible = useRef(false);
   useEffect(() => {
-    if (visible && !wasVisible.current && useTerms.getState().list.length === 0) newTerminal();
+    if (visible && !wasVisible.current && !list.length) newTerminal();
     wasVisible.current = visible;
-  }, [visible]);
+  }, [visible, list.length]);
 
   return (
     <div className="relative h-full bg-background">

@@ -13,6 +13,7 @@ const attach = require('../attachments');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
 const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
+const { instructions: openUiInstructions } = require('./openui-instructions.json');
 const BACKGROUND_POLL_MS = 2000;
 
 // UI permission mode -> Codex approval policy + sandbox.
@@ -98,7 +99,11 @@ class CodexProvider extends BaseProvider {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`timeout em ${method}`)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer, method });
       try {
-        this.writeLine(this.proc, { jsonrpc: '2.0', id, method, params });
+        const request = { jsonrpc: '2.0', id, method, params };
+        const shown = params.config?.developer_instructions
+          ? { ...request, params: { ...params, config: { ...params.config, developer_instructions: '[instruções]' } } }
+          : undefined;
+        this.writeLine(this.proc, request, shown);
       } catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
     });
   }
@@ -118,6 +123,9 @@ class CodexProvider extends BaseProvider {
     if (!this.alive()) {
       this.tm.launchedArgs = this.toolModeArgs();
       this.proc = this.spawnProcess(['app-server', ...this.uiServerArgs(), ...this.tm.launchedArgs], {
+        showIncoming: (msg) => msg?.id != null && !msg.method && (msg.result?.config || this.pending.get(msg.id)?.method === 'config/read')
+          ? JSON.stringify({ id: msg.id, method: 'config/read', status: msg.error ? 'error' : 'ok' })
+          : null,
         onLine: (msg) => this.onMessage(msg),
         onExit: (code) => this.onExit(code),
       });
@@ -161,6 +169,7 @@ class CodexProvider extends BaseProvider {
       approvalPolicy: mode.approvalPolicy,
       sandbox: mode.sandbox,
       ...(this.meta.model && this.meta.model !== 'default' ? { model: this.meta.model } : {}),
+      ...await this.openUiConfig(),
     };
     let res;
     if (this.threadId && this.meta.forkOnResume) {
@@ -178,6 +187,7 @@ class CodexProvider extends BaseProvider {
       try {
         res = await this.rpc('thread/resume', { threadId: this.threadId, ...common, excludeTurns: true });
       } catch (e) {
+        if (this.meta.imported?.transferredFrom) throw e;
         this.event('notice', { level: 'warn', text: `Não foi possível retomar a thread ${this.threadId}: ${e.message}. Iniciando nova thread.` });
         this.threadId = null;
       }
@@ -209,8 +219,22 @@ class CodexProvider extends BaseProvider {
     this.refreshMcp().catch((e) => this.log('debug', `mcpServerStatus/list: ${e.message}`));
   }
 
-  // `-c` overrides that register the app's MCP servers for this process: workspace_ui (A2UI
-  // forms) and kb (the knowledge base).
+  async openUiConfig() {
+    try {
+      const { config } = await this.rpc('config/read', { cwd: this.meta.cwd }, 5000);
+      const current = config?.developer_instructions;
+      const instructions = typeof current === 'string' && current
+        ? `${current}\n\n${openUiInstructions}`
+        : openUiInstructions;
+      // Override only this key for the thread. The model prompt and config files stay native.
+      return { config: { developer_instructions: instructions } };
+    } catch {
+      this.log('warn', 'Configuração de instruções do Codex indisponível. OpenUI não foi adicionado ao prompt.', 'openui');
+      return {};
+    }
+  }
+
+  // Process-level overrides register workspace_ui (ask_user) and the knowledge base.
   uiServerArgs() {
     const str = (s) => (String(s).includes("'") ? JSON.stringify(String(s)) : `'${s}'`);
     const server = (name, spec, toolTimeoutSec) => {
@@ -682,15 +706,15 @@ class CodexProvider extends BaseProvider {
         return;
       case 'mcpServer/elicitation/request':
         // An MCP server (or Codex on its behalf) asks the user for structured input:
-        // a form described by a JSON schema, or a URL to open. Rendered as an A2UI form.
+        // a form described by a JSON schema, or a URL to open. Rendered as an OpenUI form.
         if (params._meta?.codex_approval_kind === 'mcp_tool_call') {
           const m = params._meta;
-          if (params.serverName === 'workspace_ui' || params.serverName === 'kb') {
+          if ((params.serverName === 'workspace_ui' && m.tool_name === 'ask_user') || params.serverName === 'kb') {
             // Asking the user a question / using the knowledge base must not need approval
             // (same as --allowedTools on Claude).
             this.reply(id, { action: 'accept', content: {}, _meta: { persist: 'session' } });
             this.serverRequests.delete(requestId);
-            this.log('info', `aprovação automática: ${params.serverName}.${m.tool_name}`, 'a2ui');
+            this.log('info', `aprovação automática: ${params.serverName}.${m.tool_name}`, 'openui');
             return;
           }
           this.event('permission', {

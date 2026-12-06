@@ -9,7 +9,7 @@ import { API_KIND_META, fmtTokens } from '@/lib/format';
 import { api } from '@/store/api';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { ApiAgent, ApiKind, ApiModel } from '@/store/types';
+import type { ApiAgent, ApiKind, ApiModel, NewSessionPreset } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -37,9 +37,9 @@ function KeychainWarning() {
 }
 
 // ---- list ---------------------------------------------------------------------------------
-function AgentList() {
+function AgentList({ newSession }: { newSession?: NewSessionPreset }) {
   const agents = useApp((s) => s.apiAgents);
-  const edit = (id?: string, kind?: ApiKind) => setApp({ apiAgentDialog: { mode: 'edit', id, kind, back: 'list' } });
+  const edit = (id?: string, kind?: ApiKind) => setApp({ apiAgentDialog: { mode: 'edit', id, kind, back: 'list', newSession } });
   return (
     <>
       <DialogHeader>
@@ -59,7 +59,7 @@ function AgentList() {
               <div className="truncate font-semibold text-foreground">{a.name}</div>
               <div className="truncate text-[11.5px] text-muted-foreground">{agentSummary(a)}</div>
             </div>
-            <Button size="xs" variant="outline" className="text-xs" onClick={() => { setApp({ apiAgentDialog: null }); A.openNewSession({ provider: 'api', agentId: a.id }); }}>
+            <Button size="xs" variant="outline" className="text-xs" onClick={() => { setApp({ apiAgentDialog: null }); A.openNewSession({ ...newSession, profileId: undefined, provider: 'api', agentId: a.id }); }}>
               <Plus /> Sessão
             </Button>
             <Button size="icon-xs" variant="ghost" aria-label={`Editar ${a.name}`} title="Editar" onClick={() => edit(a.id)}><Pencil /></Button>
@@ -75,7 +75,10 @@ function AgentList() {
             </Button>
           ))}
         </div>
-        <Button size="sm" className="text-[12.5px]" onClick={() => setApp({ apiAgentDialog: null })}>Fechar</Button>
+        <Button size="sm" className="text-[12.5px]" onClick={() => {
+          setApp({ apiAgentDialog: null });
+          if (newSession) A.openNewSession(newSession);
+        }}>{newSession ? 'Voltar' : 'Fechar'}</Button>
       </DialogFooter>
     </>
   );
@@ -84,7 +87,7 @@ function AgentList() {
 // ---- form ---------------------------------------------------------------------------------
 type Test = { state: 'idle' | 'loading' | 'ok' | 'error'; models: ApiModel[]; error?: string };
 
-function AgentForm({ id, initialKind, back, cwd }: { id?: string; initialKind?: ApiKind; back?: 'list' | 'newSession'; cwd?: string }) {
+function AgentForm({ id, initialKind, back, newSession }: { id?: string; initialKind?: ApiKind; back?: 'list'; newSession?: NewSessionPreset }) {
   const kinds = useApp((s) => s.apiKinds);
   const existing = useApp((s) => (id ? s.apiAgents.find((a) => a.id === id) || null : null));
   const [kind, setKind] = useState<ApiKind>(existing?.kind || initialKind || 'openai');
@@ -134,10 +137,9 @@ function AgentForm({ id, initialKind, back, cwd }: { id?: string; initialKind?: 
   }, [test.models, model]);
 
   const close = () => {
-    if (back === 'list') setApp({ apiAgentDialog: { mode: 'list' } });
+    if (back === 'list') setApp({ apiAgentDialog: { mode: 'list', newSession } });
     else setApp({ apiAgentDialog: null });
-    // Opened from "Nova sessão": go back there.
-    if (back === 'newSession') A.openNewSession({ provider: 'api', cwd });
+    if (!back && newSession) A.openNewSession(newSession);
   };
 
   const save = async () => {
@@ -147,9 +149,9 @@ function AgentForm({ id, initialKind, back, cwd }: { id?: string; initialKind?: 
     setError(null);
     try {
       const saved = await A.saveApiAgent(draft());
-      if (back === 'newSession') {
+      if (!back && newSession) {
         setApp({ apiAgentDialog: null });
-        A.openNewSession({ provider: 'api', agentId: saved.id, cwd });
+        A.openNewSession({ ...newSession, profileId: undefined, provider: 'api', agentId: saved.id });
       } else close();
     } catch (e: any) {
       setError(e?.message || String(e));
@@ -300,10 +302,15 @@ export function ApiAgentDialog() {
   if (req && req !== prev.current) seq.current++;
   prev.current = req;
   return (
-    <Dialog open={!!req} onOpenChange={(o) => { if (!o) setApp({ apiAgentDialog: null }); }}>
+    <Dialog open={!!req} onOpenChange={(o) => {
+      if (!o) {
+        setApp({ apiAgentDialog: null });
+        if (req?.newSession) A.openNewSession(req.newSession);
+      }
+    }}>
       <DialogContent className="flex max-h-[calc(100vh-48px)] flex-col gap-4 p-5 text-[13px] sm:max-w-[640px]" onOpenAutoFocus={(e) => e.preventDefault()}>
-        {shown?.mode === 'list' && <AgentList key={seq.current} />}
-        {shown?.mode === 'edit' && <AgentForm key={seq.current} id={shown.id} initialKind={shown.kind} back={shown.back} cwd={shown.cwd} />}
+        {shown?.mode === 'list' && <AgentList key={seq.current} newSession={shown.newSession} />}
+        {shown?.mode === 'edit' && <AgentForm key={seq.current} id={shown.id} initialKind={shown.kind} back={shown.back} newSession={shown.newSession} />}
       </DialogContent>
     </Dialog>
   );

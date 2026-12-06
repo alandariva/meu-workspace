@@ -3,7 +3,7 @@
 // Run: node --no-warnings test/limit-resume.test.mjs
 import assert from 'node:assert/strict';
 import { createSessionState, applyEvent, snapshotOf } from '../src/renderer/src/store/session.ts';
-import { resumeDueAt, shouldResume, MAX_AUTO_RESUMES, RESET_GRACE_MS, UNKNOWN_RESET_RETRY_MS } from '../src/renderer/src/store/limit-resume.ts';
+import { resumeMessage, resumeDueAt, shouldResume, RESUME_TEXT, MAX_AUTO_RESUMES, RESET_GRACE_MS, UNKNOWN_RESET_RETRY_MS } from '../src/renderer/src/store/limit-resume.ts';
 
 let passed = 0;
 const check = (name, fn) => {
@@ -59,13 +59,17 @@ check('attempts that hit the limit again wait longer; unknown reset retries late
 check('option and wait survive the snapshot', () => {
   const s = createSessionState(meta);
   s.autoResume = true;
+  s.autoResumeText = '  Rode os testes.\nDepois confira o diff.  ';
   limitEnd(s, 100_000);
   s.limitResumes = 2;
   const r = createSessionState(meta, JSON.parse(JSON.stringify(snapshotOf(s))));
   assert.equal(r.autoResume, true);
   assert.equal(r.limitWait.resetsAt, 100_000);
   assert.equal(r.limitResumes, 2);
-  assert.equal(createSessionState(meta, {}).autoResume, false);
+  assert.equal(resumeMessage(r), 'Rode os testes.\nDepois confira o diff.');
+  const older = createSessionState(meta, {});
+  assert.equal(older.autoResume, false);
+  assert.equal(resumeMessage(older), RESUME_TEXT);
 });
 
 console.log(`\n${passed} verificações de continuação após o limite ok`);

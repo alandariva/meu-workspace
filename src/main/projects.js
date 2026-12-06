@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { writeFileAtomic } = require('./atomic-write');
+const { changePlanningNotes } = require('./planning-notes');
 
 // Comparable key for a folder: absolute, no trailing separator, case-insensitive on Windows.
 function folderKey(p) {
@@ -39,8 +40,8 @@ class ProjectStore {
     try { this.items = JSON.parse(fs.readFileSync(file, 'utf8')).projects || []; } catch { this.items = []; }
   }
 
-  save() {
-    writeFileAtomic(this.file, JSON.stringify({ projects: this.items }, null, 2));
+  save(items = this.items) {
+    writeFileAtomic(this.file, JSON.stringify({ projects: items }, null, 2));
   }
 
   list() {
@@ -80,6 +81,16 @@ class ProjectStore {
     if (typeof patch.pinned === 'boolean') p.pinned = patch.pinned;
     this.save();
     return p;
+  }
+
+  updatePlanningNote(id, change) {
+    const project = this.get(id);
+    if (!project) throw new Error('Projeto não encontrado');
+    const notes = changePlanningNotes(project.planningNotes, change);
+    const items = this.items.map((item) => item.id === id ? { ...item, planningNotes: notes } : item);
+    this.save(items);
+    this.items = items;
+    return notes;
   }
 
   /**

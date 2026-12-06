@@ -1,6 +1,7 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
 import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, SkillItem, SkillOp, SkillPreviewItem, SkillScope, SkillSearchResult, SkillsLibraryConfig, SkillsLibraryStatus, SkillsPreflight, SkillsState, UpdatePreflight, UpdatesState, WsEvent } from './types';
+import type { PlanningNote, PlanningNoteChange, PlanningTarget } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -45,7 +46,7 @@ export interface WorkspaceApi {
   startSession(id: string): Promise<boolean>;
   send(id: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
   /** Message for the running turn (native steer); see SessionManager.steer. */
-  steer(id: string, text: string, attachments?: Attachment[]): Promise<{ mode: 'steered' | 'started' | 'unsupported'; meta: SessionMeta }>;
+  steer(id: string, text: string, attachments?: Attachment[], messageId?: string): Promise<{ mode: 'steered' | 'started' | 'unsupported'; awaitingDelivery?: boolean; meta: SessionMeta }>;
   interrupt(id: string): Promise<void>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
@@ -72,12 +73,14 @@ export interface WorkspaceApi {
   listProjects(): Promise<Project[]>;
   addProject(folder: string, name?: string): Promise<Project>;
   updateProject(id: string, patch: Partial<Project>): Promise<Project>;
+  changePlanningNote(target: PlanningTarget, change: PlanningNoteChange): Promise<PlanningNote[]>;
   removeProject(id: string): Promise<boolean>;
   /** What moving/renaming the project's folder to `target` would do ('relink': it was already moved). */
   planProjectMove(id: string, target: string, mode: 'move' | 'relink'): Promise<ProjectMovePlan>;
   moveProject(id: string, target: string, mode: 'move' | 'relink', opts?: { renameProject?: boolean }): Promise<ProjectMoveResult>;
   listHistory(projectId: string, force?: boolean): Promise<ExternalState>;
   importHistory(desc: ExternalSession & { fork?: boolean }): Promise<SessionMeta>;
+  transferHistory(id: string, provider: 'claude' | 'codex', options: Pick<SessionMeta, 'model' | 'effort' | 'permissionMode' | 'toolMode' | 'remoteControl'>): Promise<SessionMeta>;
 
   pickFolder(defaultPath?: string): Promise<string | null>;
   pickAttachments(defaultPath?: string): Promise<Attachment[]>;
@@ -113,7 +116,7 @@ export interface WorkspaceApi {
   openExternal(url: string): Promise<void>;
 
   // integrated terminal (node-pty in the main process)
-  termCreate(opts: { cwd: string; cols: number; rows: number; shell?: string }): Promise<{ id: string; shell: string; pid: number }>;
+  termCreate(opts: { cwd: string; cols: number; rows: number; shell?: string }): Promise<{ id: string; shell: string; pid: number; cwd: string }>;
   termWrite(id: string, data: string): Promise<void>;
   termResize(id: string, cols: number, rows: number): Promise<void>;
   termKill(id: string): Promise<void>;

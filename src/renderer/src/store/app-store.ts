@@ -9,7 +9,7 @@ import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { themePreference, type ThemePreference } from '@/theme/preference';
 import { messageStyle, type MessageStyle } from '@/lib/message-style';
 import { resolveBindings, type Bindings } from '@/lib/keybindings';
-import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, SkillsState, Unseen, UpdatesState } from './types';
+import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, InspectorTab, JumpTarget, NewSessionPreset, PlanningTarget, Project, ProviderId, Providers, SessionMeta, SessionState, Settings, SkillsState, Unseen, UpdatesState } from './types';
 
 export const sessions = new Map<string, SessionState>();
 
@@ -54,6 +54,8 @@ export interface AppState {
   searchOpen: boolean;            // search over every conversation (Ctrl+Shift+F)
   jump: JumpTarget | null;        // search result shown in the chat
   newSession: null | NewSessionPreset;
+  autoResumeDialog: string | null;
+  planningTarget: PlanningTarget | null;
   /** "Perfis de sessão": the list, or one profile's form; `back` reopens "Nova sessão" on closing. */
   profilesDialog: null | { mode: 'list'; back?: NewSessionPreset } | { mode: 'edit'; id?: string; back?: NewSessionPreset };
   providerDialog: CliId | null;
@@ -61,7 +63,7 @@ export interface AppState {
   apiKinds: Partial<Record<ApiKind, ApiKindInfo>>;
   keychain: boolean;              // API keys encrypted by the OS keychain
   /** API agents dialog: the list, or the form for a new (no id) / existing agent. */
-  apiAgentDialog: null | { mode: 'list' } | { mode: 'edit'; id?: string; kind?: ApiKind; back?: 'list' | 'newSession'; cwd?: string };
+  apiAgentDialog: null | ({ mode: 'list' } | { mode: 'edit'; id?: string; kind?: ApiKind; back?: 'list' }) & { newSession?: NewSessionPreset };
   confirm: ConfirmRequest | null;
   /** "Renomear ou mover pasta" dialog for this project. */
   moveProject: null | { id: string };
@@ -110,6 +112,8 @@ export const useApp = create<AppState>(() => ({
   searchOpen: false,
   jump: null,
   newSession: null,
+  autoResumeDialog: null,
+  planningTarget: null,
   profilesDialog: null,
   providerDialog: null,
   apiAgents: [],

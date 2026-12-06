@@ -86,7 +86,7 @@ npm run dist:linux:dir   # só a pasta release/linux-unpacked (mais rápido para
 | paleta de comandos | cmdk |
 | estado | Zustand |
 | gráficos | Recharts |
-| formulários do agente | A2UI v1.0, renderizador próprio |
+| formulários do agente | OpenUI Lang, renderizador oficial |
 
 O processo principal do Electron (`src/main`) continua em JavaScript (CommonJS), sem etapa de build.
 
@@ -101,6 +101,7 @@ No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI
 - Rodapé de cada turno: duração total, tempo de API, tempo até o 1º token, tempo pensando, tokens de entrada/cache/saída/raciocínio, nº de chamadas, custo equivalente de API e motivo de parada.
 - Linha de status ao vivo enquanto o agente trabalha (estado, tempo, ~tokens/s). `Esc` interrompe.
 - O chat acompanha o fim enquanto o texto chega. Rolar para cima (roda, touchpad, teclado ou barra) solta o acompanhamento; voltar até o fim, ou "Ir para o fim", retoma.
+- **Última mensagem**, no cabeçalho do chat, leva à mensagem mais recente que você enviou e pausa o acompanhamento da saída.
 - Três modos de visualização das atividades, escolhidos no cabeçalho da conversa (o botão com o ícone do modo atual abre a lista; ou na paleta, `Ctrl+K` → "Visualização"). A escolha fica salva. O modo só muda o desenho: os eventos continuam todos guardados, e trocar de modo não chama IA.
   - **Completo**: cada raciocínio, comando, leitura, edição e ferramenta como um card.
   - **Compacto**: as atividades seguidas entre duas mensagens do agente viram um bloco recolhido. O bloco mostra quantas atividades houve de cada tipo, a duração e o estado (em andamento, aguardando você, erro, interrompido, concluído) e é atualizado ao vivo. Clique para expandir.
@@ -109,9 +110,11 @@ No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI
 - Mensagens durante um turno:
   - **Fila** (`Enter`): a mensagem espera o turno atual terminar e sai sozinha, uma por turno, na ordem. A fila fica acima da caixa de texto: dá para editar (clique no texto), remover, reordenar (arrastar ou setas) e enviar uma agora. Se o turno for interrompido (`Esc`) ou falhar, a fila pausa até você clicar em "Retomar". Ela é salva com a sessão.
   - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. No Claude a mensagem é escrita no stdin do CLI durante o turno, e ele a entrega ao modelo junto com o próximo resultado de ferramenta (se o turno não chamar mais nenhuma ferramenta, ela vira um turno logo em seguida). Gemini e agentes de API não têm um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.
+  - O chat mostra o estado na própria mensagem e registra o horário em que o CLI confirma o envio. A confirmação do Claude Code pode chegar depois que a mensagem sai da fila do CLI.
   - Com o agente parado, `Enter` e `Ctrl+Enter` simplesmente enviam.
 - Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
 - O texto digitado e ainda não enviado fica guardado por sessão, inclusive depois de fechar o app (os anexos pendentes, não).
+- Em **⋯ → Continuar quando o limite reiniciar**, você pode salvar a mensagem que será enviada na retomada do Claude Code ou do Codex. O texto fica salvo por sessão e pode ser alterado em **Editar mensagem de retomada**. Com o campo vazio, o app usa a mensagem padrão.
 - **Notificações:** com a janela sem foco, um pedido de aprovação ou uma pergunta do agente gera uma notificação e faz o ícone piscar na barra de tarefas; o fim de um turno só notifica. Clicar na notificação traz o app para a frente na sessão certa.
 
 **Busca em todas as conversas (`Ctrl+Shift+F`)**
@@ -151,7 +154,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - **Eventos brutos**: cada linha JSON trocada com o CLI (← entrada, → saída, ! stderr), com filtro, pausa e expansão formatada. A lista acompanha o final, a menos que você role para cima.
 - **Logs**: stderr, hooks, servidores MCP e o comando exato usado para iniciar o CLI.
 - **Terminal** (``Ctrl+` `` abre a gaveta no terminal e foca; de novo, volta ao que a gaveta mostrava, ou a fecha se estava fechada): shells reais (PowerShell 7 quando instalado) via node-pty, em abas com o tipo de shell (a pasta aparece ao passar o mouse), abertos na pasta da sessão ou do projeto pelo **+**. Continuam rodando com a gaveta fechada ou em outra aba.
-  - **Terminais de outros projetos**: na gaveta, os do projeto à mostra vêm primeiro; os de outros projetos ficam depois de uma linha, esmaecidos (o projeto aparece ao passar o mouse). No topo da barra lateral, o menu **Terminais** mostra quantos terminais estão abertos em todos os projetos (número verde enquanto algum roda) e os lista por projeto, o atual primeiro; escolher um leva ao projeto e o mostra na gaveta. O mesmo menu abre um terminal novo no projeto atual.
+  - **Terminais por projeto:** a gaveta mostra as abas do projeto selecionado e lembra qual estava ativa. Cada terminal pertence ao projeto em que foi criado, mesmo que o shell trabalhe em outra pasta. O menu **Terminais**, na barra lateral, reúne todos os terminais e leva você ao projeto ao escolher um. Os terminais criados sem projeto aparecem juntos em **Sem projeto**.
   - Copiar: `Ctrl+Shift+C` (ou `Ctrl+C` com texto selecionado). Colar: `Ctrl+V`. O botão direito copia a seleção ou, sem seleção, cola.
   - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` ``, `Ctrl+K` e `Ctrl+Shift+F` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
   - O atalho pode ser trocado em Configurações → Atalhos ("Abrir ou fechar o terminal").
@@ -246,6 +249,7 @@ Um perfil guarda as escolhas de uma sessão nova — modelo, esforço de racioc�
 - **Criar:** em "Nova sessão", ajuste as opções e use "Salvar como perfil"; ou abra "Perfis de sessão" (`Ctrl+K`, "Gerenciar perfis" no diálogo ou "Criar perfis de sessão…" na página do projeto). A lista vazia oferece dois exemplos editáveis: **Low** (Claude Sonnet, esforço medium, Automático, Somente Code Mode) e **Médio** (Claude Opus 5.5, esforço medium, Automático).
 - **Usar:** os perfis do agente escolhido aparecem em "Nova sessão" como botões; a paleta tem "Nova sessão: <perfil>" e a página do projeto, um atalho por perfil. Todos abrem o diálogo já preenchido, e qualquer campo ainda pode ser mudado antes de criar.
 - **Padrão:** a estrela marca um perfil padrão por CLI ou agente de API, que vem aplicado sempre que "Nova sessão" abre nele.
+- **Ordenar:** use as setas de cada perfil em **Perfis de sessão**. A ordem é salva dentro do agente e aparece também nos atalhos de nova sessão.
 - **Modelo:** além dos apelidos do CLI, dá para escolher ou digitar o nome completo ("Outro modelo…").
 - O modo das ferramentas de um perfil vale só para a sessão criada com ele: a preferência do seletor na caixa de texto não muda. O Claude Code só aceita Code Mode a partir do Claude 5.5 (Fable/Mythos 5.2), e o diálogo avisa quando a combinação pode não valer.
 
@@ -308,9 +312,11 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
 - **Tarefas** (aba ao lado de **Atividade**; a aba escolhida fica salva): o que o próprio app executa fora das sessões, como a verificação e a instalação de atualizações dos CLIs e os comandos de skills. Cada tarefa mostra estado, cronômetro, saída ao vivo e, quando dá, um botão parar. Embaixo, as atualizações dos CLIs. Com a aba Atividade à mostra, o título "Tarefas" mostra um indicador girando enquanto algo roda e quantas atualizações estão disponíveis. Veja [Atualizações dos CLIs](#atualizações-dos-clis).
 - **Atividade** (embaixo da barra lateral, no espaço redimensionável abaixo dos projetos): as 10 sessões com novidade mais recente, de todos os projetos. Novidade é início ou fim de turno, pedido de aprovação, pergunta do agente ou erro (o texto chegando durante a resposta não conta). As que precisam de você ou não foram lidas ficam destacadas como na árvore, e o cabeçalho mostra "N precisam de você" e quantas não foram lidas. A marca some ao abrir a sessão, e a sessão continua na lista. A seção está sempre lá (nada aparece de repente empurrando o resto) e, com o mouse sobre ela, as linhas não mudam de lugar: novidades entram no fim até o mouse sair. As marcas valem enquanto o app está aberto.
 - **Página do projeto:** abre ao clicar no nome do projeto. Mostra nome (duplo clique renomeia) e caminho, botões de nova sessão por CLI (desativados se o CLI não estiver instalado ou logado), números (sessões, por CLI, turnos, custo equivalente de API, última atividade), a lista de sessões com busca e a seção **Arquivadas**.
+- **Notas de planejamento:** no cabeçalho do projeto ou da sessão, abra **Notas** para anotar funcionalidades, correções ou outros planos. O triângulo amarelo e a contagem identificam o projeto ou a sessão que tem notas, inclusive na barra lateral. Você também pode abrir as notas pelo menu de contexto.
 - **Arquivar uma sessão:** pelo botão direito na sessão, na barra lateral, ou em **Arquivar** ao passar o mouse na lista da página do projeto. A sessão sai da barra lateral e vai para a seção **Arquivadas** da página do projeto (o botão **Mostrar** abre a lista), de onde dá para abrir ou **desarquivar**. Enviar uma mensagem numa sessão arquivada a desarquiva. Nada é apagado: a conversa e o histórico continuam. Sessões sem projeto não são arquivadas, porque não teriam onde aparecer.
 - **Nova sessão:** já vem com a pasta do projeto atual. O diálogo tem um seletor de projeto. Se a pasta escolhida não pertencer a nenhum projeto, uma opção (marcada por padrão) cria o projeto para ela.
 - **Sessões que você já tem nos CLIs:** a página do projeto lista, na seção "Sessões nos CLIs", as sessões criadas direto no Claude Code e no Codex, fora do app, para a pasta e as subpastas. Cada uma mostra título, modelo, branch, origem, número de mensagens e última atividade, com busca. Clicar em **continuar →** importa o histórico (texto, raciocínio, ferramentas com entrada e saída, compactações) para o chat. Depois o app retoma a conversa no próprio CLI (`claude --resume <id>` / `thread/resume`): novas mensagens continuam a mesma sessão.
+- **Continuar em outro agente:** no menu **⋯** da conversa, o app abre a sessão de destino na mesma pasta por padrão. De Claude Code para Codex, usa o importador oficial do Codex. De Codex para Claude Code, copia as mensagens de texto para uma nova sessão que o Claude Code abre com `--resume`. Para os outros agentes, ou se você desmarcar a importação, o texto recente fica como rascunho para revisão.
   - **De onde vêm:** do Claude Code, os arquivos `~/.claude/projects/<pasta>/<id>.jsonl`, lidos só pelo começo e pelo fim de cada arquivo (~20–70 ms por projeto). Inclui pastas que foram renomeadas, sessões em subpastas e títulos dados pelo próprio CLI. Do Codex, `thread/list` e `thread/turns/list` de um `codex app-server` só de leitura, que nunca retoma nem altera conversas (~0,4 s na primeira vez, ~50 ms depois).
   - **Sessão em uso:** se o arquivo foi gravado nos últimos 2 min, ou se uma janela do Claude Desktop está com ela aberta, ela aparece como "em uso". Abrir cria uma **cópia (fork)**, com `--fork-session` no Claude e `thread/fork` no Codex, e a original fica intacta.
   - **Já importada:** uma sessão já trazida para o app aparece como "abrir" e não é duplicada.
@@ -341,19 +347,17 @@ As fontes dos dados:
 - **Claude:** `mcp_status` (responde em ~1 ms). Consultado ao iniciar a sessão, durante o preparo de cada turno, depois de cada turno e a cada 2,5 s enquanto algum servidor ainda conecta.
 - **Codex:** `mcpServerStatus/list` (estado de execução, autenticação, ferramentas e erro) ao iniciar a thread e depois de cada turno, somado aos avisos `mcpServer/startupStatus/updated` em tempo real.
 - **Gemini:** o CLI não informa os servidores MCP no modo headless.
-## Interfaces do agente (A2UI)
+## Interfaces do agente (OpenUI Lang)
 
-Toda pergunta e aprovação é renderizada com [A2UI v1.0](https://a2ui.org) (Agent-to-User Interface, catálogo básico), por um renderizador próprio sem dependências em `src/renderer/src/a2ui/` (dentro de um componente React). Ele também aceita mensagens no formato antigo v0.8/v0.9.
+O renderizador oficial do [OpenUI Lang](https://www.openui.com/docs/openui-lang/renderer) exibe as perguntas, aprovações e formulários.
 
-- **Aprovações e perguntas dos CLIs**: viram superfícies A2UI acima da caixa de texto.
+- **Aprovações e perguntas dos CLIs** aparecem acima da caixa de texto.
   - Permissões de ferramenta do Claude (`can_use_tool`), `AskUserQuestion` e aprovação de plano (`ExitPlanMode`).
   - Do Codex: aprovações de comando, de patch e de permissões, `requestUserInput`, formulários de elicitação MCP (um JSON Schema vira formulário com campos tipados) e aprovação de ferramentas MCP.
-  - A conversão fica em `src/renderer/src/a2ui/convert.js`.
-- **Interface criada pelo próprio agente**: o app injeta nos CLIs um servidor MCP `workspace_ui` (`src/main/mcp/workspace-ui-mcp.js`) com duas ferramentas:
-  - `ask_user`: perguntas estruturadas (opções, múltipla escolha, texto livre).
-  - `render_ui`: qualquer superfície A2UI v1.0 (formulários, cartões, abas, listas…). O agente recebe de volta a ação do botão com o `context` e o data model.
-- **Como a resposta chega ao agente**: o formulário aparece no chat e a ferramenta espera até 6 h pela sua resposta (o limite padrão dos CLIs é ajustado para isso). O resultado volta como JSON: `submitted`, `dismissed`, `timeout` ou `error` com os erros de validação, para o agente corrigir e tentar de novo.
-- **Aprovação dessas ferramentas**: as duas são liberadas de antemão, porque perguntar algo ao usuário não deve exigir aprovação. No Claude isso é feito com `--allowedTools`; no Codex, aprovando automaticamente só o `workspace_ui`.
+  - As respostas seguem o formato esperado de cada CLI.
+- **Perguntas do agente** usam `ask_user`, a única ferramenta do MCP `workspace_ui`. Ela aceita opções, múltipla escolha e texto livre e aguarda a resposta por até seis horas. O resultado volta como `submitted`, `dismissed` ou `timeout`. A ferramenta já é autorizada no Claude Code e no Codex.
+- **Visualizações no chat** usam blocos Markdown `openui` diretamente na resposta para exibir métricas, tabelas, gráficos de barras e etapas. Os provedores leem as mesmas instruções em `src/main/providers/openui-instructions.json`. O Claude Code as anexa com `--append-system-prompt` e o Codex as acrescenta a `developer_instructions` ao abrir a thread.
+- **Diagramas** usam blocos Markdown `mermaid` na resposta, por exemplo para explicar fluxos e sequências. O chat exibe o diagrama quando o bloco está completo e permite consultar ou copiar o código-fonte.
 - **Segurança da ponte**: o servidor MCP fala com o app por HTTP em `127.0.0.1`, com um token aleatório por execução. O token é mascarado nos logs.
 
 ## Base de conhecimento
@@ -441,7 +445,7 @@ src/main/
   window-attention.js  trazer a janela para a frente e piscar na barra de tarefas
   theme.js             tema (claro/escuro/sistema): nativeTheme e cor de fundo da janela
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
-  mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user e render_ui
+  mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user
   mcp/kb-mcp.js        servidor MCP (stdio) da base de conhecimento (repassa para POST /v1/kb na ponte)
   search/              busca em todas as conversas: text.js (o que é indexado, consulta, trechos),
                        index-db.js (SQLite FTS5), indexer.js (sessões do app, Claude Code e Codex),
@@ -468,13 +472,12 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
     features/          chat, sidebar (projetos e Atividade), project, session, inspector (aba Detalhes), work (aba Trabalho), files (aba Arquivos), diff, editor, drawer, terminal, tasks, dialogs, command, search, layout, theme (seletor)
     theme/             temas: tokens.css (cores), preference.ts, theme.ts (tema ativo), color.ts (cores para Monaco e xterm)
     components/ui/     componentes shadcn/ui
-    a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
     lib/               formatação, projetos e ordenação, marcas de atenção e lista de Atividade, perfis de sessão, acompanhar o fim do chat (stick)
 test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
   api-provider.test.js agentes de API contra servidores falsos da Anthropic e da OpenAI, ferramentas e chaves
   bridge.test.js       ponte + servidor MCP workspace_ui
-  a2ui-*.test.mjs      modelo do renderizador A2UI e conversores
+  openui-surfaces.test.mjs  formulários e aprovações renderizados em OpenUI Lang
   projects.test.mjs    projetos e ordenação
   project-move.test.js renomear/mover a pasta: verificações, cópia entre unidades, falhas, sessões e projetos que
                        acompanham, conversas levadas no histórico do Claude Code e do Codex
@@ -555,7 +558,7 @@ npm run typecheck
 npm run dev
 ```
 
-- `npm run check`: ~220 verificações (adaptadores com tráfego real gravado, ponte MCP, A2UI, projetos, histórico dos CLIs, terminal).
+- `npm run check`: verificações (adaptadores com tráfego real gravado, ponte MCP, OpenUI Lang, projetos, histórico dos CLIs, terminal).
 - `npm run typecheck`: TypeScript da interface.
 - `npm run dev`: Vite com recarga automática + Electron.
 

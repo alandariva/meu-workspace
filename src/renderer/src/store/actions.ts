@@ -3,15 +3,18 @@
 import { toast } from 'sonner';
 import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab, type SettingsSection } from './app-store';
-import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, snapshotOf, tickRunningParts } from './session';
+import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, setUserDelivery, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
-import { MAX_AUTO_RESUMES, RESUME_TEXT, resumeDueAt, shouldResume } from './limit-resume';
+import { MAX_AUTO_RESUMES, resumeMessage, resumeDueAt, shouldResume } from './limit-resume';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
+import type { PlanningNoteChange, PlanningTarget } from './types';
 // Pure JS modules shared with the node tests.
 import { homeOf, inFolder, projectFor, remapPath } from '@/lib/projects.js';
-import { answersFromAction } from '@/a2ui/convert.js';
+import { answersFromAction } from '@/features/chat/openui-requests.js';
+import type { SurfaceAction } from '@/features/chat/OpenUiForm';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import { drafts } from '@/lib/drafts';
+import { continuationDraft } from '@/lib/continuation';
 import { readProfiles } from '@/lib/profiles';
 import { themePreference, type ThemePreference } from '@/theme/preference';
 import { messageStyle, type MessageStyle } from '@/lib/message-style';
@@ -130,8 +133,9 @@ export function onEvents(batch: WsEvent[]) {
       else { notifyDone(s, ev); markUnseen(s, ev.isError ? { kind: 'error', ts: ev.ts, detail: ev.error || '' } : { kind: 'done', ts: ev.ts }); }
     }
     if (ev.kind === 'permission') callUser(s, 'aprovação necessária', ev.title || ev.toolName);
-    if (ev.kind === 'ui.request' && ev.wait !== false) callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
+    if (ev.kind === 'ui.request' && ev.tool === 'ask_user') callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
+    if (ev.kind === 'user.delivered' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
   }
   // Coalesce renders: at most one store update per animation frame.
@@ -231,7 +235,9 @@ export async function refreshMetas() {
   const metas = await api.listSessions();
   for (const m of metas) {
     const s = sessions.get(m.id);
-    if (s) { s.meta.title = m.title; s.meta.nativeId = m.nativeId; s.meta.updatedAt = m.updatedAt; s.meta.turns = m.turns; s.meta.costUsd = m.costUsd; s.meta.cwd = m.cwd; }
+    if (!s) continue;
+    const { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes } = m;
+    Object.assign(s.meta, { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes });
   }
   setApp((st) => ({ metas, listTick: st.listTick + 1 }));
 }
@@ -274,6 +280,24 @@ export function openNewSession(preset: NewSessionPreset = {}) {
   });
 }
 
+export function continueInAnotherAgent(id: string) {
+  const s = sessions.get(id);
+  if (!s) return;
+  const draft = continuationDraft(s.items);
+  const { provider, agentId, title, nativeId, cwd } = s.meta;
+  const target = provider === 'claude' ? 'codex' : provider === 'codex' ? 'claude' : undefined;
+  if (!draft && !(target && nativeId)) { toast.message('A conversa ainda não tem histórico para levar.'); return; }
+  const targetReady = target && nativeId && getApp().providers?.[target]?.installed;
+  openNewSession({ cwd, provider: targetReady ? target : undefined, continuation: { source: { id, provider, agentId, title, nativeId, cwd }, draft } });
+}
+
+export async function transferHistory(...args: Parameters<typeof api.transferHistory>) {
+  const meta = await api.transferHistory(...args);
+  setApp({ newSession: null });
+  await selectSession(meta.id);
+  await refreshMetas();
+}
+
 /** "Perfis de sessão": the list, or straight into one profile (`edit`: its id, or null for a new one). */
 export function openProfiles({ edit, back }: { edit?: string | null; back?: NewSessionPreset } = {}) {
   setApp({ newSession: null, profilesDialog: edit === undefined ? { mode: 'list', back } : { mode: 'edit', id: edit || undefined, back } });
@@ -289,8 +313,21 @@ export function saveSessionProfiles(sessionProfiles: SessionProfile[]) {
   api.setSettings({ sessionProfiles }).catch((e) => toast.error(`Não foi possível salvar os perfis: ${e.message}`));
 }
 
-export async function createSession(opts: Parameters<typeof api.createSession>[0]) {
+export async function changePlanningNote(target: PlanningTarget, change: PlanningNoteChange) {
+  const planningNotes = await api.changePlanningNote(target, change);
+  if (target.kind === 'project') {
+    setApp((st) => ({ projects: st.projects.map((p) => p.id === target.id ? { ...p, planningNotes } : p) }));
+    return;
+  }
+  const s = sessions.get(target.id);
+  if (s) s.meta.planningNotes = planningNotes;
+  setApp((st) => ({ metas: st.metas.map((m) => m.id === target.id ? { ...m, planningNotes } : m) }));
+  bumpSessions([target.id]);
+}
+
+export async function createSession(opts: Parameters<typeof api.createSession>[0], draft?: string) {
   const meta = await api.createSession(opts);
+  if (draft) drafts.set(meta.id, draft);
   const [settings, metas] = await Promise.all([api.getSettings(), api.listSessions()]);
   setApp({ settings, metas, newSession: null });
   await refreshProjects();
@@ -311,10 +348,10 @@ export async function send(text: string, attachments: Attachment[] = []) {
   if (s) await sendTo(s, text, attachments);
 }
 
-async function sendTo(s: SessionState, text: string, attachments: Attachment[] = [], via?: UserItem['via']): Promise<boolean> {
+async function sendTo(s: SessionState, text: string, attachments: Attachment[] = [], via?: UserItem['via'], origin?: UserItem['origin']): Promise<boolean> {
   if (!text.trim() && !attachments.length) return false;
   unarchive(s);
-  addUserMessage(s, text, attachments, via);
+  addUserMessage(s, text, attachments, via, origin);
   s.awaitingTurn = true; // until the turn starts, Enter queues instead of sending a second prompt
   bumpSessions([s.meta.id]);
   try {
@@ -374,15 +411,23 @@ async function steerTo(s: SessionState, text: string, attachments: Attachment[],
   bumpSessions([s.meta.id]);
   try {
     const files = filesOf(attachments);
-    const r = await (files.length ? api.steer(s.meta.id, text, files) : api.steer(s.meta.id, text));
+    const r = await api.steer(s.meta.id, text, files.length ? files : undefined, item.id);
     noteTitle(s, r.meta);
     if (r.mode === 'unsupported') {
       removeUserMessage(s, item);
       toQueue(`${label} não aceita mensagens no meio de um turno: a mensagem foi para a fila.`);
       return false;
     }
-    if (r.mode === 'started') { item.via = fromQueue ? 'queue' : undefined; item.v++; s.version++; } // the turn had ended: a new one started
+    if (r.mode === 'started') {
+      item.via = fromQueue ? 'queue' : undefined;
+      setUserDelivery(s, item, 'new-turn');
+    } else if (!r.awaitingDelivery && item.delivery !== 'delivered') {
+      setUserDelivery(s, item, 'delivered');
+    } else if (item.delivery === 'sending') {
+      setUserDelivery(s, item, 'waiting');
+    }
     bumpSessions([s.meta.id]);
+    scheduleSave(s.meta.id);
     return true;
   } catch (e: any) {
     removeUserMessage(s, item);
@@ -419,7 +464,7 @@ export async function resumeAfterLimit(id: string, manual = false) {
   bumpSessions([id]);
   scheduleSave(id);
   if (!manual) toast.info(`Limite reiniciado: continuando "${s.meta.title}".`);
-  await sendTo(s, RESUME_TEXT);
+  await sendTo(s, resumeMessage(s), [], undefined, manual ? undefined : 'auto-resume');
 }
 
 function checkLimitResumes() {
@@ -428,15 +473,17 @@ function checkLimitResumes() {
 }
 
 /** The session's "Continuar quando o limite reiniciar" option. */
-export function setAutoResume(id: string, on: boolean) {
+export function setAutoResume(id: string, on: boolean, text?: string) {
   const s = sessions.get(id);
-  if (!s || s.autoResume === on) return;
+  if (!s) return;
+  const changed = s.autoResume !== on;
   s.autoResume = on;
-  if (on) s.limitResumes = 0;
+  if (text !== undefined) s.autoResumeText = text.trim();
+  if (on && changed) s.limitResumes = 0;
   s.version++;
   bumpSessions([id]);
-  scheduleSave(id);
-  if (on && s.limitWait) noteLimitReached(s);
+  if (on && changed && s.limitWait) noteLimitReached(s);
+  void saveNow(id);
   checkLimitResumes();
 }
 
@@ -549,28 +596,13 @@ export async function respondPermission(p: Permission, response: any) {
   await api.respondPermission(s.meta.id, p.requestId, response).catch((e) => toast.error(e.message));
 }
 
-// The user answered (or dismissed) an A2UI surface the agent showed with workspace_ui.
-export async function onUiAction(item: UiItem, action: any | null) {
+// The user answered or dismissed a workspace_ui question.
+export async function onUiAction(item: UiItem, action: SurfaceAction | null) {
   const s = active();
-  if (!s) return;
-  if (item.status !== 'pending') {
-    if (item.status === 'shown') toast('O agente exibiu esta interface sem aguardar resposta; a ação não é enviada.');
-    return;
-  }
-  let result: any;
-  let summary: string | undefined;
-  if (!action) result = { status: 'dismissed' };
-  else if (item.questions) {
-    const answers = answersFromAction(action, item.questions);
-    if (!answers) result = { status: 'dismissed' };
-    else {
-      result = { status: 'submitted', answers };
-      summary = Object.entries(answers).map(([k, v]) => `${k}: ${([] as any[]).concat(v).join(', ')}`).join(' · ');
-    }
-  } else {
-    result = { status: 'submitted', action: { name: action.name, surfaceId: action.surfaceId, sourceComponentId: action.sourceComponentId, context: action.context || {} }, dataModel: action.dataModel || null };
-    summary = `${action.name}${action.context && Object.keys(action.context).length ? ' ' + JSON.stringify(action.context) : ''}`;
-  }
+  if (!s?.items.includes(item) || item.status !== 'pending' || !Array.isArray(item.questions)) return;
+  const answers = answersFromAction(action, item.questions);
+  const result = answers ? { status: 'submitted' as const, answers } : { status: 'dismissed' as const };
+  const summary = answers ? Object.entries(answers).map(([key, values]) => `${key}: ${values.join(', ')}`).join(' · ') : undefined;
   markUiAnswered(s, item.requestId, result.status, summary);
   bumpSessions([s.meta.id]);
   try {
@@ -582,7 +614,7 @@ export async function onUiAction(item: UiItem, action: any | null) {
 // The surface the agent sent is invalid: tell it so it can fix and retry.
 export async function onUiError(item: UiItem, errors: any[]) {
   const s = active();
-  if (!s || item.status !== 'pending') return;
+  if (!s?.items.includes(item) || item.status !== 'pending') return;
   markUiAnswered(s, item.requestId, 'error', `${errors.length} erro(s) de validação enviados ao agente`);
   bumpSessions([s.meta.id]);
   await api.resolveUi(item.requestId, { status: 'error', errors: errors.slice(0, 20) }).catch(() => {});
@@ -713,11 +745,11 @@ export async function refreshProjects() {
   setApp((st) => ({ projects, activeProjectId: projects.some((p) => p.id === st.activeProjectId) ? st.activeProjectId : null }));
 }
 
-export function selectProject(id: string) {
-  loadExternal(id);
+export function selectProject(id: string | null) {
+  if (id) loadExternal(id);
   const st = getApp();
   if (st.activeId) saveNow(st.activeId);
-  setApp((cur) => ({ activeProjectId: id, activeId: null, mcpOpen: false, activeTab: 'chat', expanded: cur.expanded.includes(id) ? cur.expanded : [...cur.expanded, id] }));
+  setApp((cur) => ({ activeProjectId: id, activeId: null, mcpOpen: false, activeTab: 'chat', expanded: id && !cur.expanded.includes(id) ? [...cur.expanded, id] : cur.expanded }));
   persistSelection();
 }
 

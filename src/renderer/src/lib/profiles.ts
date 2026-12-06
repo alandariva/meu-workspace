@@ -78,6 +78,22 @@ export function saveProfile(list: SessionProfile[], profile: SessionProfile): Se
 
 export const removeProfile = (list: SessionProfile[], id: string) => list.filter((p) => p.id !== id);
 
+/** Moves a profile one position among profiles of the same agent. */
+export function moveProfile(list: SessionProfile[], id: string, step: -1 | 1): SessionProfile[] {
+  const index = list.findIndex((p) => p.id === id);
+  if (index < 0) return list;
+  const profile = list[index];
+  const scope = scopeOf(profile.provider, profile.agentId);
+  for (let i = index + step; i >= 0 && i < list.length; i += step) {
+    if (scopeOf(list[i].provider, list[i].agentId) !== scope) continue;
+    const next = [...list];
+    next[index] = list[i];
+    next[i] = profile;
+    return next;
+  }
+  return list;
+}
+
 /** The choices a profile fixes (what "Nova sessão" shows). */
 export type SessionChoices = Pick<SessionProfile, 'model' | 'effort' | 'permissionMode' | 'toolMode' | 'remoteControl'>;
 

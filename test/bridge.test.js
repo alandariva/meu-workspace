@@ -7,6 +7,8 @@ const http = require('http');
 const { spawn } = require('child_process');
 const { UiBridge, MCP_SERVER_SCRIPT } = require('../src/main/ui-bridge');
 
+const QUESTIONS = [{ id: 'q', question: 'Which option?' }];
+
 const watchdog = setTimeout(() => {
   console.error('  FAIL watchdog: test run exceeded 19 s');
   process.exit(1);
@@ -130,7 +132,7 @@ async function main() {
   });
 
   await test('wrong or missing token -> 401', async () => {
-    const body = { sessionId: 's', tool: 'render_ui', messages: [{}], wait: false };
+    const body = { sessionId: 's', tool: 'ask_user', questions: QUESTIONS };
     assert.strictEqual((await post(started.url, { token: 'nope', body })).status, 401);
     assert.strictEqual((await post(started.url, { token: started.token + 'x', body })).status, 401);
     assert.strictEqual((await post(started.url, { body })).status, 401);
@@ -156,13 +158,14 @@ async function main() {
     assert.strictEqual((await post(started.url, { token: started.token, raw: Buffer.from('{oops') })).status, 400);
     assert.strictEqual((await post(started.url, { token: started.token, body: { sessionId: 's', tool: 'nope' } })).status, 400);
     assert.strictEqual((await post(started.url, { token: started.token, body: { sessionId: 's', tool: 'ask_user' } })).status, 400);
+    assert.strictEqual((await post(started.url, { token: started.token, body: { sessionId: 's', tool: 'render_ui', messages: [{}] } })).status, 400);
   });
 
   await test('timeoutMs is clamped to [5 s, 6 h], default 10 min', async () => {
     const cases = [[1, 5000], [1e12, 6 * 3600 * 1000], [undefined, 600000], [42000, 42000]];
     for (const [given, expected] of cases) {
       const ev = once(bridge, 'request');
-      const pending = post(started.url, { token: started.token, body: { sessionId: 'clamp', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], wait: true, timeoutMs: given } });
+      const pending = post(started.url, { token: started.token, body: { sessionId: 'clamp', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], timeoutMs: given } });
       const e = await ev;
       assert.strictEqual(e.timeoutMs, expected, `timeoutMs ${given}`);
       assert.ok(bridge.resolve(e.requestId, { status: 'dismissed' }));
@@ -174,7 +177,7 @@ async function main() {
 
   await test('HTTP client disconnect -> cancel "disconnected"', async () => {
     const ev = once(bridge, 'request');
-    const pending = post(started.url, { token: started.token, body: { sessionId: 'dc', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], wait: true, timeoutMs: 60000 } });
+    const pending = post(started.url, { token: started.token, body: { sessionId: 'dc', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], timeoutMs: 60000 } });
     const req = post.last;
     const e = await ev;
     assert.strictEqual(bridge.pendingFor('dc').length, 1);
@@ -189,18 +192,18 @@ async function main() {
 
   await test('cancelSession() dismisses only that session', async () => {
     const evA = once(bridge, 'request');
-    const a = post(started.url, { token: started.token, body: { sessionId: 'closing', tool: 'render_ui', messages: [{ x: 1 }], wait: true, timeoutMs: 60000 } });
+    const a = post(started.url, { token: started.token, body: { sessionId: 'closing', tool: 'ask_user', questions: QUESTIONS, timeoutMs: 60000 } });
     await evA;
     const evB = once(bridge, 'request');
-    const b = post(started.url, { token: started.token, body: { sessionId: 'other', tool: 'render_ui', messages: [{ x: 1 }], wait: true, timeoutMs: 60000 } });
+    const b = post(started.url, { token: started.token, body: { sessionId: 'other', tool: 'ask_user', questions: QUESTIONS, timeoutMs: 60000 } });
     const eb = await evB;
     assert.strictEqual(bridge.cancelSession('closing'), 1);
     const ra = await a;
     assert.strictEqual(ra.json.status, 'dismissed');
     assert.strictEqual(ra.json.reason, 'session closed');
     assert.strictEqual(bridge.pendingFor('other').length, 1);
-    bridge.resolve(eb.requestId, { status: 'submitted', action: { name: 'ok' } });
-    assert.deepStrictEqual((await b).json, { status: 'submitted', action: { name: 'ok' }, requestId: eb.requestId });
+    bridge.resolve(eb.requestId, { status: 'submitted', answers: { q: ['ok'] } });
+    assert.deepStrictEqual((await b).json, { status: 'submitted', answers: { q: ['ok'] }, requestId: eb.requestId });
   });
 
   await test('timeout (minTimeoutMs override) -> { status: "timeout" } + cancel "timeout"', async () => {
@@ -209,7 +212,7 @@ async function main() {
     const cancelled = once(fast, 'cancel');
     const ev = once(fast, 'request');
     const t = Date.now();
-    const r = await post(url, { token, body: { sessionId: 'to', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], wait: true, timeoutMs: 200 } });
+    const r = await post(url, { token, body: { sessionId: 'to', tool: 'ask_user', questions: [{ id: 'a', question: '?' }], timeoutMs: 200 } });
     const elapsed = Date.now() - t;
     const e = await ev;
     assert.strictEqual(e.timeoutMs, 200);
@@ -230,7 +233,7 @@ async function main() {
     assert.strictEqual(r.result.protocolVersion, '2025-03-26');
     assert.deepStrictEqual(r.result.capabilities, { tools: {} });
     assert.deepStrictEqual(r.result.serverInfo, { name: 'workspace_ui', version: '0.1.0' });
-    assert.ok(typeof r.result.instructions === 'string' && r.result.instructions.length > 20);
+    assert.equal(r.result.instructions, undefined);
     const r2 = await client.request('initialize', { protocolVersion: '1999-01-01' });
     assert.strictEqual(r2.result.protocolVersion, '2025-06-18');
     client.notify('notifications/initialized', {});
@@ -242,14 +245,13 @@ async function main() {
     assert.strictEqual(r.error.code, -32601);
   });
 
-  await test('tools/list has render_ui and ask_user', async () => {
+  await test('tools/list exposes only ask_user', async () => {
     const r = await client.request('tools/list', {});
     const byName = Object.fromEntries(r.result.tools.map((t) => [t.name, t]));
-    assert.deepStrictEqual(Object.keys(byName).sort(), ['ask_user', 'render_ui']);
-    assert.deepStrictEqual(byName.render_ui.inputSchema.required, ['messages']);
+    assert.deepStrictEqual(Object.keys(byName), ['ask_user']);
     assert.deepStrictEqual(byName.ask_user.inputSchema.required, ['questions']);
     assert.deepStrictEqual(byName.ask_user.inputSchema.properties.questions.items.required, ['id', 'question']);
-    assert.ok(byName.render_ui.description && byName.ask_user.description);
+    assert.match(byName.ask_user.description, /in this workspace/);
   });
 
   await test('ask_user round trip through the bridge', async () => {
@@ -267,26 +269,11 @@ async function main() {
     assert.strictEqual(seen.tool, 'ask_user');
     assert.strictEqual(seen.title, 'Hi');
     assert.deepStrictEqual(seen.questions, questions);
-    assert.strictEqual(seen.messages, null);
-    assert.strictEqual(seen.wait, true);
     assert.strictEqual(seen.timeoutMs, 30000);
     assert.ok(typeof seen.ts === 'number');
     assert.strictEqual(r.result.isError, false);
     const out = JSON.parse(textOf(r));
     assert.deepStrictEqual(out, { status: 'submitted', answers: { q1: ['A'] }, requestId: seen.requestId });
-    assert.strictEqual(bridge.pendingFor('sess-1').length, 0);
-  });
-
-  await test('render_ui with wait_for_action:false -> status "shown"', async () => {
-    const messages = [{ beginRendering: { surfaceId: 'main', root: 'r' } }];
-    const ev = once(bridge, 'request');
-    const r = await client.callTool('render_ui', { messages, wait_for_action: false });
-    const e = await ev;
-    assert.strictEqual(r.result.isError, false);
-    assert.deepStrictEqual(JSON.parse(textOf(r)), { status: 'shown', requestId: e.requestId });
-    assert.strictEqual(e.wait, false);
-    assert.deepStrictEqual(e.messages, messages);
-    assert.strictEqual(e.timeoutMs, 600000);
     assert.strictEqual(bridge.pendingFor('sess-1').length, 0);
   });
 
@@ -296,15 +283,13 @@ async function main() {
       ['ask_user', {}],
       ['ask_user', { questions: [] }],
       ['ask_user', { questions: [{ id: 'a' }] }],
-      ['render_ui', { messages: [] }],
-      ['render_ui', {}],
     ]) {
       const r = await client.callTool(name, args);
       assert.strictEqual(r.result.isError, true, `${name} ${JSON.stringify(args)}`);
       assert.match(textOf(r), /Invalid arguments/);
     }
     assert.strictEqual(requests.length, before);
-    const unknown = await client.callTool('nope', {});
+    const unknown = await client.callTool('render_ui', { openui: 'root = Dashboard("Preview", [])' });
     assert.strictEqual(unknown.error.code, -32602);
   });
 
@@ -325,9 +310,9 @@ async function main() {
     const c = new McpClient(dead);
     try {
       await c.request('initialize', { protocolVersion: '2025-06-18' });
-      const r = await c.callTool('render_ui', { messages: [{ a: 1 }] });
+      const r = await c.callTool('ask_user', { questions: QUESTIONS });
       assert.strictEqual(r.result.isError, true);
-      assert.match(textOf(r), /Could not reach Meu Workspace/);
+      assert.match(textOf(r), /Could not reach the current workspace/);
     } finally { dead.kill(); }
   });
 

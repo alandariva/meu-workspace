@@ -7,7 +7,7 @@ import type { SessionState } from '@/store/types';
 import { SessionCtx } from './context';
 import { useChatRuntime, useItemRefs, type ItemRef } from './runtime';
 import { EmptySession, Transcript } from './Transcript';
-import { PermissionArea } from './a2ui';
+import { PermissionArea } from './AgentSurfaces';
 import { Composer } from './Composer';
 import './chat.css';
 

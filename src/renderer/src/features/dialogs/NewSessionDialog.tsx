@@ -137,12 +137,25 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const settings = useApp((s) => s.settings);
   const projects = useApp((s) => s.projects);
   const apiAgents = useApp((s) => s.apiAgents);
-  const firstReady = PROVIDERS.find((id) => providers?.[id]?.installed) || 'claude';
-
-  const presetAgent = preset.agentId && apiAgents.some((a) => a.id === preset.agentId) ? preset.agentId : apiAgents[0]?.id || '';
-  const [provider, setProvider] = useState<ProviderId>(preset.provider === 'api' && !presetAgent ? firstReady : preset.provider || firstReady);
+  const continuation = preset.continuation;
+  const sourceScope = continuation && scopeOf(continuation.source.provider, continuation.source.agentId);
+  const cliChoices = PROVIDERS.filter((id) => id !== sourceScope);
+  const apiChoices = apiAgents.filter((a) => scopeOf('api', a.id) !== sourceScope);
+  const presetAgent = apiChoices.find((a) => a.id === preset.agentId)?.id || apiChoices[0]?.id || '';
+  const firstInstalled = cliChoices.find((id) => providers?.[id]?.installed) || cliChoices[0];
+  const fallback = continuation
+    ? cliChoices.find((id) => providers?.[id]?.installed && providers[id]?.auth?.loggedIn !== false) || (presetAgent ? 'api' : firstInstalled)
+    : firstInstalled;
+  const [provider, setProvider] = useState<ProviderId>(
+    preset.provider && preset.provider !== sourceScope && (preset.provider !== 'api' || presetAgent) ? preset.provider : fallback,
+  );
   const [agentId, setAgentId] = useState(presetAgent);
   const [cwd, setCwdState] = useState(preset.cwd || settings.defaultCwd || '');
+  const [useHistory, setUseHistory] = useState(true);
+  const source = continuation?.source;
+  const canTransfer = !!source?.nativeId &&
+    ((source.provider === 'claude' && provider === 'codex') || (source.provider === 'codex' && provider === 'claude'));
+  const transfer = useHistory && canTransfer;
   // The form opens on the asked profile, else on the default one of its agent.
   const [initial] = useState(() => {
     const mine = profilesFor(readProfiles(settings.sessionProfiles), provider, agentId);
@@ -153,7 +166,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const { model, effort, permissionMode, remoteControl } = choices;
   const toolMode = toolModeOr(provider, choices.toolMode);
   const setChoice = (patch: Partial<SessionChoices>) => setChoices((c) => ({ ...c, ...patch }));
-  const [addProject, setAddProject] = useState(true);
+  const [addProject, setAddProject] = useState(!continuation);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -162,7 +175,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const [branch, setBranch] = useState<string | null>(null); // null: the suggested name
   const [base, setBase] = useState(CURRENT);
 
-  const folder = cwd.trim();
+  const folder = transfer ? source.cwd : cwd.trim();
   const proj = useMemo(() => (folder ? projectFor(folder, projects) : null), [folder, projects]);
   const subOf = proj && folderKey(proj.path) !== folderKey(folder) ? proj : null;
   const recent = (settings.recentFolders || []).slice(0, 8);
@@ -171,7 +184,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
 
   // API agents: their model list comes from the API (fetched when the agent is picked).
   const apiModels = useApiModels(provider === 'api' ? agentId : null);
-  const gitInfo = useWorktreeInfo(folder);
+  const gitInfo = useWorktreeInfo(transfer ? '' : folder);
   const repo = gitInfo?.repo ? gitInfo : null;
   const canWorktree = !!repo && !repo.unborn;
   const wantWorktree = useWorktree && canWorktree;
@@ -194,13 +207,17 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     setPicked(null);
   };
   const pickAgent = (id: string) => pickProvider('api', id);
-  const newAgent = () => { setApp({ newSession: null, apiAgentDialog: { mode: 'edit', back: 'newSession', cwd: folder || undefined } }); };
+  const back = { ...preset, provider, agentId: provider === 'api' ? agentId : undefined, cwd: folder || undefined, profileId: picked || undefined };
+  const newAgent = () => { setApp({ newSession: null, apiAgentDialog: { mode: 'edit', newSession: back } }); };
   const choose = async () => {
     const f = await api.pickFolder(folder || undefined);
     if (f) setCwd(f);
   };
 
   const create = async () => {
+    if (busy) return;
+    if (scopeOf(provider, agentId) === sourceScope) { setError('Escolha outro agente.'); return; }
+    if (continuation && !transfer && !continuation.draft) { setError('A conversa ainda não tem mensagens de texto para levar como rascunho.'); return; }
     if (!folder) { setInvalid(true); cwdRef.current?.focus(); return; }
     if (provider === 'api' && !agent) { setError('Escolha um agente de API (ou crie um).'); return; }
     if (provider === 'api' && model === 'default' && !agent?.model) { setError(`O agente "${agent?.name}" não tem modelo padrão: escolha um modelo.`); return; }
@@ -209,13 +226,18 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     setBusy(true);
     setError(null);
     try {
+      if (transfer) {
+        await A.transferHistory(source.id, provider, { model, effort, permissionMode, toolMode, remoteControl });
+        return;
+      }
       await A.createSession({
         provider, cwd: folder, model, effort, permissionMode, addProject,
         ...(toolModesFor(provider).length ? { toolMode } : {}),
         ...(provider === 'claude' ? { remoteControl } : {}),
         ...(provider === 'api' ? { agentId } : {}),
         ...(wantWorktree ? { worktree: { branch: branchName, ...(base !== CURRENT && !existing ? { base } : {}) } } : {}),
-      });
+        ...(continuation ? { title: `Continuação de ${continuation.source.title}` } : {}),
+      }, continuation?.draft || undefined);
     } catch (e: any) {
       setBusy(false);
       setError(e?.message || String(e));
@@ -237,8 +259,17 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="text-base">Nova sessão</DialogTitle>
+        <DialogTitle className="text-base">{continuation ? 'Continuar em outro agente' : 'Nova sessão'}</DialogTitle>
         <DialogDescription className="sr-only">Escolha o agente, a pasta de trabalho e as opções da nova sessão.</DialogDescription>
+        {continuation && (
+          <p className="text-xs text-muted-foreground">
+            {transfer
+              ? provider === 'codex'
+                ? 'O importador do Codex vai abrir uma cópia da conversa do Claude Code na pasta original.'
+                : 'As mensagens de texto serão copiadas para uma sessão que o Claude Code pode retomar na pasta original.'
+              : 'As mensagens recentes ficarão em um rascunho para você revisar e enviar na nova sessão.'}
+          </p>
+        )}
       </DialogHeader>
 
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-1">
@@ -256,11 +287,12 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
                   type="button"
                   role="radio"
                   aria-checked={sel}
+                  disabled={id === sourceScope}
                   onClick={() => pickProvider(id)}
                   className={cn(
                     'flex min-w-0 flex-col rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors outline-none hover:border-border-strong focus-visible:border-ring',
                     sel && 'border-info shadow-[inset_0_0_0_1px_var(--info)] hover:border-info',
-                    info && !info.installed && 'opacity-55',
+                    (id === sourceScope || (info && !info.installed)) && 'opacity-55',
                   )}
                 >
                   <span className="flex items-center gap-1.5 font-semibold text-foreground"><ProviderDot provider={id} />{PROVIDER_META[id].name}</span>
@@ -273,7 +305,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           <div className="mt-1 flex items-center gap-2">
             <div className={fieldLabel}>Agentes de API</div>
             <span className="flex-1" />
-            <Button type="button" size="xs" variant="ghost" className="h-6 text-xs text-muted-foreground" onClick={() => setApp({ newSession: null, apiAgentDialog: { mode: 'list' } })}>
+            <Button type="button" size="xs" variant="ghost" className="h-6 text-xs text-muted-foreground" onClick={() => setApp({ newSession: null, apiAgentDialog: { mode: 'list', newSession: continuation ? back : undefined } })}>
               <Settings2 /> Gerenciar
             </Button>
           </div>
@@ -287,10 +319,12 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
                   type="button"
                   role="radio"
                   aria-checked={sel}
+                  disabled={scopeOf('api', a.id) === sourceScope}
                   onClick={() => pickAgent(a.id)}
                   className={cn(
                     'flex min-w-0 flex-col rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors outline-none hover:border-border-strong focus-visible:border-ring',
                     sel && 'border-info shadow-[inset_0_0_0_1px_var(--info)] hover:border-info',
+                    scopeOf('api', a.id) === sourceScope && 'opacity-55',
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-1.5 font-semibold text-foreground"><ProviderDot provider="api" /><span className="truncate">{a.name}</span></span>
@@ -313,7 +347,14 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
         </div>
 
         {/* project */}
-        {projects.length > 0 && (
+        {canTransfer && continuation?.draft && (
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox checked={useHistory} onCheckedChange={(v) => { setUseHistory(v === true); setError(null); }} />
+            Importar histórico para a sessão do agente
+          </label>
+        )}
+
+        {!transfer && projects.length > 0 && (
           <div className="flex flex-col gap-1.5">
             <Label className={fieldLabel}>Projeto</Label>
             <Select
@@ -346,17 +387,18 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
             <Input
               id="ns-cwd"
               ref={cwdRef}
-              value={cwd}
+              value={folder}
+              readOnly={transfer}
               spellCheck={false}
               placeholder="Pasta do projeto"
               aria-invalid={invalid || undefined}
               onChange={(e) => setCwd(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !transfer) { e.preventDefault(); create(); } }}
               className="h-8 font-mono text-xs md:text-xs"
             />
-            <Button type="button" size="sm" variant="outline" className="h-8 text-[12.5px]" onClick={choose}>Escolher…</Button>
+            {!transfer && <Button type="button" size="sm" variant="outline" className="h-8 text-[12.5px]" onClick={choose}>Escolher…</Button>}
           </div>
-          {recent.length > 0 && (
+          {!transfer && recent.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {recent.map((f) => (
                 <button
@@ -374,7 +416,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
               ))}
             </div>
           )}
-          {!proj && folder && (
+          {!transfer && !proj && folder && (
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Checkbox checked={addProject} onCheckedChange={(v) => setAddProject(v === true)} />
               Criar um projeto para esta pasta (as próximas sessões nela ficam agrupadas)
@@ -402,7 +444,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           picked={picked}
           onApply={applyProfile}
           onClear={clearProfile}
-          back={{ provider, cwd: folder || undefined, ...(provider === 'api' ? { agentId } : {}) }}
+          back={back}
         />
 
         {/* options */}
@@ -427,7 +469,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
       <DialogFooter>
         <Button variant="outline" size="sm" className="text-[12.5px]" onClick={() => setApp({ newSession: null })}>Cancelar</Button>
         <Button size="sm" className="text-[12.5px]" disabled={busy} onClick={create}>
-          {busy && <Loader2 className="animate-spin" />} Criar sessão
+          {busy && <Loader2 className="animate-spin" />} {transfer ? 'Importar e abrir' : 'Criar sessão'}
         </Button>
       </DialogFooter>
     </>

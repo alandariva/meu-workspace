@@ -1,10 +1,11 @@
 'use strict';
 // External CLI history for a project folder: sessions created directly in Claude Code or
 // Codex (outside this app), listed per folder and importable into the app to continue them.
-// Read-only with respect to the CLIs' own data.
+// Listing and reading are separate from explicit transfers to another CLI.
 
 const claudeHistory = require('./claude-history');
 const codexHistory = require('./codex-history');
+const { writeClaudeSession } = require('./claude-session-copy');
 const { folderKey, contains, remapPath } = require('../projects');
 
 const CACHE_MS = 20000;
@@ -67,6 +68,22 @@ class HistoryService {
     if (desc.provider === 'claude') return claudeHistory.loadTranscript(opts);
     if (desc.provider === 'codex') return this.codexCatalog().loadTranscript(opts);
     throw new Error(`Histórico não suportado para ${desc.provider}`);
+  }
+
+  async transfer(source, provider, title) {
+    if (source.provider === 'claude' && provider === 'codex') {
+      const sourcePath = await claudeHistory.findTranscriptFile(source.nativeId, source.cwd);
+      const nativeId = await codexHistory.importClaudeSession({ codexPath: this.getCommandPath('codex'), sourcePath, cwd: source.cwd });
+      const transcript = await this.transcript({ provider, nativeId, cwd: source.cwd });
+      return { nativeId, transcript };
+    }
+    if (source.provider === 'codex' && provider === 'claude') {
+      const history = await this.transcript({ ...source, maxItems: 100000 });
+      const { nativeId, file } = writeClaudeSession({ cwd: source.cwd, title, items: history.items });
+      const transcript = await claudeHistory.loadTranscript({ nativeId, cwd: source.cwd, file });
+      return { nativeId, transcript };
+    }
+    throw new Error('A transferência de histórico está disponível entre Claude Code e Codex.');
   }
 
   invalidate() { this.cache.clear(); }

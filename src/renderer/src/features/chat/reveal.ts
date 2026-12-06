@@ -91,7 +91,7 @@ export function revealJump(getScroller: () => HTMLElement | null, jump: JumpTarg
       const el = key ? row.querySelector(`[data-mw-part=${quoted(key)}]`) : null;
       if (el) { target = el; break; }
     }
-    const ranges = textRanges(target, jump.terms);
+    const ranges = jump.terms.length ? textRanges(target, jump.terms) : [];
     const section = target.querySelector(`[data-mw-col=${quoted(jump.column)}]`);
     const first = (section && ranges.find((r) => section.contains(r.startContainer))) || ranges[0];
     if (CSS.highlights) CSS.highlights.set(HIGHLIGHT, new Highlight(...ranges));

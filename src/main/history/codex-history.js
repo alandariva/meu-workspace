@@ -4,8 +4,8 @@
 // app's transcript items, so it can be read and then continued with thread/resume.
 //
 // Talks JSON-RPC to ONE long-lived `codex app-server` (spawned lazily, closed
-// after ~3 minutes idle). Strictly READ-ONLY: only the methods in READ_ONLY_METHODS
-// can be sent — no thread/resume, turn/start, archive, rename, delete, etc.
+// after ~3 minutes idle). Catalog requests are limited to READ_ONLY_METHODS.
+// The explicit Claude import below uses a separate connection.
 //
 // Protocol facts (validated Codex version: src/main/validated-versions.js):
 //   - Thread.createdAt / updatedAt / recencyAt and Turn.startedAt / completedAt are
@@ -24,7 +24,9 @@
 //     split with a linear-time splitter (base.js LineSplitter is quadratic there).
 
 const { spawn } = require('child_process');
+const { createHash } = require('crypto');
 const fs = require('fs');
+const { pipeline } = require('stream/promises');
 const os = require('os');
 const path = require('path');
 const { cleanEnv, resolveSpawn, toolKind, toolTitle } = require('../providers/base');
@@ -437,6 +439,7 @@ class CodexCatalog {
     this.serverInfo = null;
     this.noSourceKinds = false;
     this.lastListStats = null;
+    this.onNotification = null;
   }
 
   log(level, text) { if (this.logFn) { try { this.logFn(level, text); } catch { /* ignore */ } } }
@@ -532,6 +535,8 @@ class CodexCatalog {
     // We never start turns, so the server has nothing legitimate to ask; refuse anything.
     if (m.id != null && m.method) {
       try { this.write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Meu Workspace (histórico) é somente leitura' } }); } catch { /* ignore */ }
+    } else if (m.method) {
+      this.onNotification?.(m);
     }
   }
 
@@ -812,6 +817,61 @@ let defaultCatalog = null;
 
 function createCatalog(opts) { return new CodexCatalog(opts); }
 
+/** Explicit import uses its own connection. The shared history RPC remains read-only. */
+async function importClaudeSession({ codexPath, sourcePath, cwd }) {
+  const source = await fs.promises.realpath(sourcePath);
+  const client = new CodexCatalog({ codexPath, idleMs: 0 });
+  const method = 'externalAgentConfig/import';
+  const completions = new Map();
+  let receive;
+  let timeout;
+  client.onNotification = ({ method: name, params }) => {
+    if (name !== `${method}/completed` || !params?.importId) return;
+    completions.set(params.importId, params);
+    receive?.(params);
+  };
+  try {
+    const { codexHome } = await client.ensureServer();
+    const { importId } = await client.send(method, {
+      source: 'claude-code',
+      migrationItems: [{
+        itemType: 'SESSIONS',
+        description: 'Importar conversa do Claude Code',
+        cwd: null,
+        details: { sessions: [{ path: source, cwd, title: null }], plugins: [], mcpServers: [], hooks: [], subagents: [], commands: [] },
+      }],
+    }, client.timeoutMs);
+    if (!importId) throw new Error('O Codex não retornou o identificador da importação.');
+    const result = completions.get(importId) || await new Promise((resolve, reject) => {
+      receive = (params) => { if (params.importId === importId) resolve(params); };
+      timeout = setTimeout(() => reject(new Error('O Codex não confirmou a importação a tempo.')), client.timeoutMs);
+    });
+    const session = result.itemTypeResults?.find((item) => item.itemType === 'SESSIONS');
+    const imported = session?.successes?.find((item) => typeof item.target === 'string');
+    if (imported) return imported.target;
+    if (session?.failures?.length) throw new Error(session.failures[0].message || 'O Codex recusou a importação desta conversa.');
+
+    // A repeated import can return no entries. Reopen only a copy of this exact transcript.
+    if (codexHome) {
+      const ledger = await fs.promises.readFile(path.join(codexHome, 'external_agent_session_imports.json'), 'utf8')
+        .then(JSON.parse, (err) => { if (err.code !== 'ENOENT') throw err; return null; });
+      if (Array.isArray(ledger?.records)) {
+        const hash = createHash('sha256');
+        await pipeline(fs.createReadStream(source), hash);
+        const digest = hash.digest('hex');
+        const record = ledger.records.findLast((entry) =>
+          normalizePath(entry.source_path || '') === normalizePath(source) &&
+          entry.content_sha256 === digest && typeof entry.imported_thread_id === 'string');
+        if (record) return record.imported_thread_id;
+      }
+    }
+    throw new Error('O Codex não criou uma sessão para este histórico.');
+  } finally {
+    clearTimeout(timeout);
+    client.close();
+  }
+}
+
 // Shared catalog for the module functions. Passing a different codexPath replaces it.
 function getDefaultCatalog(opts) {
   if (typeof opts === 'string') opts = { codexPath: opts };
@@ -839,6 +899,7 @@ async function loadTranscript(args = {}) {
 }
 
 module.exports = {
+  importClaudeSession,
   CodexCatalog,
   createCatalog,
   getDefaultCatalog,

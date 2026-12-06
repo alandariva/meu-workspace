@@ -5,10 +5,9 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { toast } from 'sonner';
-import * as A from '@/store/actions';
 import { cssColor } from '@/theme/color';
 import { getTheme, subscribeTheme } from '@/theme/theme';
-import { patchTerm, useTerms, type TermMeta } from './term-store';
+import { currentTerminalContext, forgetTerminal, patchTerm, useTerms, type TermMeta } from './term-store';
 import { isTerminalPassthrough, matches } from '@/features/shortcuts/keymap';
 
 interface Inst {
@@ -120,9 +119,8 @@ async function pasteInto(term: Terminal) {
 }
 
 // ------------------------------------------------------------------ lifecycle
-export function newTerminal(cwd?: string | null): string {
+export function newTerminal({ cwd, projectId } = currentTerminalContext()): string {
   const key = `t${++seq}`;
-  const folder = cwd ?? A.currentFolder() ?? '';
   const term = new Terminal({
     fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'monospace',
     fontSize: 13,
@@ -139,7 +137,7 @@ export function newTerminal(cwd?: string | null): string {
   term.loadAddon(fit);
   const el = document.createElement('div');
   el.style.cssText = 'position:absolute;top:4px;left:8px;right:0;bottom:0;';
-  const inst: Inst = { key, id: null, term, fit, el, opened: false, started: false, disposed: false, cwd: folder, queue: [] };
+  const inst: Inst = { key, id: null, term, fit, el, opened: false, started: false, disposed: false, cwd, queue: [] };
   insts.set(key, inst);
 
   term.attachCustomKeyEventHandler((e) => {
@@ -168,8 +166,11 @@ export function newTerminal(cwd?: string | null): string {
   });
   term.onResize(({ cols, rows }) => { if (inst.id) window.api.termResize(inst.id, cols, rows).catch(() => {}); });
 
-  const meta: TermMeta = { key, n: seq, id: null, shell: '', cwd: folder, status: 'starting' };
-  useTerms.setState((s) => ({ list: [...s.list, meta], active: key }));
+  const meta: TermMeta = { key, n: seq, id: null, shell: '', cwd, projectId, status: 'starting' };
+  useTerms.setState((s) => ({
+    list: [...s.list, meta],
+    activeByProject: new Map(s.activeByProject).set(projectId, key),
+  }));
   return key;
 }
 
@@ -210,7 +211,7 @@ async function startPty(i: Inst) {
     byPty.set(r.id, i);
     const early = orphanData.get(r.id);
     if (early) { orphanData.delete(r.id); for (const d of early) i.term.write(d); }
-    const cwd = (r as any).cwd || i.cwd;
+    const cwd = r.cwd || i.cwd;
     i.cwd = cwd;
     patchTerm(i.key, { id: r.id, status: 'running', shell: r.shell, pid: r.pid, cwd });
     if (i.queue.length) { const q = i.queue.join(''); i.queue = []; window.api.termWrite(r.id, q).catch(() => {}); }
@@ -238,12 +239,7 @@ export function closeTerminal(key: string) {
   if (i.id) { byPty.delete(i.id); window.api.termKill(i.id).catch((e) => toast.error(e.message)); }
   i.term.dispose();
   i.el.remove();
-  useTerms.setState((s) => {
-    const idx = s.list.findIndex((t) => t.key === key);
-    const list = s.list.filter((t) => t.key !== key);
-    const active = s.active === key ? (list[Math.min(idx, list.length - 1)]?.key ?? null) : s.active;
-    return { list, active };
-  });
+  forgetTerminal(key);
 }
 
 export function clearTerminal(key: string) {

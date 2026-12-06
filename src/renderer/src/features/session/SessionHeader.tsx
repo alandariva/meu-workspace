@@ -3,7 +3,7 @@
 // the activity view menu and the "⋯" menu with the session actions (refresh, Remote Control,
 // knowledge base capture, continue after the usage limit resets, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlignLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
+import { AlignLeft, ArrowRightLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, MessageSquare, Pencil, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,7 +15,7 @@ import {
 import { IconButton } from '@/features/sidebar/IconButton';
 import { cn } from '@/lib/utils';
 import { sessionAgentLabel, NO_MCP } from '@/lib/format';
-import { useApp, useTranscriptMode } from '@/store/app-store';
+import { setApp, useApp, useTranscriptMode } from '@/store/app-store';
 import { TRANSCRIPT_MODES, isTranscriptMode, type TranscriptMode } from '@/lib/activity';
 import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
@@ -25,6 +25,7 @@ import { McpStateDot } from './StateDot';
 import { Spinner } from '@/features/chat/pills';
 import { CAPTURE_PROMPT } from '@/features/knowledge/kb-store';
 import { shortcutLabel } from '@/features/shortcuts/keymap';
+import { PlanningNotesButton } from '@/features/planning/PlanningNotes';
 
 const PROVIDER_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini' };
 
@@ -212,6 +213,9 @@ function SessionMenu({ s }: { s: SessionState }) {
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => void A.refreshSession(m.id)}>
           <RefreshCw /> Atualizar contexto e limites
         </DropdownMenuItem>
+        <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.continueInAnotherAgent(m.id)}>
+          <ArrowRightLeft /> Continuar em outro agente
+        </DropdownMenuItem>
         {m.provider === 'claude' && (
           <DropdownMenuItem
             className={MENU_ITEM}
@@ -235,11 +239,15 @@ function SessionMenu({ s }: { s: SessionState }) {
             className={MENU_ITEM}
             checked={s.autoResume}
             title="Quando um turno parar porque o limite de uso da assinatura acabou, a sessão continua sozinha assim que o limite reiniciar (vale só para esta sessão)."
-            onSelect={(e) => e.preventDefault()}
-            onCheckedChange={(v) => A.setAutoResume(m.id, v === true)}
+            onCheckedChange={(v) => v ? setApp({ autoResumeDialog: m.id }) : A.setAutoResume(m.id, false)}
           >
             Continuar quando o limite reiniciar
           </DropdownMenuCheckboxItem>
+        )}
+        {s.autoResume && (
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => setApp({ autoResumeDialog: m.id })}>
+            <Pencil /> Editar mensagem de retomada
+          </DropdownMenuItem>
         )}
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.toggleDrawer('raw')}>
           <ScrollText /> Eventos brutos
@@ -265,6 +273,7 @@ export function SessionHeader() {
   const m = s.meta;
   const remoteOn = !!s.remote?.enabled;
   const model = s.info.model || m.resolvedModel || m.model;
+  const lastUser = s.items.findLast((item) => item.type === 'user' && item.origin !== 'auto-resume');
   return (
     <div className="shrink-0 border-b border-border bg-background">
       <div className="flex min-h-11 items-center gap-2.5 px-4 py-1.5">
@@ -276,6 +285,18 @@ export function SessionHeader() {
           {model} · {m.cwd}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
+          {lastUser && (
+            <Tip tip="Ir para a última mensagem que você enviou">
+              <Button variant="ghost" size="xs" className="h-7 gap-1.5 px-2 text-xs text-text-2"
+                aria-label="Ir para a última mensagem enviada"
+                onClick={() => setApp((st) => ({
+                  activeTab: 'chat',
+                  jump: { sessionId: m.id, itemId: lastUser.id, partKey: null, parents: [], column: 'msg', terms: [], nonce: Math.max(Date.now(), (st.jump?.nonce || 0) + 1) },
+                }))}>
+                <MessageSquare aria-hidden /> <span className="hidden xl:inline">Última mensagem</span>
+              </Button>
+            </Tip>
+          )}
           <BgPill s={s} />
           {remoteOn && (
             <IconButton
@@ -289,6 +310,7 @@ export function SessionHeader() {
           )}
           <McpPill s={s} open={mcpOpen} />
           <ViewModeMenu />
+          <PlanningNotesButton target={{ kind: 'session', id: m.id }} count={m.planningNotes?.length || 0} compact />
           <SessionMenu s={s} />
         </div>
       </div>

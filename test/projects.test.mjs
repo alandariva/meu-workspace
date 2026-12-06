@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { activeTerminalKey, terminalProject, terminalsInProject } from '../src/renderer/src/features/terminal/term-scope.ts';
 
 const require = createRequire(import.meta.url);
 const { ProjectStore } = require('../src/main/projects.js');
+const { SessionManager } = require('../src/main/session-manager.js');
 // Node has its own read-only navigator; the renderer helper only looks at userAgent.
 Object.defineProperty(globalThis, 'navigator', { value: { userAgent: process.platform === 'win32' ? 'Windows' : 'Linux' }, configurable: true });
 const { projectFor, groupSessions, relativeTo, remapPath, recentSplit } = await import('../src/renderer/src/lib/projects.js');
@@ -43,6 +45,24 @@ test('rename and pin persist to disk', () => {
   assert.strictEqual(again.list()[0].id, pApp.id, 'pinned first');
 });
 test('missing folders are refused', () => assert.throws(() => store.add(path.join(root, 'nope'))));
+test('project and session notes are edited independently and survive reopening', () => {
+  const opts = { userData: path.join(root, 'workspace'), emit: () => {}, getCommandPath: (name) => name };
+  const sessionStore = new SessionManager(opts);
+  const session = sessionStore.create({ provider: 'codex', cwd: app });
+  const [projectNote] = store.updatePlanningNote(pApp.id, { text: ' Implementar exportação ' });
+  const [sessionNote] = sessionStore.updatePlanningNote(session.id, { text: 'Corrigir a validação' });
+  const [anotherProjectNote] = store.updatePlanningNote(pApp.id, { text: 'Revisar filtros' });
+  store.updatePlanningNote(pApp.id, { id: projectNote.id, text: 'Exportar em CSV' });
+  assert.throws(() => store.updatePlanningNote(pApp.id, { id: sessionNote.id, text: 'Projeto errado' }), /Nota não encontrada/);
+  sessionStore.saveSnapshot(session.id, { items: [{ type: 'user', text: 'Olá' }] });
+  const reopened = new SessionManager(opts);
+  assert.deepEqual(reopened.load(session.id).meta.planningNotes, [sessionNote]);
+  assert.equal(reopened.load(session.id).snapshot.items[0].text, 'Olá');
+  assert.deepEqual(new ProjectStore(file).get(pApp.id).planningNotes, [anotherProjectNote, { id: projectNote.id, text: 'Exportar em CSV' }]);
+  assert.equal(new ProjectStore(file).get(pApi.id).planningNotes, undefined);
+  reopened.updatePlanningNote(session.id, { id: sessionNote.id, text: null });
+  assert.deepEqual(new SessionManager(opts).load(session.id).meta.planningNotes, []);
+});
 test('remove keeps sessions unassigned', () => { store.remove(pApi.id); assert.strictEqual(store.projectFor(path.join(api, 'x'))?.id, pApp.id); });
 
 console.log('Migration');
@@ -113,6 +133,34 @@ console.log('renderer remapPath (open files and sessions follow a moved folder)'
   test('the folder itself maps to the new one', () => assert.strictEqual(remapPath(from + path.sep, from, to), to));
   test('a sibling with the same prefix does not move', () => assert.strictEqual(remapPath(path.join(root, 'app-old', 'a.ts'), from, to), null));
   if (process.platform === 'win32') test('Windows: case is ignored and / becomes \\', () => assert.strictEqual(remapPath(from.toUpperCase() + '/src/a.ts', from, to), path.join(to, 'src', 'a.ts')));
+}
+
+console.log('Terminal project ownership');
+{
+  const projects = [{ id: 'a', path: app }, { id: 'b', path: other }];
+  const terms = [
+    { key: 'a1', projectId: 'a', cwd: other },
+    { key: 'b1', projectId: 'b', cwd: other },
+    { key: 'a2', projectId: 'a', cwd: api },
+    { key: 'local', projectId: null, cwd: app },
+  ];
+  test('project views show only shells created there, regardless of startup folder', () => {
+    assert.deepEqual(terminalsInProject(terms, 'a', projects).map((t) => t.key), ['a1', 'a2']);
+    assert.deepEqual(terminalsInProject(terms, 'b', projects).map((t) => t.key), ['b1']);
+    assert.deepEqual(terminalsInProject(terms, null, projects).map((t) => t.key), ['local']);
+  });
+  test('a selection from another project or a closed terminal cannot appear in the local pane', () => {
+    const mine = terminalsInProject(terms, 'a', projects);
+    assert.equal(activeTerminalKey(mine, 'a1'), 'a1');
+    assert.equal(activeTerminalKey(mine, 'b1'), 'a2');
+    assert.equal(activeTerminalKey(mine.filter((t) => t.key !== 'a1'), 'a1'), 'a2');
+    assert.equal(activeTerminalKey([], 'a1'), null);
+  });
+  test('moving a project preserves ownership and removing it leaves its shells accessible', () => {
+    const moved = [{ ...projects[0], path: path.join(root, 'moved') }, projects[1]];
+    assert.equal(terminalProject(terms[0], moved).id, 'a');
+    assert.deepEqual(terminalsInProject(terms, null, [projects[1]]).map((t) => t.key), ['a1', 'a2', 'local']);
+  });
 }
 
 fs.rmSync(root, { recursive: true, force: true });

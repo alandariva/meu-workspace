@@ -6,18 +6,19 @@
 // and while the mouse is over the tree (or its menu is open) nothing reorders under the pointer.
 // One shared context menu serves every row (rows record what was right-clicked).
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { groupSessions, homeOf, projectFor, recentSplit, relativeTo } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
-import { getApp, sessions, useApp } from '@/store/app-store';
+import { getApp, sessions, setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { Project, SessionMeta } from '@/store/types';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { PROV_BG, StateDot, useNow } from '@/features/project/shared';
 import { ATTN_LOOK, AttentionIcon, AttentionPills, countsOf, useAttention, useHoverHold, type Attention } from '@/features/session/attention';
+import { PlanningNotesBadge } from '@/features/planning/PlanningNotes';
 
 type Target = { kind: 'project'; project: Project } | { kind: 'session'; meta: SessionMeta };
 
@@ -72,11 +73,11 @@ const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 foc
 
 interface SessionRowProps {
   id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
-  dot: string | null; state: string; active: boolean; archived: boolean; attn: Attention | null;
+  dot: string | null; state: string; active: boolean; archived: boolean; attn: Attention | null; notes: number;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
   const look = attn ? ATTN_LOOK[attn.kind] : null;
@@ -107,6 +108,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
           {archived && <span className="shrink-0">· arquivada</span>}
         </div>
       </div>
+      <PlanningNotesBadge count={notes} />
       {attn ? <AttentionIcon kind={attn.kind} /> : dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
     </div>
   );
@@ -203,7 +205,10 @@ const ProjectHead = memo(function ProjectHead({ project: p, open, count, archive
       onMenu={() => onMenu(p.id)}
       icon={<Icon className={cn('size-4 shrink-0', current ? 'text-warn' : 'text-warn/70')} />}
       label={p.name}
-      after={p.pinned && <Pin aria-label="Fixado" className="size-3 shrink-0 rotate-45 text-info/80" />}
+      after={<>
+        <PlanningNotesBadge count={p.planningNotes?.length || 0} />
+        {p.pinned && <Pin aria-label="Fixado" className="size-3 shrink-0 rotate-45 text-info/80" />}
+      </>}
       count={count}
       busy={busy}
       needs={needs}
@@ -341,6 +346,7 @@ export function ProjectTree() {
         active={m.id === activeId}
         archived={!!m.archivedAt}
         attn={attn[m.id] || null}
+        notes={m.planningNotes?.length || 0}
         onMenu={onSessionMenu}
       />
     );
@@ -445,6 +451,7 @@ function ProjectMenu({ project: p }: { project: Project }) {
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{p.name}</ContextMenuLabel>
       <ContextMenuItem className={itemCls} onSelect={() => A.selectProject(p.id)}><FolderOpen />Abrir página do projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => A.openNewSession({ cwd: p.path })}><Plus />Nova sessão neste projeto</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'project', id: p.id } })}><TriangleAlert />Notas do projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(p.path); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.openMoveProject(p.id); }}><FolderPen />Renomear ou mover pasta…</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.pinProject(p.id, !p.pinned); }}>
@@ -462,6 +469,7 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
       <ContextMenuItem className={itemCls} onSelect={() => { A.selectSession(meta.id); }}><MessageSquare />Abrir</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'session', id: meta.id } })}><TriangleAlert />Notas da sessão</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
       {orphan && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.openLog(meta.id); }}><FileText />Mostrar arquivo de log</ContextMenuItem>

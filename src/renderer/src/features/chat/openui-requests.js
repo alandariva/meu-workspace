@@ -1,31 +1,6 @@
-// A2UI v1.0 converters.
-//
-// Turn the app's approval / question / MCP-elicitation requests into A2UI v1.0
-// surfaces (basic catalog), and turn the user's A2UI action back into the
-// response objects the providers' respondPermission() accepts.
-//
-// Pure ESM with no imports: runs in the renderer and in plain Node (tests).
-//
-// Data model layout (one surface per request):
-//   /answers/<qkey>/choice   string[]  ChoicePicker selection (option value = option label)
-//   /answers/<qkey>/text     string    free-text answer ("Resposta" / "Outra resposta")
-//   /values/<fkey>           elicitation field: string (TextField / DateTimeInput),
-//                            boolean (CheckBox) or string[] (ChoicePicker)
-// Action context keys (flat, resolved by the renderer at click time):
-//   <qkey>_choice, <qkey>_text, <fkey>
-// Keys are derived deterministically from the position and the original id
-// (qkey = "q<i>_<slug(id)>", fkey = "f<i>_<slug(name)>"), so the reverse
-// mapping is rebuilt from the same questions / schema without keeping state.
-
-export const A2UI_VERSION = '1.0';
-export const BASIC_CATALOG_ID = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
-
 const DETAIL_MAX = 6000;     // code / diff / JSON detail
 const PLAN_MAX = 20000;      // plan markdown
-const NEGATIVE = new Set(['deny', 'abort', 'cancel', 'decline', 'skip']); // buttons that skip validation
-
-// ---------------------------------------------------------------------------
-// Identifiers
+const NEGATIVE = new Set(['deny', 'abort', 'cancel', 'decline', 'skip']);
 
 const stripMarks = (s) => String(s ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '');
 
@@ -35,29 +10,6 @@ function slug(raw, max = 32) {
   if (s.length > max) s = s.slice(0, max).replace(/_+$/, '');
   return s;
 }
-
-function hash36(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0;
-  return h.toString(36);
-}
-
-/** A UAX#31-safe (ASCII) identifier derived from any value. */
-export function toIdentifier(raw, fallback = 'id') {
-  const s = slug(raw, 40) || fallback;
-  return /^[a-z_]/i.test(s) ? s : `_${s}`;
-}
-
-/** Surface id from an external id: keeps it readable, appends a hash when characters were replaced. */
-export function surfaceIdFor(prefix, raw) {
-  const src = String(raw ?? '');
-  let core = stripMarks(src).replace(/[^A-Za-z0-9_]+/g, '_').slice(0, 80);
-  if (core !== src || !core) core = `${core}_${hash36(src)}`;
-  return `${prefix}_${core}`;
-}
-
-// ---------------------------------------------------------------------------
-// Small helpers
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (v == null ? '' : String(v));
@@ -124,84 +76,6 @@ function commandText(cmd) {
   return str(cmd);
 }
 
-const bind = (path) => ({ '@path': path });
-const requiredCheck = (path, message) => ({ condition: { '@call': 'required', args: { value: bind(path) } }, message });
-
-function readPointer(obj, path) {
-  if (!path || path === '/') return obj;
-  let cur = obj;
-  for (const raw of path.split('/').slice(1)) {
-    const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (cur == null || typeof cur !== 'object') return undefined;
-    cur = cur[key];
-  }
-  return cur;
-}
-
-/** The surface data model an action may carry (`action.dataModel`), in either the flat or `{surfaces:{id:…}}` form. */
-function modelOf(action) {
-  let dm = action && action.dataModel;
-  if (isObj(dm) && isObj(dm.surfaces) && action.surfaceId && isObj(dm.surfaces[action.surfaceId])) dm = dm.surfaces[action.surfaceId];
-  return isObj(dm) ? dm : {};
-}
-
-/** Value for a context key, falling back to the data model path (also when the binding came back unresolved). */
-function pick(action, ctxKey, path) {
-  const ctx = action && action.context;
-  if (isObj(ctx) && Object.prototype.hasOwnProperty.call(ctx, ctxKey)) {
-    const v = ctx[ctxKey];
-    if (v !== undefined && !(isObj(v) && typeof v['@path'] === 'string')) return v;
-    if (isObj(v) && typeof v['@path'] === 'string') return readPointer(modelOf(action), v['@path']);
-  }
-  return readPointer(modelOf(action), path);
-}
-
-// ---------------------------------------------------------------------------
-// Component tree builder: keeps insertion order (root first, parents before
-// children) and guarantees unique ids.
-
-class Tree {
-  constructor() { this.components = []; this.ids = new Set(); }
-
-  add(comp, parent) {
-    const base = comp.id;
-    let id = base;
-    for (let n = 2; this.ids.has(id); n++) id = `${base}_${n}`;
-    comp.id = id;
-    this.ids.add(id);
-    this.components.push(comp);
-    if (parent) parent.children.push(id);
-    return comp;
-  }
-
-  column(id, parent) { return this.add({ id, component: 'Column', children: [] }, parent); }
-
-  text(id, text, parent, variant) {
-    const c = { id, component: 'Text', text: str(text) };
-    if (variant) c.variant = variant;
-    return this.add(c, parent);
-  }
-
-  button(id, label, parent, { name, context, primary = false, tone = null, checks = null }) {
-    const btn = { id, component: 'Button', child: '', variant: primary ? 'primary' : 'default', action: { event: { name, context: context || {} } } };
-    if (checks && checks.length) btn['@checks'] = checks;
-    if (tone) btn['@metadata'] = { tone };
-    this.add(btn, parent);
-    btn.child = this.text(`${btn.id}_label`, label, null).id;
-    return btn;
-  }
-}
-
-function surfaceMessages(surfaceId, dataModel, components) {
-  return [
-    { version: A2UI_VERSION, createSurface: { surfaceId, catalogId: BASIC_CATALOG_ID, sendDataModel: true, dataModel } },
-    { version: A2UI_VERSION, updateComponents: { surfaceId, components } },
-  ];
-}
-
-// ---------------------------------------------------------------------------
-// Questions
-
 function normQuestions(questions, { defaultFreeText = false } = {}) {
   return (Array.isArray(questions) ? questions : []).map((q, i) => {
     if (!isObj(q)) q = { question: str(q) };
@@ -221,104 +95,85 @@ function normQuestions(questions, { defaultFreeText = false } = {}) {
       multi: !!(q.multiSelect ?? q.multi_select),
       secret: !!(q.secret ?? q.isSecret),
       freeText: options.length === 0 || (ft == null ? defaultFreeText : !!ft),
-      choicePath: `/answers/${key}/choice`,
-      textPath: `/answers/${key}/text`,
       choiceCtx: `${key}_choice`,
       textCtx: `${key}_text`,
     };
   });
 }
 
-/** Mapping from the generated question key (data model / component prefix) back to the original question id. */
-export function questionMap(questions) {
-  return Object.fromEntries(normQuestions(questions).map((q) => [q.key, q.id]));
-}
-
-function addQuestions(tree, parent, qs, dataModel) {
-  const answers = (dataModel.answers = {});
-  const context = {};
-  const checks = [];
-  for (const q of qs) {
-    const box = tree.column(q.key, parent);
-    if (q.header) tree.text(`${q.key}_header`, md(q.header), box, 'caption');
-    if (q.question) tree.text(`${q.key}_question`, q.question, box);
-    const slot = (answers[q.key] = {});
-    if (q.options.length) {
-      slot.choice = [];
-      tree.add({
-        id: `${q.key}_choice`,
-        component: 'ChoicePicker',
-        variant: q.multi ? 'multipleSelection' : 'mutuallyExclusive',
-        options: q.options.map((o) => ({ label: o.description ? `${o.label} — ${short(o.description, 300)}` : o.label, value: o.label })),
-        value: bind(q.choicePath),
-        '@accessibility': { label: short(q.header || q.question || q.id, 80) },
-      }, box);
-      context[q.choiceCtx] = bind(q.choicePath);
-      if (!q.freeText) checks.push(requiredCheck(q.choicePath, `Escolha uma opção: ${short(q.header || q.question || q.id, 80)}`));
-    }
-    if (q.freeText) {
-      slot.text = '';
-      const other = q.options.length > 0;
-      tree.add({
-        id: `${q.key}_text`,
-        component: 'TextField',
-        label: other ? 'Outra resposta' : 'Resposta',
-        value: bind(q.textPath),
-        variant: q.secret ? 'obscured' : other ? 'shortText' : 'longText',
-        placeholder: q.secret ? 'Valor secreto' : other ? 'Digite outra resposta (opcional)…' : 'Digite sua resposta…',
-      }, box);
-      context[q.textCtx] = bind(q.textPath);
-    }
-  }
-  return { context, checks };
-}
-
 function collectAnswers(action, qs) {
-  const out = {};
+  const entries = [];
   for (const q of qs) {
     const list = [];
-    for (const v of toArray(pick(action, q.choiceCtx, q.choicePath))) {
+    for (const v of toArray(action.context?.[q.choiceCtx])) {
       const s = str(v);
       if (s !== '' && !list.includes(s)) list.push(s);
     }
-    const raw = pick(action, q.textCtx, q.textPath);
+    const raw = action.context?.[q.textCtx];
     const t = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.join(', ') : str(raw);
     if (t.trim()) {
       const v = q.secret ? t : t.trim();
       if (!list.includes(v)) list.push(v);
     }
-    out[q.id] = list;
+    entries.push([q.id, list]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 
-/**
- * Questions (workspace_ui ask_user, AskUserQuestion…) → A2UI messages.
- * questions: [{ id, header?, question, options?: [{label, description?}], multiSelect?|multi_select?,
- *               allowFreeText?|allow_free_text?, secret? }]
- */
-export function questionsToA2UI({ surfaceId, title, questions, submitLabel = 'Enviar', cancelLabel = null } = {}) {
-  const sid = surfaceId ? String(surfaceId) : 'ask';
-  const tree = new Tree();
-  const dataModel = {};
-  const root = tree.column('root', null);
-  if (title) tree.text('title', `**${md(title)}**`, root);
-  const qs = normQuestions(questions);
-  const { context, checks } = addQuestions(tree, root, qs, dataModel);
-  const row = tree.add({ id: 'actions', component: 'Row', children: [] }, root);
-  tree.button('submit_btn', submitLabel || 'Enviar', row, { name: 'submit', context, primary: true, checks });
-  if (cancelLabel) tree.button('cancel_btn', cancelLabel, row, { name: 'cancel', context: {} });
-  return surfaceMessages(sid, dataModel, tree.components);
-}
-
-/** The user's action on a questions surface → `{ [originalQuestionId]: string[] }`, or null when cancelled. */
 export function answersFromAction(action, questions) {
   if (!action || action.name === 'cancel') return null;
   return collectAnswers(action, normQuestions(questions));
 }
 
-// ---------------------------------------------------------------------------
-// Elicitation forms (JSON Schema object, MCP elicitation subset)
+function form(title, build) {
+  const statements = [];
+  const fields = [];
+  const actions = [];
+  const rules = [];
+  const append = (target, component, args) => {
+    const ref = `item${statements.length}`;
+    statements.push(`${ref} = ${component}(${args.map((arg) => JSON.stringify(arg)).join(', ')})`);
+    target.push(ref);
+  };
+  build({
+    field: (component, ...args) => append(fields, component, args),
+    details: (text, caption = false) => append(fields, 'Details', [text, caption]),
+    submit: (label, name, style) => append(actions, 'Submit', [label, name, style]),
+    check: (field, matches, message) => rules.push({ field, matches, message }),
+  });
+  const root = `root = Form(${JSON.stringify(str(title))}, [${fields.join(', ')}], [${actions.join(', ')}])`;
+  return {
+    source: [root, ...statements].join('\n'),
+    validate: (name, getValue) => NEGATIVE.has(name)
+      ? [] : rules.filter((rule) => !rule.matches(getValue(rule.field))).map((rule) => rule.message),
+  };
+}
+
+function addQuestions(ui, questions) {
+  for (const q of questions) {
+    if (q.header) ui.details(md(q.header), true);
+    if (q.question) ui.details(q.question);
+    if (q.options.length) {
+      const label = short(q.header || q.question || q.id, 80);
+      const options = q.options.map((o) => [o.label, o.label, short(o.description, 300)]);
+      ui.field('ChoiceGroup', q.choiceCtx, label, options, [], q.multi, true);
+      if (!q.freeText) ui.check(q.choiceCtx, (value) => toArray(value).length > 0, `Escolha uma opção: ${label}`);
+    }
+    if (q.freeText) {
+      const other = q.options.length > 0;
+      ui.field('InputField', q.textCtx, other ? 'Outra resposta' : 'Resposta', '',
+        q.secret ? 'password' : other ? 'text' : 'textarea',
+        q.secret ? 'Valor secreto' : other ? 'Digite outra resposta (opcional)…' : 'Digite sua resposta…');
+    }
+  }
+}
+
+export function questionsToOpenUi({ title = '', questions }) {
+  return form(title, (ui) => {
+    addQuestions(ui, normQuestions(questions));
+    ui.submit('Enviar', 'submit', 'primary');
+  });
+}
 
 function enumOptions(s) {
   if (!isObj(s)) return null;
@@ -358,7 +213,6 @@ function schemaFields(schema) {
       required: required.has(name),
       label: str(s.title || name),
       description: str(s.description).trim(),
-      path: `/values/${key}`,
     };
   });
 }
@@ -383,65 +237,40 @@ function numberHint(s, integer) {
   return parts.length ? parts.join(', ') : 'Número';
 }
 
-function addSchemaForm(tree, parent, fields, dataModel) {
-  const values = (dataModel.values = {});
-  const context = {};
-  const checks = [];
-  for (const f of fields) {
-    values[f.key] = initialValue(f);
-    context[f.key] = bind(f.path);
-    const label = f.required && f.kind !== 'boolean' ? `${f.label} *` : f.label;
-    const s = f.schema;
-    let comp;
-    switch (f.kind) {
-      case 'boolean':
-        comp = { id: f.key, component: 'CheckBox', label, value: bind(f.path) };
-        break;
-      case 'enum':
-      case 'multi':
-        comp = {
-          id: f.key, component: 'ChoicePicker', label,
-          variant: f.kind === 'multi' ? 'multipleSelection' : 'mutuallyExclusive',
-          options: f.options.map((o) => ({ label: o.label, value: o.value })),
-          value: bind(f.path),
-        };
-        break;
-      case 'date':
-      case 'datetime':
-        comp = { id: f.key, component: 'DateTimeInput', label, value: bind(f.path), enableDate: true, enableTime: f.kind === 'datetime' };
-        break;
-      case 'number':
-        comp = { id: f.key, component: 'TextField', label, value: bind(f.path), variant: 'number', placeholder: numberHint(s, f.integer) };
-        break;
-      case 'list':
-        comp = { id: f.key, component: 'TextField', label, value: bind(f.path), variant: 'longText', placeholder: 'Um item por linha' };
-        break;
-      default:
-        comp = {
-          id: f.key, component: 'TextField', label, value: bind(f.path),
-          variant: (s.maxLength ?? 0) > 200 ? 'longText' : 'shortText',
-        };
-        if (s.format === 'email') comp.placeholder = 'nome@exemplo.com';
-        else if (s.format === 'uri') comp.placeholder = 'https://…';
-    }
-    tree.add(comp, parent);
-    if (f.description) tree.text(`${f.key}_help`, md(f.description), parent, 'caption');
+function parseNumber(value) {
+  const text = str(value).trim().replace(/\s+/g, '');
+  const normalized = text.includes(',') ? text.replace(/\./g, '').replace(',', '.') : text;
+  return normalized ? Number(normalized) : NaN;
+}
 
-    if (f.required && f.kind !== 'boolean') checks.push(requiredCheck(f.path, `Preencha “${short(f.label, 60)}”`));
+function addSchemaForm(ui, fields) {
+  for (const f of fields) {
+    const s = f.schema;
+    const label = f.required && f.kind !== 'boolean' ? `${f.label} *` : f.label;
+    const initial = initialValue(f);
+    if (f.kind === 'boolean') ui.field('Toggle', f.key, label, initial);
+    else if (f.options) ui.field('ChoiceGroup', f.key, label, f.options.map((o) => [o.label, o.value, '']), initial, f.kind === 'multi');
+    else {
+      const multiline = f.kind === 'list' || (s.maxLength ?? 0) > 200;
+      const kinds = { number: 'decimal', date: 'date', datetime: 'datetime-local' };
+      const hints = { number: numberHint(s, f.integer), list: 'Um item por linha' };
+      ui.field('InputField', f.key, label, initial, kinds[f.kind] ?? (multiline ? 'textarea' : 'text'),
+        hints[f.kind] ?? (s.format === 'email' ? 'nome@exemplo.com' : s.format === 'uri' ? 'https://…' : ''));
+    }
+    if (f.description) ui.details(md(f.description), true);
+    if (f.required && f.kind !== 'boolean') ui.check(f.key, (v) => Array.isArray(v) ? v.length > 0 : str(v).trim() !== '',
+      `Preencha “${short(f.label, 60)}”`);
     if (f.kind === 'text') {
-      if (f.required && s.format === 'email') {
-        checks.push({ condition: { '@call': 'email', args: { value: bind(f.path) } }, message: `E-mail inválido em “${short(f.label, 60)}”` });
-      }
-      const args = { value: bind(f.path) };
-      if (Number.isInteger(s.maxLength) && s.maxLength >= 0) args.max = s.maxLength;
-      if (f.required && Number.isInteger(s.minLength) && s.minLength > 0) args.min = s.minLength;
-      if ('min' in args || 'max' in args) {
-        const range = 'min' in args && 'max' in args ? `entre ${args.min} e ${args.max}` : 'min' in args ? `ao menos ${args.min}` : `no máximo ${args.max}`;
-        checks.push({ condition: { '@call': 'length', args }, message: `“${short(f.label, 60)}” deve ter ${range} caracteres` });
-      }
+      if (f.required && s.format === 'email') ui.check(f.key, (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str(v).trim()),
+        `E-mail inválido em “${short(f.label, 60)}”`);
+      const min = f.required && Number.isInteger(s.minLength) && s.minLength > 0 ? s.minLength : 0;
+      const max = Number.isInteger(s.maxLength) && s.maxLength >= 0 ? s.maxLength : Infinity;
+      if (min || Number.isFinite(max)) ui.check(f.key, (v) => {
+        const n = [...str(v)].length;
+        return (!n && !f.required) || (n >= min && n <= max);
+      }, `Quantidade de caracteres inválida em “${short(f.label, 60)}”`);
     }
   }
-  return { context, checks };
 }
 
 function rawOf(options, value) {
@@ -450,18 +279,16 @@ function rawOf(options, value) {
 }
 
 function collectValues(action, fields) {
-  const out = {};
+  const entries = [];
   for (const f of fields) {
-    const raw = pick(action, f.key, f.path);
+    const raw = action.context?.[f.key];
     let v;
     switch (f.kind) {
       case 'boolean':
         v = raw === true || raw === 'true';
         break;
       case 'number': {
-        let s = str(Array.isArray(raw) ? raw[0] : raw).trim().replace(/\s+/g, '');
-        if (/^[-+]?\d+,\d+$/.test(s)) s = s.replace(',', '.'); // "1,5" (pt-BR)
-        const n = s === '' ? NaN : Number(s);
+        const n = parseNumber(raw);
         v = Number.isFinite(n) ? (f.integer ? Math.round(n) : n) : undefined;
         break;
       }
@@ -486,33 +313,10 @@ function collectValues(action, fields) {
         v = s.trim() === '' ? undefined : s;
       }
     }
-    if (v !== undefined) out[f.name] = v;
+    if (v !== undefined) entries.push([f.name, v]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
-
-/** JSON-Schema object (MCP elicitation) → A2UI form messages; the submit button fires action `submit`. */
-export function schemaToA2UI(schema, { surfaceId, title, submitLabel = 'Enviar', cancelLabel = null } = {}) {
-  const sid = surfaceId ? String(surfaceId) : 'form';
-  const tree = new Tree();
-  const dataModel = {};
-  const root = tree.column('root', null);
-  if (title) tree.text('title', `**${md(title)}**`, root);
-  const { context, checks } = addSchemaForm(tree, root, schemaFields(schema), dataModel);
-  const row = tree.add({ id: 'actions', component: 'Row', children: [] }, root);
-  tree.button('submit_btn', submitLabel || 'Enviar', row, { name: 'submit', context, primary: true, checks });
-  if (cancelLabel) tree.button('cancel_btn', cancelLabel, row, { name: 'cancel', context: {} });
-  return surfaceMessages(sid, dataModel, tree.components);
-}
-
-/** The user's action on a schema form → values typed per schema (empty optional fields omitted), or null when cancelled. */
-export function valuesFromAction(action, schema) {
-  if (!action || action.name === 'cancel') return null;
-  return collectValues(action, schemaFields(schema));
-}
-
-// ---------------------------------------------------------------------------
-// Permission requests
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
@@ -653,44 +457,20 @@ function permissionDetail(p) {
   return { title, body, captions };
 }
 
-/** Normalized provider `permission` event → A2UI messages (surface id derived from requestId). */
-export function permissionToA2UI(p) {
-  p = isObj(p) ? p : {};
-  const surfaceId = surfaceIdFor('perm', p.requestId ?? '');
-  const tree = new Tree();
-  const dataModel = {};
-  const root = tree.column('root', null);
-
-  const { title, body, captions } = permissionDetail(p);
-  if (title) tree.text('title', md(short(title, 500)), root);
-  if (body) tree.text('detail', body, root);
-  captions.forEach((c, i) => tree.text(`note${i}`, c, root, 'caption'));
-  if (p.reason) {
-    const reason = typeof p.reason === 'string' ? p.reason : json(p.reason);
-    if (reason.trim()) tree.text('reason', `Motivo: ${md(short(reason, 1000))}`, root, 'caption');
-  }
-  const sug = suggestionText(p.suggestions);
-  if (sug && (p.options || []).some((o) => o && o.id === 'always')) tree.text('suggestion', `Regra sugerida: ${codeSpan(sug)}`, root, 'caption');
-
-  let form = { context: {}, checks: [] };
-  if (p.permKind === 'question') form = addQuestions(tree, root, permQuestions(p), dataModel);
-  else if (p.permKind === 'elicitation') form = addSchemaForm(tree, root, schemaFields(p.schema), dataModel);
-
-  const options = (Array.isArray(p.options) ? p.options : []).filter((o) => isObj(o) && o.id != null);
-  if (options.length) {
-    const row = tree.add({ id: 'actions', component: 'Row', children: [] }, root);
-    options.forEach((o, i) => {
-      const id = String(o.id);
-      tree.button(`btn${i}_${slug(id, 24) || 'opcao'}`, str(o.label) || id, row, {
-        name: id,
-        context: { ...form.context },
-        primary: o.style === 'primary',
-        tone: o.style === 'danger' ? 'danger' : null,
-        checks: NEGATIVE.has(id) ? null : form.checks.slice(),
-      });
-    });
-  }
-  return surfaceMessages(surfaceId, dataModel, tree.components);
+export function permissionToOpenUi(permission) {
+  return form('', (ui) => {
+    const { title, body, captions } = permissionDetail(permission);
+    if (title) ui.details(md(short(title, 500)));
+    if (body) ui.details(body);
+    for (const caption of captions) ui.details(caption, true);
+    if (permission.reason) ui.details(`Motivo: ${md(short(typeof permission.reason === 'string' ? permission.reason : json(permission.reason), 1000))}`, true);
+    const options = (permission.options ?? []).filter((option) => option?.id != null);
+    const suggestion = suggestionText(permission.suggestions);
+    if (suggestion && options.some((option) => option.id === 'always')) ui.details(`Regra sugerida: ${codeSpan(suggestion)}`, true);
+    if (permission.permKind === 'question') addQuestions(ui, permQuestions(permission));
+    if (permission.permKind === 'elicitation') addSchemaForm(ui, schemaFields(permission.schema));
+    for (const option of options) ui.submit(option.label || String(option.id), String(option.id), option.style || 'secondary');
+  });
 }
 
 /**

@@ -1,6 +1,5 @@
 'use strict';
-// workspace_ui: a dependency-free MCP server (stdio) that lets the agent show
-// interactive UI to the user of Meu Workspace and get the answer back.
+// workspace_ui: a dependency-free MCP server (stdio) for questions in the current workspace.
 //
 // Spawned by the claude / codex CLIs with the spec from UiBridge.mcpServerSpec():
 //   <electron.exe|node> workspace-ui-mcp.js   (ELECTRON_RUN_AS_NODE=1)
@@ -14,38 +13,11 @@
 // ---------------------------------------------------------------------------
 // Texts shown to the model. Edit freely; nothing else depends on the wording.
 // ---------------------------------------------------------------------------
-const DESCRIPTIONS = {
-  instructions: [
-    'workspace_ui lets you show interactive UI to the user of Meu Workspace (the IDE you are running in) and receive their response as the tool result.',
-    'Use ask_user for clarifying questions, choosing between alternatives and confirmations. Use render_ui when a richer interface helps: forms with several fields, previews, comparisons, tables or small dashboards, described as A2UI messages.',
-    'Results are JSON text with a "status" field: "submitted" (the user answered; see "answers" or "action"), "dismissed" (the user closed the UI without answering), "timeout" (no answer in time) or "shown" (display-only render_ui).',
-    'On "dismissed" or "timeout" do not immediately ask the same thing again: continue with a sensible default or ask in plain text.',
-    'Ask everything you need in one call rather than many sequential calls.',
-  ].join('\n'),
-
-  render_ui: [
-    'Render an interactive UI surface for the user inside the Meu Workspace IDE, described with A2UI v1.0 (Agent-to-User Interface, a2ui.org), and by default wait for the user to act on it. For plain questions or choosing among options, prefer ask_user.',
-    '',
-    '`messages` is an ordered array of A2UI v1.0 agent-to-renderer messages. Each has "version":"1.0" and one of: createSurface {surfaceId, catalogId?, dataModel?, components?}, updateComponents {surfaceId, components}, updateDataModel {surfaceId, path (JSON Pointer), value}, deleteSurface {surfaceId}.',
-    'Components are a FLAT list: {"id", "component":"<Type>", ...props}. Exactly one has id "root"; list root first and parents before children. Ids are identifiers (letters, digits, underscore). Children: "child":"id" or "children":["a","b"] (or a template {"componentId","path"} over an array).',
-    'Basic catalog: Text{text (Markdown, use # for headings), variant caption|body}, Image{url}, Icon{name}, Row/Column{children, justify, align}, List{children, direction}, Card{child}, Tabs{tabs:[{title,child}]}, Modal{trigger,content}, Divider, Button{child (a Text id), action, variant default|primary|borderless}, TextField{label, value, placeholder, variant shortText|longText|number|obscured}, CheckBox{label, value}, ChoicePicker{label, options:[{label,value}], value (string array), variant mutuallyExclusive|multipleSelection}, Slider{min,max,value}, DateTimeInput{label, value, enableDate, enableTime}.',
-    'Values are literals or bindings {"@path":"/form/name"}; inputs write their value into the data model at that path. "@checks":[{"condition":{"@call":"required","args":{"value":{"@path":"/form/name"}}},"message":"..."}] disables a Button until satisfied.',
-    'A Button sends data back with "action":{"event":{"name":"submit","context":{"name":{"@path":"/form/name"}}}}.',
-    '',
-    'Example (one surface, one field, one button):',
-    '[{"version":"1.0","createSurface":{"surfaceId":"f1","dataModel":{"form":{"name":""}},"components":[{"id":"root","component":"Column","children":["t","name","ok"]},{"id":"t","component":"Text","text":"## Novo projeto"},{"id":"name","component":"TextField","label":"Nome","value":{"@path":"/form/name"}},{"id":"ok","component":"Button","child":"ok_label","variant":"primary","action":{"event":{"name":"create","context":{"name":{"@path":"/form/name"}}}}},{"id":"ok_label","component":"Text","text":"Criar"}]}}]',
-    '',
-    'Result (JSON text): {"status":"submitted","action":{"name","surfaceId","sourceComponentId","context"},"dataModel":{...}} when the user presses a button; {"status":"dismissed"} if they close it; {"status":"timeout"}; {"status":"error","errors":[...]} if the surface is invalid — fix it and call again. With wait_for_action=false it returns {"status":"shown"} immediately (display-only).',
-    'Write user-facing text in the user\'s language.',
-  ].join('\n'),
-
-  ask_user: [
-    'Ask the user one or more structured questions in the Meu Workspace IDE and wait for the answers.',
-    'Each question needs a unique `id` and the `question` text; `header` is an optional very short label (a few words). Give `options` (each with a `label` and an optional `description`) when there is a known set of choices; set multi_select=true to allow choosing several; set allow_free_text=true to also let the user type their own answer. A question without options is answered with free text.',
-    'Returns {"status":"submitted","answers":{"<id>":["<chosen label or typed text>", ...]}} (one array of strings per question), or {"status":"dismissed"} if the user closed the dialog, or {"status":"timeout"}.',
-    'Ask all related questions in a single call.',
-  ].join('\n'),
-};
+const DESCRIPTION = [
+  'Ask the user in this workspace for a decision or missing information. Waits for a reply. Group related questions.',
+  'Offer choices when useful. Without options, the user answers in free text.',
+  'Returns submitted with answer arrays keyed by question ID, dismissed, or timeout. After dismissal or timeout, continue if possible without repeating the question.',
+].join(' ');
 
 const SERVER_INFO = { name: 'workspace_ui', version: '0.1.0' };
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -56,24 +28,9 @@ const TIMEOUT_DESCRIPTION = `How long to wait for the user, in seconds (default 
 
 const TOOLS = [
   {
-    name: 'render_ui',
-    title: 'Show interactive UI',
-    description: DESCRIPTIONS.render_ui,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Short title shown above the surface.' },
-        messages: { type: 'array', items: { type: 'object' }, description: 'A2UI server-to-client messages, in order' },
-        wait_for_action: { type: 'boolean', default: true, description: 'Wait for the user to act (default true). false = display only, returns immediately.' },
-        timeout_seconds: { type: 'number', description: TIMEOUT_DESCRIPTION },
-      },
-      required: ['messages'],
-    },
-  },
-  {
     name: 'ask_user',
     title: 'Ask the user',
-    description: DESCRIPTIONS.ask_user,
+    description: DESCRIPTION,
     inputSchema: {
       type: 'object',
       properties: {
@@ -95,8 +52,8 @@ const TOOLS = [
                   required: ['label'],
                 },
               },
-              multi_select: { type: 'boolean' },
-              allow_free_text: { type: 'boolean' },
+              multi_select: { type: 'boolean', description: 'Allow multiple choices.' },
+              allow_free_text: { type: 'boolean', description: 'Offer a typed answer alongside the choices.' },
             },
             required: ['id', 'question'],
           },
@@ -120,30 +77,6 @@ function maybeParse(value) {
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const nonEmptyString = (v) => typeof v === 'string' && v.trim() !== '';
-
-function validateCommon(args) {
-  if (args.title !== undefined && typeof args.title !== 'string') return '`title` must be a string.';
-  if (args.timeout_seconds !== undefined && args.timeout_seconds !== null
-    && !(typeof args.timeout_seconds === 'number' && Number.isFinite(args.timeout_seconds) && args.timeout_seconds > 0)) {
-    return '`timeout_seconds` must be a positive number of seconds.';
-  }
-  return null;
-}
-
-function validateRenderUi(args) {
-  const messages = maybeParse(args.messages);
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return { error: '`messages` is required: a non-empty array of A2UI server-to-client message objects, in order.' };
-  }
-  const bad = messages.findIndex((m) => !isObj(m));
-  if (bad >= 0) return { error: `messages[${bad}] must be a JSON object (an A2UI message).` };
-  if (args.wait_for_action !== undefined && typeof args.wait_for_action !== 'boolean') {
-    return { error: '`wait_for_action` must be a boolean.' };
-  }
-  const common = validateCommon(args);
-  if (common) return { error: common };
-  return { messages };
-}
 
 function validateAskUser(args) {
   const questions = maybeParse(args.questions);
@@ -172,8 +105,10 @@ function validateAskUser(args) {
       if (q[flag] !== undefined && typeof q[flag] !== 'boolean') return { error: `${at}.${flag} must be a boolean.` };
     }
   }
-  const common = validateCommon(args);
-  if (common) return { error: common };
+  if (args.title !== undefined && typeof args.title !== 'string') return { error: '`title` must be a string.' };
+  if (args.timeout_seconds != null && !(Number.isFinite(args.timeout_seconds) && args.timeout_seconds > 0)) {
+    return { error: '`timeout_seconds` must be a positive number of seconds.' };
+  }
   return { questions };
 }
 
@@ -223,42 +158,40 @@ function toolError(text) {
   return { content: [{ type: 'text', text }], isError: true };
 }
 
-async function callTool(name, rawArgs, signal) {
+async function askUser(rawArgs, signal) {
   const args = isObj(rawArgs) ? rawArgs : {};
-  const v = name === 'render_ui' ? validateRenderUi(args) : validateAskUser(args);
-  if (v.error) return toolError(`Invalid arguments for ${name}: ${v.error}`);
+  const v = validateAskUser(args);
+  if (v.error) return toolError(`Invalid arguments for ask_user: ${v.error}`);
 
   const seconds = typeof args.timeout_seconds === 'number' ? args.timeout_seconds : DEFAULT_TIMEOUT_SECONDS;
   const payload = {
     sessionId: process.env.MW_SESSION_ID || '',
-    tool: name,
-    title: typeof args.title === 'string' ? args.title : undefined,
-    wait: name === 'render_ui' ? args.wait_for_action !== false : true,
+    tool: 'ask_user',
+    title: args.title,
+    questions: v.questions,
     timeoutMs: seconds * 1000,
   };
-  if (name === 'render_ui') payload.messages = v.messages;
-  else payload.questions = v.questions;
 
   const size = Buffer.byteLength(JSON.stringify(payload));
   if (size > MAX_PAYLOAD_BYTES) {
-    return toolError(`The ${name} payload is ${Math.round(size / 1024)} KB; the limit is ${MAX_PAYLOAD_BYTES / 1024} KB. Send a smaller UI.`);
+    return toolError(`The ask_user payload is ${Math.round(size / 1024)} KB; the limit is ${MAX_PAYLOAD_BYTES / 1024} KB. Send fewer or shorter questions.`);
   }
 
   // The bridge clamps the wait to 6 h; never give up on our side before it does.
-  const timeoutMs = payload.wait ? Math.min(seconds * 1000, 6 * 3600 * 1000) + 30 * 1000 : 30 * 1000;
+  const timeoutMs = Math.min(seconds * 1000, 6 * 3600 * 1000) + 30 * 1000;
   let reply;
   try {
     reply = await postToBridge(payload, { timeoutMs: Math.max(timeoutMs, 35 * 1000), signal });
   } catch (e) {
     if (signal && signal.aborted) throw e;
     const reason = e && e.code === 'ECONNREFUSED'
-      ? 'Could not reach Meu Workspace (connection refused). The app may have been closed.'
-      : `Could not reach Meu Workspace: ${e && e.message ? e.message : e}`;
-    return toolError(`${name} failed. ${reason}`);
+      ? 'Could not reach the current workspace (connection refused).'
+      : `Could not reach the current workspace: ${e && e.message ? e.message : e}`;
+    return toolError(`ask_user failed. ${reason}`);
   }
   if (reply.status !== 200 || !reply.json) {
     const detail = reply.json && reply.json.error ? reply.json.error : reply.text.slice(0, 300);
-    return toolError(`${name} failed: the workspace UI bridge answered HTTP ${reply.status}${detail ? ` (${detail})` : ''}.`);
+    return toolError(`ask_user failed: the workspace UI bridge answered HTTP ${reply.status}${detail ? ` (${detail})` : ''}.`);
   }
   return { content: [{ type: 'text', text: JSON.stringify(reply.json) }], isError: false };
 }
@@ -285,7 +218,6 @@ async function handleRequest(msg) {
         protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : DEFAULT_PROTOCOL,
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO,
-        instructions: DESCRIPTIONS.instructions,
       };
     }
     case 'ping':
@@ -294,14 +226,14 @@ async function handleRequest(msg) {
       return { tools: TOOLS };
     case 'tools/call': {
       const name = params.name;
-      if (!TOOLS.some((t) => t.name === name)) {
+      if (name !== 'ask_user') {
         throw Object.assign(new Error(`Unknown tool: ${String(name)}`), { rpcCode: -32602 });
       }
       const key = JSON.stringify(id);
       const controller = new AbortController();
       inflight.set(key, controller);
       try {
-        return await callTool(name, params.arguments, controller.signal);
+        return await askUser(params.arguments, controller.signal);
       } finally {
         if (inflight.get(key) === controller) inflight.delete(key);
       }
@@ -381,4 +313,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { DESCRIPTIONS, TOOLS, SERVER_INFO, SUPPORTED_PROTOCOLS, validateRenderUi, validateAskUser };
+module.exports = { TOOLS, SERVER_INFO, SUPPORTED_PROTOCOLS, validateAskUser };

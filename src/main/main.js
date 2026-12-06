@@ -171,7 +171,7 @@ function sendToWindow(channel, payload) {
 }
 
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
-const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'git:discard', 'git:undoDiscard', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
+const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'history:transfer', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'git:discard', 'git:undoDiscard', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
 
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
@@ -306,6 +306,21 @@ function registerIpc() {
     history.invalidate();
     return meta;
   });
+  const transfers = new Map();
+  handle('history:transfer', async (id, provider, options) => {
+    const source = sessions.metas.get(id);
+    if (!source?.nativeId) throw new Error('A sessão de origem ainda não tem histórico salvo pelo CLI.');
+    const key = `${id}:${provider}`;
+    if (transfers.has(key)) return transfers.get(key);
+    const title = `Continuação de ${source.title}`.slice(0, 100);
+    const pending = history.transfer(source, provider, title).then(({ nativeId, transcript }) => {
+      const meta = sessions.createImported({ provider, nativeId, cwd: source.cwd, title, transferredFrom: source.provider }, transcript, options);
+      history.invalidate();
+      return meta;
+    });
+    transfers.set(key, pending);
+    try { return await pending; } finally { transfers.delete(key); }
+  });
   // Integrated terminal (node-pty). Output and exit are pushed to the window.
   handle('term:create', (opts) => terminals.create(opts || {}));
   handle('term:write', (id, data) => terminals.write(id, data));
@@ -315,13 +330,18 @@ function registerIpc() {
   handle('projects:add', (folder, name) => projects.add(folder, name));
   handle('projects:update', (id, patch) => projects.update(id, patch));
   handle('projects:remove', (id) => projects.remove(id));
+  handle('planning:change', (target, change) => {
+    if (target?.kind === 'project') return projects.updatePlanningNote(target.id, change);
+    if (target?.kind === 'session') return sessions.updatePlanningNote(target.id, change);
+    throw new Error('Escolha um projeto ou sessão.');
+  });
   // Rename/move a project's folder (or point it at a folder already moved): preview, then do it.
   handle('projects:planMove', (id, target, mode) => mover.plan(id, target, mode));
   handle('projects:move', (id, target, mode, opts) => mover.execute(id, target, mode, opts || {}));
   handle('session:load', (id) => sessions.load(id));
   handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
-  handle('session:steer', (id, text, files) => sessions.steer(id, text, files));
+  handle('session:steer', (id, text, files, messageId) => sessions.steer(id, text, files, messageId));
   handle('session:interrupt', (id) => sessions.interrupt(id));
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));

@@ -5,11 +5,8 @@
 import { lazy, Suspense } from 'react';
 import { Loader2, Plus, RotateCw, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { projectFor } from '@/lib/projects.js';
-import { useApp } from '@/store/app-store';
 import { IconButton } from '@/features/sidebar/IconButton';
-import { selectCurrentFolder } from '@/features/files/file-actions';
-import { loadTerminalRuntime, shellName, terminalProject, useTerms, type TermMeta } from './term-store';
+import { currentTerminalContext, loadTerminalRuntime, selectTerminal, shellName, useProjectTerminals, type TermMeta } from './term-store';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel'));
 
@@ -20,28 +17,14 @@ function TermDot({ t }: { t: TermMeta }) {
   return <span className={cn('size-1.5 shrink-0 rounded-full', cls)} />;
 }
 
-/**
- * The terminals as tabs: first the ones of the project being shown, then (after a thin line, dimmed)
- * the ones of other projects, which keep running too; their project is in the tooltip.
- */
+/** Tabs of the current project. The sidebar menu can navigate to shells in other projects. */
 export function TerminalTabs() {
-  const list = useTerms((s) => s.list);
-  const active = useTerms((s) => s.active);
-  const projects = useApp((s) => s.projects);
-  const folder = useApp(selectCurrentFolder);
-  const here = folder ? projectFor(folder, projects) : null;
-  const projectOf = new Map(list.map((t) => [t.key, terminalProject(t, projects)]));
-  const isHere = (t: TermMeta) => (projectOf.get(t.key)?.id ?? null) === (here?.id ?? null);
-  const mine = list.filter(isHere);
-  const others = list.filter((t) => !isHere(t));
+  const { list, active } = useProjectTerminals();
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
-      {[...mine, ...others].map((t, i) => {
+      {list.map((t) => {
         const ended = t.status === 'exited' || t.status === 'error';
-        const other = i >= mine.length;
-        const proj = projectOf.get(t.key);
         const title = [
-          other ? `Outro projeto: ${proj ? proj.name : 'sem projeto'}` : '',
           `${t.shell || 'terminal'}`,
           t.cwd && `pasta: ${t.cwd}`,
           t.pid && `PID ${t.pid}`,
@@ -49,15 +32,13 @@ export function TerminalTabs() {
           t.error,
         ].filter(Boolean).join('\n');
         return (
-          <div key={t.key} className="flex shrink-0 items-center">
-          {other && i === mine.length && mine.length > 0 && <span className="mx-1 h-4 w-px bg-border" aria-hidden />}
           <div
+            key={t.key}
             title={title}
-            onClick={() => useTerms.setState({ active: t.key })}
+            onClick={() => selectTerminal(t.key)}
             className={cn(
               'group flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 text-xs',
               t.key === active ? 'bg-surface-3 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
-              other && t.key !== active && 'opacity-60',
             )}
           >
             <TermDot t={t} />
@@ -84,7 +65,6 @@ export function TerminalTabs() {
               <X className="size-3" />
             </button>
           </div>
-          </div>
         );
       })}
     </div>
@@ -93,7 +73,10 @@ export function TerminalTabs() {
 
 export function NewTerminalButton() {
   return (
-    <IconButton tip="Novo terminal na pasta da sessão / projeto ativo" onClick={() => loadTerminalRuntime().then((r) => r.newTerminal())}>
+    <IconButton tip="Novo terminal no projeto ativo" onClick={() => {
+      const context = currentTerminalContext();
+      void loadTerminalRuntime().then((r) => r.newTerminal(context));
+    }}>
       <Plus />
     </IconButton>
   );

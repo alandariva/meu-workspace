@@ -16,6 +16,7 @@ import { describeProfile } from '@/features/dialogs/profile-fields';
 import type { ExternalSession, ExternalState, Project, Providers, SessionMeta } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { PlanningNotesBadge, PlanningNotesButton } from '@/features/planning/PlanningNotes';
 import {
   PROVIDERS, PROV_BG, ProviderBadge, ProviderDot, StateDot, ago, fmtNum, fold, fullDate, providerStatus, subfolder, useNow,
 } from './shared';
@@ -141,7 +142,8 @@ function Header({ project }: { project: Project }) {
           {project.path}
         </div>
       </div>
-      <div className="flex shrink-0 gap-1.5 pt-5 @max-[600px]:pt-0">
+      <div className="flex max-w-full flex-wrap gap-1.5 pt-5 @max-[600px]:pt-0">
+        <PlanningNotesButton target={{ kind: 'project', id: project.id }} count={project.planningNotes?.length || 0} />
         <Button size="sm" variant="outline" className="h-7 text-xs" title={`Abrir a pasta do projeto no ${FILE_MANAGER}`} onClick={() => api.openPath(project.path)}>
           <FolderOpen /> Abrir pasta
         </Button>
@@ -355,7 +357,10 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first, action }: { s:
     >
       <ProviderBadge provider={s.provider} className="min-w-14 justify-self-start" />
       <span className="flex min-w-0 flex-col gap-px">
-        <span className="truncate text-foreground">{title}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-foreground">{title}</span>
+          <PlanningNotesBadge count={s.planningNotes?.length || 0} />
+        </span>
         {(sub || branch || model || showState) && (
           <span className={cn('flex min-w-0 text-[11.5px] whitespace-nowrap text-muted-foreground [&>span]:min-w-0 [&>span]:truncate', subSep)}>
             {sub && <span className="text-text-2">↳ {sub}</span>}

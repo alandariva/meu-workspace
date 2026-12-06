@@ -10,6 +10,10 @@ export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api';
 export type CliId = 'claude' | 'codex' | 'gemini';
 export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
 
+export interface PlanningNote { id: string; text: string }
+export interface PlanningTarget { kind: 'project' | 'session'; id: string }
+export type PlanningNoteChange = { text: string } | { id: string; text: string | null };
+
 export interface SessionMeta {
   id: string;
   provider: ProviderId;
@@ -26,12 +30,13 @@ export interface SessionMeta {
   turns?: number;
   costUsd?: number;
   running?: boolean;
-  imported?: { from: ProviderId; nativeId: string; at: number; messages: number | null; fork: boolean };
+  imported?: { from: ProviderId; nativeId: string; at: number; messages: number | null; fork: boolean; transferredFrom?: ProviderId };
   forkOnResume?: boolean;
   forkedFrom?: string;
   /** Archived: out of the sidebar, listed under "Arquivadas" on the project page (null: not archived). */
   archivedAt?: number | null;
   logFile?: string;
+  planningNotes?: PlanningNote[];
   // provider 'api': the API agent this session uses (name/kind copied for display)
   agentId?: string;
   agentName?: string;
@@ -87,6 +92,7 @@ export interface ApiModel { id: string; label: string; contextWindow?: number | 
 
 export interface Project {
   id: string; name: string; path: string; createdAt: number; pinned?: boolean;
+  planningNotes?: PlanningNote[];
   /** Where the folder was before it moved (newest first): the CLIs' history still records them. */
   previousPaths?: string[];
 }
@@ -228,16 +234,21 @@ export interface TurnStats {
 /** A file attached to a prompt (thumb: small data-URL preview for images, made by the main process). */
 export interface Attachment { path: string; name: string; mime: string; size: number; isImage: boolean; thumb?: string }
 /** via: 'steer' = sent with Ctrl+Enter into a running turn; 'queue' = sent from the queue. */
-export interface UserItem { type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli'; attachments?: Attachment[]; via?: 'steer' | 'queue' }
+export interface UserItem {
+  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume';
+  attachments?: Attachment[]; via?: 'steer' | 'queue';
+  delivery?: 'sending' | 'waiting' | 'delivered' | 'new-turn' | 'unconfirmed';
+  deliveredAt?: number;
+}
 
 /** A message waiting for the running turn to end (Enter while the agent works). */
 export interface QueuedMessage { id: string; text: string; attachments?: Attachment[]; ts: number }
 export interface AssistantItem { type: 'assistant'; id: string; ts: number; parts: Part[]; v: number; turnId?: string; stats?: TurnStats }
 export interface NoticeItem { type: 'notice'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; v: number }
-export type UiStatus = 'pending' | 'shown' | 'submitted' | 'dismissed' | 'timeout' | 'cancelled' | 'expired' | 'error';
+export type UiStatus = 'pending' | 'submitted' | 'dismissed' | 'timeout' | 'cancelled' | 'expired' | 'error';
 export interface UiItem {
-  type: 'ui'; id: string; requestId: string; tool: 'render_ui' | 'ask_user'; title: string | null;
-  messages: any[] | null; questions: any[] | null; wait: boolean; status: UiStatus; answer?: string; ts: number; v: number;
+  type: 'ui'; id: string; requestId: string; title: string | null;
+  questions: any[]; status: UiStatus; answer?: string; ts: number; v: number;
 }
 export type Item = UserItem | AssistantItem | NoticeItem | UiItem;
 
@@ -286,6 +297,7 @@ export interface SessionState {
   awaitingTurn: boolean;    // a message was sent and its turn has not started yet
   /** "Continuar quando o limite reiniciar" for this session (off by default); see store/limit-resume.ts. */
   autoResume: boolean;
+  autoResumeText: string;
   /** The last turn was refused by the subscription usage limit: waiting for it to reset. */
   limitWait: LimitWait | null;
   limitResumes: number;     // automatic continuations in a row that hit the limit again
@@ -361,7 +373,10 @@ export interface SessionProfile {
 }
 
 /** What "Nova sessão" opens with. */
-export interface NewSessionPreset { provider?: ProviderId; cwd?: string; agentId?: string; profileId?: string }
+export interface NewSessionPreset {
+  provider?: ProviderId; cwd?: string; agentId?: string; profileId?: string;
+  continuation?: { source: Pick<SessionMeta, 'id' | 'provider' | 'agentId' | 'title' | 'nativeId' | 'cwd'>; draft: string | null };
+}
 
 export interface Settings {
   paths?: Partial<Record<CliId, string>>; defaultCwd?: string | null; recentFolders?: string[];

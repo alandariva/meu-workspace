@@ -1,7 +1,7 @@
 // Above the prompt box while the session's last turn was refused by the subscription usage limit:
 // when it resets and what happens then. With "Continuar quando o limite reiniciar" on (per session,
 // off by default) the app sends the continuation itself (store/limit-resume.ts).
-import { Hourglass, Play, X } from 'lucide-react';
+import { Hourglass, Pencil, Play, X } from 'lucide-react';
 import * as A from '@/store/actions';
 import { MAX_AUTO_RESUMES, resumeDueAt } from '@/store/limit-resume';
 import { isBusy } from '@/store/queue';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { fmtUntil } from '@/lib/format';
 import { useNow } from '@/features/inspector/use-now';
+import { setApp } from '@/store/app-store';
 
 const when = (ts: number) => new Date(ts).toLocaleString('pt-BR', ts - Date.now() > 20 * 3600e3
   ? { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
@@ -40,9 +41,15 @@ export function LimitBanner({ s }: { s: SessionState }) {
         <div className="truncate text-[11.5px] text-muted-foreground">{status}</div>
       </div>
       <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11.5px] text-text-2" title="Vale só para esta sessão">
-        <Switch size="sm" checked={s.autoResume} onCheckedChange={(v) => A.setAutoResume(id, v === true)} aria-label="Continuar quando o limite reiniciar" />
+        <Switch size="sm" checked={s.autoResume} onCheckedChange={(v) => v ? setApp({ autoResumeDialog: id }) : A.setAutoResume(id, false)} aria-label="Continuar quando o limite reiniciar" />
         Continuar sozinha
       </label>
+      {s.autoResume && (
+        <Button type="button" size="icon-xs" variant="ghost" title="Editar mensagem de retomada" aria-label="Editar mensagem de retomada"
+          onClick={() => setApp({ autoResumeDialog: id })}>
+          <Pencil />
+        </Button>
+      )}
       <Button size="xs" variant="ghost" className="text-info" title="Envia agora a mensagem para continuar (pode falhar se o limite ainda não reiniciou)" onClick={() => void A.resumeAfterLimit(id, true)}>
         <Play className="fill-current" /> Continuar agora
       </Button>
