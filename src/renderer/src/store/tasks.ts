@@ -80,13 +80,13 @@ function resync() {
 function taskFinished(t: AppTaskMeta) {
   if (t.kind === 'skills-sync') {
     // The library sync only speaks up when something needs attention.
-    const see = { label: 'Ver', onClick: () => A.openDrawer('tasks') };
+    const see = { label: 'Ver', onClick: () => A.showAppTasks() };
     if (t.status === 'failed') toast.error('Biblioteca de skills: a sincronização falhou', { description: t.summary || undefined, action: see });
     else if (/conflito/.test(t.summary || '')) toast.warning('Biblioteca de skills sincronizada com avisos', { description: t.summary || undefined, action: see });
     return;
   }
   if (t.kind !== 'cli-update' && t.kind !== 'skills') return; // the check reports through onUpdates
-  const opts = { description: t.summary || undefined, action: { label: 'Ver', onClick: () => A.openDrawer('tasks') } };
+  const opts = { description: t.summary || undefined, action: { label: 'Ver', onClick: () => A.showAppTasks() } };
   if (t.status === 'completed') toast.success(`${t.title}: concluída`, opts);
   else if (t.status === 'failed') toast.error(`${t.title}: falhou`, opts);
   else toast.warning(`${t.title}: interrompida`, opts);
@@ -104,7 +104,7 @@ function onUpdates(u: UpdatesState, initial: boolean) {
   const items = Object.values(u.items).filter((i) => !!i);
   const found = items.filter((i) => i.updateAvailable);
   const errors = items.filter((i) => i.error);
-  const see = { label: 'Ver', onClick: () => A.openDrawer('tasks') };
+  const see = { label: 'Ver', onClick: () => A.showAppTasks() };
   if (found.length) {
     toast.message(found.length === 1 ? '1 atualização de CLI disponível' : `${found.length} atualizações de CLI disponíveis`, {
       description: `${found.map((i) => `${i.name} ${i.version} → ${i.latest}`).join(' · ')}. Nada foi instalado.`,
@@ -134,7 +134,7 @@ export const updatesCount = (u: UpdatesState | null) => (u ? Object.values(u.ite
 export async function checkUpdates(reveal = false) {
   try {
     await api.checkUpdates();
-    if (reveal) A.openDrawer('tasks');
+    if (reveal) A.showAppTasks();
   } catch (e: any) { toast.error(`Falha ao verificar atualizações: ${e.message}`); }
 }
 
@@ -142,7 +142,7 @@ export async function checkUpdates(reveal = false) {
 export async function runUpdate(cli: CliId): Promise<boolean> {
   let pf;
   try { pf = await api.updatePreflight(cli); } catch (e: any) { toast.error(e.message); return false; }
-  if (pf.running) { A.openDrawer('tasks'); return true; }
+  if (pf.running) { A.showAppTasks(); return true; }
   if (!pf.command) { toast.error(pf.manual || 'Não há um comando de atualização para esta instalação.'); return false; }
   const note = validationNote(pf.validation, pf.latest);
   const live = pf.liveSessions;
@@ -159,7 +159,7 @@ export async function runUpdate(cli: CliId): Promise<boolean> {
   if (!(await A.confirm(`Atualizar o ${pf.name}?`, text, 'Atualizar', false))) return false;
   try {
     await api.runUpdate(cli);
-    A.openDrawer('tasks');
+    A.showAppTasks();
     return true;
   } catch (e: any) { toast.error(`Falha ao atualizar: ${e.message}`); return false; }
 }

@@ -90,7 +90,7 @@ npm run dist:linux:dir   # só a pasta release/linux-unpacked (mais rápido para
 
 O processo principal do Electron (`src/main`) continua em JavaScript (CommonJS), sem etapa de build.
 
-As pílulas no topo da barra lateral mostram o que foi detectado (verde = instalado e logado). Clique numa delas para ver versão, caminho, conta e para definir um caminho manual do executável.
+No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI com versão e plano, "não instalado" ou "não logado", e os agentes de API. O botão fica quieto enquanto está tudo certo e só ganha uma marca quando algo pede atenção (seta amarela = atualização disponível, ponto amarelo = CLI não logado, ponto vermelho = nenhum agente disponível). Escolha um CLI no menu para ver versão, caminho, conta e para definir um caminho manual do executável.
 
 ## O que aparece na tela
 
@@ -125,7 +125,7 @@ As pílulas no topo da barra lateral mostram o que foi detectado (verde = instal
 - **Local e sem IA:** o índice é um SQLite FTS5 em `search-index.sqlite`, montado numa thread separada. Nada é enviado a modelo algum, e os dados dos CLIs só são lidos. Ele é atualizado quando a busca é aberta: a primeira vez lê todo o histórico (os resultados vão aparecendo), as seguintes só o que mudou. Pode ser apagado com o app fechado; é reconstruído.
 - Limites: textos muito longos são indexados só pelo começo e pelo fim (saídas acima de 16 mil caracteres, por exemplo). Numa sessão já importada vale o que está no chat do app, então o trecho antigo que ficou fora da importação não aparece. Sessões do Gemini criadas fora do app não são lidas.
 
-**Painel da direita** (`Ctrl+I` esconde; a aba escolhida fica salva): tudo que é da sessão ou do projeto aberto. A barra lateral, à esquerda, é o workspace inteiro (projetos e **Atividade**).
+**Painel da direita** (`Ctrl+I` esconde; a aba escolhida fica salva): tudo que é da sessão ou do projeto aberto. A barra lateral, à esquerda, é o workspace inteiro (projetos, **Atividade** e **Tarefas**).
 
 Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não aparece.
 - **Estado**: o que o agente está fazendo, há quanto tempo, e o botão de interromper. Embaixo, uma linha para cada problema: servidor MCP que falhou ou CLI em versão não validada.
@@ -150,11 +150,12 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 **Gaveta inferior (`Ctrl+J`)**
 - **Eventos brutos**: cada linha JSON trocada com o CLI (← entrada, → saída, ! stderr), com filtro, pausa e expansão formatada. A lista acompanha o final, a menos que você role para cima.
 - **Logs**: stderr, hooks, servidores MCP e o comando exato usado para iniciar o CLI.
-- **Terminal** (``Ctrl+` ``): shells reais (PowerShell 7 quando instalado) via node-pty, em abas, abertos na pasta da sessão ou do projeto. Continuam rodando com a gaveta fechada.
+- **Terminal** (``Ctrl+` `` abre a gaveta no terminal e foca; de novo, volta ao que a gaveta mostrava, ou a fecha se estava fechada): shells reais (PowerShell 7 quando instalado) via node-pty, em abas com o tipo de shell (a pasta aparece ao passar o mouse), abertos na pasta da sessão ou do projeto pelo **+**. Continuam rodando com a gaveta fechada ou em outra aba.
+  - **Terminais de outros projetos**: na gaveta, os do projeto à mostra vêm primeiro; os de outros projetos ficam depois de uma linha, esmaecidos (o projeto aparece ao passar o mouse). No topo da barra lateral, o menu **Terminais** mostra quantos terminais estão abertos em todos os projetos (número verde enquanto algum roda) e os lista por projeto, o atual primeiro; escolher um leva ao projeto e o mostra na gaveta. O mesmo menu abre um terminal novo no projeto atual.
   - Copiar: `Ctrl+Shift+C` (ou `Ctrl+C` com texto selecionado). Colar: `Ctrl+V`. O botão direito copia a seleção ou, sem seleção, cola.
   - Com o foco no terminal, só `Ctrl+J`, ``Ctrl+` ``, `Ctrl+K` e `Ctrl+Shift+F` vão para o app; as outras teclas (inclusive `Esc`) vão para o shell.
+  - O atalho pode ser trocado em Configurações → Atalhos ("Abrir ou fechar o terminal").
 - Tudo também vai para um arquivo `.jsonl` por sessão (botão "arquivo de log").
-- **Tarefas**: o que o próprio app executa fora das sessões, como a verificação e a instalação de atualizações dos CLIs. Cada tarefa mostra estado, cronômetro, saída ao vivo e, quando dá, um botão parar. Com a gaveta fechada, a aba mostra um indicador girando enquanto algo roda e quantas atualizações estão disponíveis. Veja [Atualizações dos CLIs](#atualizações-dos-clis).
 
 **IDE**
 - Explorador de arquivos da pasta da sessão (aba **Arquivos** do painel da direita), editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
@@ -270,7 +271,7 @@ Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
 | Anthropic | `POST /v1/messages` (stream, pensamento adaptativo com resumo, `output_config.effort`) | obrigatória |
 | Ollama | endpoint compatível com OpenAI do Ollama (`http://localhost:11434/v1`); a lista de modelos vem de `/api/tags` e a janela de contexto de `/api/show` | opcional |
 
-- **Criar:** pílula **API** na barra lateral, cartão "Agentes de API" na tela inicial, "Novo agente de API" no diálogo de nova sessão, ou `Ctrl+K` → "Agentes de API". Cada agente tem nome, tipo, URL (opcional), chave, modelo padrão e instruções próprias. O botão "Testar e listar modelos" confere a conexão e lista os modelos disponíveis.
+- **Criar:** menu **Agentes** no topo da barra lateral ("Adicionar agente de API…"), cartão "Agentes de API" na tela inicial, "Novo agente de API" no diálogo de nova sessão, ou `Ctrl+K` → "Agentes de API". Cada agente tem nome, tipo, URL (opcional), chave, modelo padrão e instruções próprias. O botão "Testar e listar modelos" confere a conexão e lista os modelos disponíveis.
 - **Chaves:** ficam criptografadas pelo cofre do sistema (`safeStorage` do Electron: DPAPI no Windows, Keychain no macOS, libsecret no Linux) e só o processo principal as lê. Elas nunca chegam à interface, aos eventos brutos nem aos logs. Sem cofre disponível (Linux sem serviço de segredos), o app avisa que a chave fica em texto puro.
 - **Como o agente trabalha:** o próprio app roda o loop: manda a conversa ao modelo, executa as ferramentas pedidas na pasta da sessão (`Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `Bash`; no Windows, `Bash` roda PowerShell), pede permissão conforme o modo e devolve os resultados, até o modelo responder sem pedir ferramentas (limite de 100 chamadas por turno). Um `AGENTS.md` ou `CLAUDE.md` na pasta entra no prompt de sistema.
 - **Transparência:** o corpo de cada requisição (com imagens trocadas pelo tamanho) e cada linha SSE recebida aparecem em Eventos brutos. Tokens de entrada, cache e saída vêm da própria API (o Ollama às vezes não informa: aí o app estima e marca como aproximado). A janela de contexto vem da API de modelos quando ela informa, senão de uma tabela de modelos conhecidos. O custo é uma **estimativa** por uma tabela de preços embutida (`src/main/providers/api/catalog.js`); modelos fora da tabela ficam sem custo, e o Ollama custa zero.
@@ -280,7 +281,7 @@ Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
 
 ## Skills dos agentes
 
-O diálogo **Skills** (pílula "Skills" na barra lateral ou `Ctrl+K` → "Skills dos agentes") gerencia as skills do Claude Code, do Codex e do Gemini CLI pelo CLI do [skills.sh](https://skills.sh). O pacote `skills` vem como dependência fixa do app e roda com o Node do próprio Electron, então não precisa de Node instalado. O app não copia nem apaga pastas de skills por conta própria: toda mudança é um comando `skills`, mostrado antes de rodar e acompanhado na aba **Tarefas**.
+O diálogo **Skills** (menu **Skills** no topo da barra lateral ou `Ctrl+K` → "Skills dos agentes") gerencia as skills do Claude Code, do Codex e do Gemini CLI pelo CLI do [skills.sh](https://skills.sh). O pacote `skills` vem como dependência fixa do app e roda com o Node do próprio Electron, então não precisa de Node instalado. O app não copia nem apaga pastas de skills por conta própria: toda mudança é um comando `skills`, mostrado antes de rodar e acompanhado na aba **Tarefas**. O menu mostra a pasta da biblioteca, o resultado da última sincronização e um indicador enquanto um comando roda, e tem atalhos para as skills instaladas, a busca, a biblioteca e "Sincronizar a biblioteca".
 
 - **Instaladas:** as skills globais ou as do projeto aberto (`skills ls --json`), com a origem, os agentes e o estado (manual, alterada, faltando). Skills só de outros agentes (Cursor, Zed, Hermes…) ficam escondidas. "Verificar atualizações" roda `skills check`; dá para atualizar uma ou todas e remover. Remover tira a skill de **todos** os agentes (`-a '*'`), porque Codex e Gemini dividem a pasta `~/.agents/skills` com outros agentes.
 - **Buscar e instalar:** busca no catálogo do skills.sh (`skills find`) ou lê uma origem (`dono/repo`, URL do git ou pasta local, com `skills add --list`) e instala as skills escolhidas, no escopo global ou no projeto, para os agentes marcados.
@@ -304,6 +305,7 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
 
   Projetos fixados ficam sempre no topo, e a escolha fica salva. Dentro de cada projeto, as sessões também aparecem da mais recente para a mais antiga, pela mesma regra (a mesma da **Atividade**).
 - **Barra lateral:** os projetos aparecem com as sessões aninhadas. Cada projeto mostra as sessões com atividade nas últimas 24 h; se forem menos de 3, as 3 mais recentes. A sessão aberta e as que estão trabalhando ou esperando você aparecem sempre. As outras ficam atrás da linha **＋ N sessões mais antigas**, que as mostra (e "mostrar só as recentes" recolhe de novo); o grupo "Sem projeto" segue a mesma regra. Sessões em subpastas mostram o caminho relativo (por exemplo, `↳ src/api`). O ponto indica sessão trabalhando (azul). Uma sessão que **precisa de você** (aprovação ou resposta) fica com fundo amarelo, título em negrito, ✋ e o que falta ("aprovar comando"); uma que terminou ou deu erro sem você ver fica **não lida** (fundo azul ou vermelho e a marca à direita). O cabeçalho de cada projeto soma as duas coisas (✋ amarelo e ● azul), mesmo recolhido. Enquanto o mouse está sobre a árvore, ou o menu de uma linha está aberto, nada muda de lugar: a reordenação por atividade espera o mouse sair, para o clique não cair numa linha que acabou de se mover. O ＋ de cada projeto cria uma sessão nele. Pelo botão direito dá para abrir a página, criar sessão, abrir no Explorer, fixar no topo ou remover.
+- **Tarefas** (aba ao lado de **Atividade**; a aba escolhida fica salva): o que o próprio app executa fora das sessões, como a verificação e a instalação de atualizações dos CLIs e os comandos de skills. Cada tarefa mostra estado, cronômetro, saída ao vivo e, quando dá, um botão parar. Embaixo, as atualizações dos CLIs. Com a aba Atividade à mostra, o título "Tarefas" mostra um indicador girando enquanto algo roda e quantas atualizações estão disponíveis. Veja [Atualizações dos CLIs](#atualizações-dos-clis).
 - **Atividade** (embaixo da barra lateral, no espaço redimensionável abaixo dos projetos): as 10 sessões com novidade mais recente, de todos os projetos. Novidade é início ou fim de turno, pedido de aprovação, pergunta do agente ou erro (o texto chegando durante a resposta não conta). As que precisam de você ou não foram lidas ficam destacadas como na árvore, e o cabeçalho mostra "N precisam de você" e quantas não foram lidas. A marca some ao abrir a sessão, e a sessão continua na lista. A seção está sempre lá (nada aparece de repente empurrando o resto) e, com o mouse sobre ela, as linhas não mudam de lugar: novidades entram no fim até o mouse sair. As marcas valem enquanto o app está aberto.
 - **Página do projeto:** abre ao clicar no nome do projeto. Mostra nome (duplo clique renomeia) e caminho, botões de nova sessão por CLI (desativados se o CLI não estiver instalado ou logado), números (sessões, por CLI, turnos, custo equivalente de API, última atividade), a lista de sessões com busca e a seção **Arquivadas**.
 - **Arquivar uma sessão:** pelo botão direito na sessão, na barra lateral, ou em **Arquivar** ao passar o mouse na lista da página do projeto. A sessão sai da barra lateral e vai para a seção **Arquivadas** da página do projeto (o botão **Mostrar** abre a lista), de onde dá para abrir ou **desarquivar**. Enviar uma mensagem numa sessão arquivada a desarquiva. Nada é apagado: a conversa e o histórico continuam. Sessões sem projeto não são arquivadas, porque não teriam onde aparecer.
@@ -426,7 +428,7 @@ src/main/
   session-manager.js   sessões, persistência, logs, envio em lote dos eventos
   cli-detect.js        detecta CLIs, versão e login
   cli-updates.js       verifica a última versão de cada CLI e atualiza quando o usuário pede
-  app-tasks.js         tarefas do app fora das sessões (aba Tarefas da gaveta)
+  app-tasks.js         tarefas do app fora das sessões (aba Tarefas da barra lateral)
   fs-service.js        explorador/editor
   git-service.js       alterações não commitadas e diff por arquivo (somente leitura)
   git-worktree.js      worktrees das sessões: criar ao lado do repositório, remover
@@ -463,7 +465,7 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
   src/
     App.tsx            painéis redimensionáveis, atalhos, diálogos, paleta de comandos, toasts
     store/             types.ts, session.ts (eventos → estado), app-store.ts (Zustand), actions.ts, api.ts
-    features/          chat, sidebar (projetos e Atividade), project, session, inspector (aba Detalhes), work (aba Trabalho), files (aba Arquivos), diff, editor, drawer, tasks, terminal, dialogs, command, search, layout, theme (seletor)
+    features/          chat, sidebar (projetos e Atividade), project, session, inspector (aba Detalhes), work (aba Trabalho), files (aba Arquivos), diff, editor, drawer, terminal, tasks, dialogs, command, search, layout, theme (seletor)
     theme/             temas: tokens.css (cores), preference.ts, theme.ts (tema ativo), color.ts (cores para Monaco e xterm)
     components/ui/     componentes shadcn/ui
     a2ui/              renderizador A2UI v1.0 (model, components, index) e conversores (convert)
@@ -519,12 +521,12 @@ Para validar uma versão nova:
 
 ## Atualizações dos CLIs
 
-Ao abrir, depois de detectar os CLIs, o app roda a tarefa **"Verificar atualizações dos CLIs"**. Ela aparece na aba **Tarefas** da gaveta (`Ctrl+J`), com cada passo na saída. A tarefa **só consulta, não instala nada**.
+Ao abrir, depois de detectar os CLIs, o app roda a tarefa **"Verificar atualizações dos CLIs"**. Ela aparece na aba **Tarefas** da barra lateral (ao lado de **Atividade**), com cada passo na saída. A tarefa **só consulta, não instala nada**.
 
 - **Fonte:** os dist-tags do pacote de cada CLI no registro do npm (`@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`). Para o Claude Code, são as mesmas versões dos canais do instalador nativo.
 - **Canal:** o do Claude é o `autoUpdatesChannel` do `settings.json` dele (`latest` por padrão, ou `stable`). Os outros CLIs seguem `latest`, ou o canal de pré-lançamento instalado (`preview`, `nightly`).
 - **Antes de comparar**, a versão instalada é lida de novo com `--version`, porque os CLIs também se atualizam sozinhos.
-- **Resultado:** o card "Atualizações dos CLIs" mostra, para cada CLI, instalada → última e o canal, e avisa quando a versão nova ainda não foi validada com o app (veja a seção seguinte). Também aparecem um toast, uma marca na pílula do CLI na barra lateral e a linha "Última versão" no diálogo do CLI. Para verificar de novo, use "Verificar agora" ou a paleta (`Ctrl+K` → "Verificar atualizações dos CLIs").
+- **Resultado:** o card "Atualizações dos CLIs" mostra, para cada CLI, instalada → última e o canal, e avisa quando a versão nova ainda não foi validada com o app (veja a seção seguinte). Também aparecem um toast, uma seta no menu **Agentes** da barra lateral e a linha "Última versão" no diálogo do CLI. Para verificar de novo, use "Verificar agora" ou a paleta (`Ctrl+K` → "Verificar atualizações dos CLIs").
 - **Atualizar** só roda quando você clica e confirma. A confirmação mostra o comando exato, a versão de destino e as sessões abertas daquele CLI, que continuam na versão antiga até o CLI reiniciar. O comando vira a tarefa "Atualizar <CLI>", com saída ao vivo, e depois o app relê a versão. O comando depende de como o CLI foi instalado:
 
   | Instalação | Comando |

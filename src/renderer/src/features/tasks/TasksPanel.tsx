@@ -1,6 +1,6 @@
-// "Tarefas" tab of the bottom drawer: tasks the app runs outside a session. Left, the CLI update
-// check (installed → latest, channel, validation, "Atualizar" button); right, every task with its
-// status, time, live output and a stop button. Nothing here installs without a click.
+// "Tarefas" tab of the left sidebar (beside "Atividade"): tasks the app runs outside a session. On
+// top, the CLI update check (installed → latest, channel, validation, "Atualizar" button); below,
+// every task with its status, time, live output and a stop button. Nothing installs without a click.
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Square } from 'lucide-react';
 import { useApp, useClock } from '@/store/app-store';
@@ -73,7 +73,7 @@ function UpdatesCard() {
   const n = T.updatesCount(u);
   return (
     <div className="flex min-h-0 flex-col gap-1.5">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-[11px] font-medium tracking-[.6px] whitespace-nowrap text-muted-foreground uppercase">Atualizações dos CLIs</span>
         {n ? <Pill tone="warn">{n}</Pill> : null}
         <span className="ml-auto flex items-center gap-1.5 text-[11px] whitespace-nowrap text-faint">
@@ -157,7 +157,7 @@ function TaskList() {
   useClock();
   const tasks = useApp((s) => s.tasks);
   const now = Date.now();
-  if (!tasks.length) return <div className="flex h-full items-center justify-center text-xs text-muted-foreground">Nenhuma tarefa do app ainda.</div>;
+  if (!tasks.length) return <div className="py-2 text-xs text-muted-foreground">Nenhuma tarefa do app ainda.</div>;
   const running = tasks.filter((t) => t.status === 'running');
   const done = tasks.filter((t) => t.status !== 'running').reverse();
   const latest = tasks[tasks.length - 1]?.id;
@@ -170,17 +170,15 @@ function TaskList() {
 
 export function TasksPanel() {
   return (
-    <div className="grid h-full min-h-0 grid-cols-[minmax(300px,400px)_minmax(0,1fr)] gap-3 p-2.5">
-      <div className="min-h-0 overflow-auto pr-1"><UpdatesCard /></div>
-      <div className="flex min-h-0 flex-col">
-        <div className="mb-1.5 text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase">Tarefas do app</div>
-        <div className="min-h-0 flex-1 overflow-auto pr-1"><TaskList /></div>
-      </div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-1 pb-2.5">
+      <div className="mb-1.5 text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase">Tarefas do app</div>
+      <TaskList />
+      <div className="mt-4"><UpdatesCard /></div>
     </div>
   );
 }
 
-/** For the drawer tab: is a task running, and how many CLIs have an update. */
+/** For the sidebar tab: is a task running, and how many CLIs have an update. */
 export function useTasksBadge() {
   const running = useApp((s) => s.tasks.some((t) => t.status === 'running'));
   const updates = useApp((s) => T.updatesCount(s.updates));

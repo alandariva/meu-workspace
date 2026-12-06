@@ -1,102 +1,51 @@
-// Left sidebar, the whole workspace: brand + CLI status pills, "Nova sessão", the project tree and
-// "Atividade" (latest news across projects), split vertically; the split is resizable and remembered.
+// Left sidebar, the whole workspace: brand, the workspace bar (agents, skills, terminals: WorkspaceBar),
+// "Nova sessão", the project tree and,
+// below it, "Atividade" (latest news across projects) or "Tarefas" (what the app runs: CLI updates,
+// skills…), split vertically; the split and the tab are remembered.
 // What belongs to the open session or project (work, files, details) is on the right panel.
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { ArrowUp, BookOpen, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search, Settings } from 'lucide-react';
+import { BookOpen, Loader2, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search, Settings } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { PROVIDER_META } from '@/lib/format';
 import { api } from '@/store/api';
-import { getApp, setApp, useApp } from '@/store/app-store';
+import { getApp, setApp, useApp, useSidebarTab } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { PROVIDERS } from '@/features/project/shared';
 import { openKb } from '@/features/knowledge/kb-store';
 import { openSearch } from '@/features/search/search-store';
 import { ThemeMenu } from '@/features/theme/ThemeMenu';
-import { openSkills } from '@/store/skills';
 import { useWithShortcut } from '@/features/shortcuts/keymap';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
-import { ActivityHeader, ActivityList } from './ActivityList';
+import { ActivityList, ActivityPills } from './ActivityList';
+import { TasksPanel, useTasksBadge } from '@/features/tasks/TasksPanel';
+import { WorkspaceBar } from './WorkspaceBar';
 
-function ProviderPills() {
-  const providers = useApp((s) => s.providers);
-  const updates = useApp((s) => s.updates);
-  const apiAgents = useApp((s) => s.apiAgents);
-  return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {PROVIDERS.map((id) => {
-        const p = providers?.[id];
-        const dot = !p ? 'bg-faint' : !p.installed ? 'bg-err' : p.auth?.loggedIn === false ? 'bg-warn' : 'bg-ok';
-        const tip = !p ? 'verificando…' : !p.installed ? 'CLI não instalado' : `${p.version || ''}${p.auth?.plan ? ' · plano ' + p.auth.plan : ''}${p.auth?.loggedIn === false ? ' · não logado' : ''}`;
-        const upd = updates?.items[id];
-        const hasUpdate = !!upd?.updateAvailable;
-        return (
-          <Tooltip key={id}>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={() => { if (p) setApp({ providerDialog: id }); }}
-                className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface-2 px-2 py-px text-[11px] text-text-2 transition-colors hover:border-border-strong hover:text-foreground"
-              >
-                <span className={cn('size-[7px] rounded-full', dot)} />
-                {PROVIDER_META[id].short}
-                {hasUpdate && <ArrowUp className="size-3 text-warn" aria-label="atualização disponível" />}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {tip}
-              {hasUpdate && <><br /><span className="text-warn">Atualização disponível: {upd!.version} → {upd!.latest}</span></>}
-              <br /><span className="opacity-70">Clique para ver detalhes</span>
-            </TooltipContent>
-          </Tooltip>
-        );
-      })}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            onClick={() => setApp({ apiAgentDialog: apiAgents.length ? { mode: 'list' } : { mode: 'edit' } })}
-            className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface-2 px-2 py-px text-[11px] text-text-2 transition-colors hover:border-border-strong hover:text-foreground"
-          >
-            <span className={cn('size-[7px] rounded-full', apiAgents.length ? 'bg-api' : 'bg-faint')} />
-            API{apiAgents.length ? ` · ${apiAgents.length}` : ''}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {apiAgents.length ? apiAgents.map((a) => a.name).join(', ') : 'Nenhum agente de API'}
-          <br /><span className="opacity-70">Agentes via API (OpenAI, Anthropic, Ollama): clique para gerenciar</span>
-        </TooltipContent>
-      </Tooltip>
-      <SkillsPill />
-    </div>
+/** The tabs over the sidebar's lower part, with each one's counters. */
+function LowerTabs({ tab }: { tab: 'activity' | 'tasks' }) {
+  const badge = useTasksBadge();
+  // Same look as the right panel's tabs (Inspector PanelTabs): the active one underlined.
+  const btn = (on: boolean) => cn(
+    'flex h-full shrink-0 items-center gap-1.5 px-3 text-[12.5px] text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground',
+    on && 'text-foreground shadow-[inset_0_-2px_0_var(--info)]',
   );
-}
-
-function SkillsPill() {
-  const lib = useApp((s) => s.skills?.library);
-  const busy = useApp((s) => !!s.skills?.library.syncing || !!s.skills?.running.length);
-  const failed = lib?.lastSync?.status === 'failed';
-  const warn = lib?.lastSync?.status === 'warning';
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          onClick={() => openSkills('installed')}
-          className="inline-flex items-center gap-[5px] rounded-full border border-border bg-surface-2 px-2 py-px text-[11px] text-text-2 transition-colors hover:border-border-strong hover:text-foreground"
-        >
-          <span className={cn('size-[7px] rounded-full', busy ? 'animate-pulse bg-api' : failed ? 'bg-err' : warn ? 'bg-warn' : lib?.dir ? 'bg-ok' : 'bg-faint')} />
-          Skills
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">
-        {busy ? 'Rodando o skills…' : lib?.dir ? `Biblioteca: ${lib.dir}` : 'Nenhuma biblioteca de skills'}
-        {lib?.lastSync && <><br /><span className={failed ? 'text-err' : warn ? 'text-warn' : undefined}>{lib.lastSync.summary}</span></>}
-        <br /><span className="opacity-70">Skills do Claude, Codex e Gemini (skills.sh): clique para gerenciar</span>
-      </TooltipContent>
-    </Tooltip>
+    <div role="tablist" aria-label="Atividade e tarefas" className="flex h-8 shrink-0 items-stretch border-b border-border pr-2.5 pl-0.5">
+      <button type="button" role="tab" aria-selected={tab === 'activity'} className={btn(tab === 'activity')} onClick={() => A.setSidebarTab('activity')}>
+        Atividade
+      </button>
+      <button type="button" role="tab" aria-selected={tab === 'tasks'} className={btn(tab === 'tasks')} onClick={() => A.setSidebarTab('tasks')}>
+        Tarefas
+        {badge.running ? <Loader2 className="size-3 animate-spin text-info" aria-label="tarefa em andamento" /> : null}
+        {badge.updates ? (
+          <span className="rounded bg-warn/15 px-1 text-[10.5px] leading-4 font-medium text-warn" title={badge.updates === 1 ? '1 atualização de CLI disponível' : `${badge.updates} atualizações de CLI disponíveis`}>
+            {badge.updates}
+          </span>
+        ) : null}
+      </button>
+      {/* Fixed height; the counters only fill the space to the right of the titles. */}
+      {tab === 'activity' && <span className="flex min-w-0 flex-1 items-center justify-end gap-1 overflow-hidden pl-2"><ActivityPills /></span>}
+    </div>
   );
 }
 
@@ -136,6 +85,7 @@ function ProjectsHeader() {
 }
 
 export function Sidebar() {
+  const lowerTab = useSidebarTab();
   const layout = useDefaultLayout({ id: 'mw-sidebar-activity' });
   const newTip = useWithShortcut('Nova sessão', 'session.new');
   const searchTip = useWithShortcut('Buscar em todas as conversas', 'search.all');
@@ -150,7 +100,7 @@ export function Sidebar() {
             <Settings />
           </IconButton>
         </div>
-        <ProviderPills />
+        <WorkspaceBar />
       </div>
       <div className="flex shrink-0 gap-1.5 px-3 pb-2.5">
         <Tooltip>
@@ -193,9 +143,9 @@ export function Sidebar() {
         </Panel>
         <Separator className="relative h-px bg-border transition-colors after:absolute after:inset-x-0 after:-top-1 after:-bottom-1 hover:bg-primary/60 data-[separator=active]:bg-primary" />
         <Panel id="sb-activity" minSize="60px">
-          <div className="flex h-full min-h-0 flex-col pt-1">
-            <ActivityHeader />
-            <ActivityList />
+          <div className="flex h-full min-h-0 flex-col">
+            <LowerTabs tab={lowerTab} />
+            {lowerTab === 'tasks' ? <TasksPanel /> : <ActivityList />}
           </div>
         </Panel>
       </Group>

@@ -987,8 +987,43 @@ export function setDirty(path: string, dirty: boolean) {
   setApp((st) => ({ dirtyFiles: dirty ? (st.dirtyFiles.includes(path) ? st.dirtyFiles : [...st.dirtyFiles, path]) : st.dirtyFiles.filter((d) => d !== path) }));
 }
 
+// Where Ctrl+` goes back to: the drawer tab shown before the terminal, and whether it was open.
+let terminalReturn: { tab: DrawerTab; open: boolean } | null = null;
+
+/**
+ * The terminal (bottom drawer, "Terminal" tab): shown and focused, or, when it is already in view,
+ * back to what the drawer showed before (closed again if it was closed). The shells keep running.
+ */
+export function toggleTerminal() {
+  const { drawer } = getApp();
+  if (drawer.open && drawer.tab === 'terminal') {
+    const back = terminalReturn;
+    terminalReturn = null;
+    // Keys typed next must not go to a shell that is no longer in view.
+    const el = document.activeElement as HTMLElement | null;
+    if (el?.closest('.xterm')) el.blur();
+    setApp({ drawer: back && back.open && back.tab !== 'terminal' ? { open: true, tab: back.tab } : { open: false, tab: back && back.tab !== 'terminal' ? back.tab : 'raw' } });
+    return;
+  }
+  terminalReturn = { tab: drawer.tab, open: drawer.open };
+  setApp({ drawer: { open: true, tab: 'terminal' } });
+}
+
 export function toggleDrawer(tab?: DrawerTab) {
+  terminalReturn = null;
   setApp((st) => ({ drawer: tab && tab !== st.drawer.tab ? { open: true, tab } : { open: !st.drawer.open, tab: tab || st.drawer.tab } }));
+}
+
+/** The left sidebar's lower part: "Atividade" or "Tarefas" (remembered). */
+export function setSidebarTab(tab: 'activity' | 'tasks') {
+  setApp((st) => ({ settings: { ...st.settings, sidebarTab: tab } }));
+  api.setSettings({ sidebarTab: tab }).catch(() => {});
+}
+
+/** The app's tasks (CLI updates, skills…): the sidebar shown, on "Tarefas". */
+export function showAppTasks() {
+  if (!getApp().panels.sidebar) togglePanel('sidebar');
+  setSidebarTab('tasks');
 }
 
 /** Opens the drawer on this tab (never closes it). */

@@ -128,7 +128,7 @@ function useEntries(): Entry[] {
   act('inspector', `${panels.inspector ? 'Esconder' : 'Mostrar'} inspetor`, <PanelRight />, () => A.togglePanel('inspector'), ['alternar', 'inspector'], sc('layout.inspector'));
   act('raw', 'Eventos brutos', <ListTree />, () => A.toggleDrawer('raw'), ['gaveta', 'protocolo', 'raw events'], sc('drawer.toggle'));
   act('logs', 'Logs', <ScrollText />, () => A.toggleDrawer('logs'), ['gaveta', 'registro']);
-  act('terminal', 'Terminal', <SquareTerminal />, () => A.toggleDrawer('terminal'), ['shell', 'console', 'gaveta'], sc('drawer.terminal'));
+  act('terminal', 'Terminal', <SquareTerminal />, () => A.toggleTerminal(), ['shell', 'console', 'painel'], sc('drawer.terminal'));
   act('kb', 'Base de conhecimento', <BookOpen />, () => openKb(), ['notas', 'obsidian', 'conhecimento', 'kb', 'vault']);
   act('kb-today', 'Diário de hoje', <CalendarDays />, () => openDiary(), ['diario', 'nota do dia', 'daily', 'base de conhecimento']);
   act('kb-tasks', 'Tarefas da base', <CircleCheck />, () => openKb('tasks', null), ['pendencias', 'todo', 'a fazer', 'base de conhecimento']);
@@ -148,7 +148,7 @@ function useEntries(): Entry[] {
   for (const it of Object.values(updates?.items || {})) {
     if (it?.updateAvailable && it.command) act(`update-${it.id}`, `Atualizar ${it.name} para ${it.latest}`, <ArrowUpCircle className="text-warn" />, () => T.runUpdate(it.id), ['update', 'nova versão', it.command]);
   }
-  act('app-tasks', 'Tarefas do app (gaveta)', <ListChecks />, () => A.openDrawer('tasks'), ['gaveta', 'atualizações', 'progresso', 'em execução']);
+  act('app-tasks', 'Tarefas do app', <ListChecks />, () => A.showAppTasks(), ['barra lateral', 'atualizações', 'progresso', 'em execução']);
   if (s) {
     act('refresh', 'Atualizar contexto e limites', <RefreshCw />, () => A.refreshSession(), ['refresh', 'uso', 'tokens', 'plano']);
     if (!NO_MCP.has(prov || '')) {

@@ -368,6 +368,7 @@ export interface Settings {
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;
   transcriptMode?: 'full' | 'compact' | 'minimal'; // how the chat shows the agent's activity
+  sidebarTab?: 'activity' | 'tasks'; // left sidebar, under the projects: "Atividade" (default) or "Tarefas"
   inspectorTab?: InspectorTab; // right panel: 'work' (default), 'files' or 'details'
   diffLayout?: 'split' | 'unified'; // the diff tab
   toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider

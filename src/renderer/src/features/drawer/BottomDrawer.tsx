@@ -1,22 +1,21 @@
 // Bottom drawer: the raw protocol stream of the active session (every JSON line in and out of
-// the CLI), the process / hook / MCP logs, and the integrated terminal. DrawerBar is the
+// the CLI), the process / hook / MCP logs and the integrated terminal (features/terminal/TerminalPane,
+// Ctrl+`); the app tasks are in the left sidebar. DrawerBar is the
 // collapsed strip shown while the drawer is closed.
-import { lazy, memo, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { create } from 'zustand';
-import { Activity, ArrowDown, ChevronDown, ChevronUp, Copy, FileText, ListChecks, Loader2, Pause, Play, Plus, RotateCw, ScrollText, Search, TerminalSquare, X } from 'lucide-react';
+import { Activity, ArrowDown, ChevronDown, ChevronUp, Copy, FileText, Pause, Play, ScrollText, Search, TerminalSquare } from 'lucide-react';
+import { useTerms } from '@/features/terminal/term-store';
+import { NewTerminalButton, TerminalArea, TerminalTabs } from '@/features/terminal/TerminalPane';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { basename, fmtClock, stripAnsi } from '@/lib/format';
+import { fmtClock, stripAnsi } from '@/lib/format';
 import { useActiveSession, useApp, type DrawerTab } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { SessionState } from '@/store/types';
-import { loadTerminalRuntime, shellName, useTerms, type TermMeta } from '@/features/terminal/term-store';
-import { TasksPanel, useTasksBadge } from '@/features/tasks/TasksPanel';
 import { withShortcut } from '@/features/shortcuts/keymap';
-
-const TerminalPanel = lazy(() => import('@/features/terminal/TerminalPanel'));
 
 type RawEntry = SessionState['raw'][number];
 type LogEntry = SessionState['logs'][number];
@@ -174,99 +173,17 @@ function Empty({ text }: { text: string }) {
   return <div className="flex h-full items-center justify-center text-xs text-muted-foreground">{text}</div>;
 }
 
-// ------------------------------------------------------------------ terminal tabs (header)
-function TermDot({ t }: { t: TermMeta }) {
-  const cls = t.status === 'running' ? 'bg-ok'
-    : t.status === 'starting' ? 'animate-mw-pulse bg-warn'
-      : t.status === 'error' || (t.exitCode != null && t.exitCode !== 0) ? 'bg-err' : 'bg-faint';
-  return <span className={cn('size-1.5 shrink-0 rounded-full', cls)} />;
-}
-
-function TerminalTabs() {
-  const list = useTerms((s) => s.list);
-  const active = useTerms((s) => s.active);
-  return (
-    <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
-      {list.map((t) => {
-        const ended = t.status === 'exited' || t.status === 'error';
-        const title = [
-          `${t.shell || 'terminal'}`,
-          t.cwd && `pasta: ${t.cwd}`,
-          t.pid && `PID ${t.pid}`,
-          t.status === 'exited' && `encerrado${t.exitCode != null ? ` (código ${t.exitCode})` : ''}`,
-          t.error,
-        ].filter(Boolean).join('\n');
-        return (
-          <div
-            key={t.key}
-            title={title}
-            onClick={() => useTerms.setState({ active: t.key })}
-            className={cn(
-              'group flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 text-xs',
-              t.key === active ? 'bg-surface-3 text-foreground' : 'text-muted-foreground hover:bg-surface-2 hover:text-foreground',
-            )}
-          >
-            <TermDot t={t} />
-            <span className="max-w-44 truncate">{t.n}: {shellName(t.shell) || 'terminal'} · {basename(t.cwd) || '~'}</span>
-            {t.status === 'exited' && (
-              <span className={cn('text-[11px]', t.exitCode ? 'text-err' : 'text-faint')}>
-                {t.exitCode != null ? `saiu (${t.exitCode})` : 'encerrado'}
-              </span>
-            )}
-            {ended && (
-              <button
-                className="rounded p-0.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
-                title="Reiniciar o shell"
-                onClick={(e) => { e.stopPropagation(); loadTerminalRuntime().then((r) => r.restartTerminal(t.key)); }}
-              >
-                <RotateCw className="size-3" />
-              </button>
-            )}
-            <button
-              className="rounded p-0.5 opacity-50 group-hover:opacity-100 hover:bg-surface-hover"
-              title="Fechar terminal (encerra o processo)"
-              onClick={(e) => { e.stopPropagation(); loadTerminalRuntime().then((r) => r.closeTerminal(t.key)); }}
-            >
-              <X className="size-3" />
-            </button>
-          </div>
-        );
-      })}
-      <Button
-        variant="ghost"
-        size="xs"
-        className="shrink-0 text-muted-foreground"
-        title="Novo terminal na pasta da sessão / projeto ativo"
-        onClick={() => loadTerminalRuntime().then((r) => r.newTerminal())}
-      >
-        <Plus /> novo terminal
-      </Button>
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ drawer
 const TABS: { id: DrawerTab; label: string; icon: typeof Activity }[] = [
   { id: 'raw', label: 'Eventos brutos', icon: Activity },
   { id: 'logs', label: 'Logs', icon: ScrollText },
   { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
-  { id: 'tasks', label: 'Tarefas', icon: ListChecks },
 ];
 
 function useCounts(): Record<DrawerTab, number | null> {
   const s = useActiveSession();
   const terms = useTerms((st) => st.list.length);
-  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: terms || null, tasks: null };
-}
-
-/** "Tarefas": a spinner while an app task runs, and how many CLI updates are waiting. */
-function TasksTabExtra({ busy, updates }: { busy: boolean; updates: number }) {
-  return (
-    <>
-      {busy ? <Loader2 className="size-3 animate-spin text-info" aria-label="tarefa em andamento" /> : null}
-      {updates ? <span className="rounded bg-warn/15 px-1 text-[10.5px] leading-4 font-medium text-warn">{updates === 1 ? '1 atualização' : `${updates} atualizações`}</span> : null}
-    </>
-  );
+  return { raw: s ? s.raw.length : null, logs: s ? s.logs.length : null, terminal: terms || null };
 }
 
 function TabButton({ id, label, icon: Icon, count, active, onClick, extra }: { id: DrawerTab; label: string; icon: typeof Activity; count: number | null; active: boolean; onClick: () => void; extra?: ReactNode }) {
@@ -291,10 +208,8 @@ export function BottomDrawer() {
   const tab = useApp((st) => st.drawer.tab);
   const s = useActiveSession();
   const counts = useCounts();
-  const badge = useTasksBadge();
   const filter = useDrawerUi((st) => st.filter);
   const frozenAll = useDrawerUi((st) => st.frozen);
-  const termCount = useTerms((st) => st.list.length);
   const sid = s?.meta.id ?? null;
   const frozen = frozenAll && frozenAll.sid === sid ? frozenAll : null;
   const paused = !!frozen;
@@ -316,15 +231,16 @@ export function BottomDrawer() {
     else useDrawerUi.setState({ frozen: { sid: s.meta.id, raw: s.raw.slice(), logs: s.logs.slice() } });
   };
   const selectTab = (t: DrawerTab) => { if (t !== tab) A.toggleDrawer(t); };
-  // The terminal panel mounts the first time it is needed and then stays mounted (hidden).
+  // The terminal area mounts the first time it is needed and then stays mounted (hidden).
+  const termCount = useTerms((st) => st.list.length);
   const termMounted = tab === 'terminal' || termCount > 0;
 
   return (
     <div className="flex h-full min-h-0 flex-col border-t border-border bg-surface-1">
       <div className="flex h-8 shrink-0 items-center gap-0.5 border-b border-border px-1.5">
-        {TABS.map((t) => <TabButton key={t.id} {...t} count={counts[t.id]} active={tab === t.id} onClick={() => selectTab(t.id)} extra={t.id === 'tasks' ? <TasksTabExtra busy={badge.running} updates={badge.updates} /> : null} />)}
+        {TABS.map((t) => <TabButton key={t.id} {...t} count={counts[t.id]} active={tab === t.id} onClick={() => selectTab(t.id)} />)}
         <div className="min-w-2 flex-1" />
-        {tab === 'terminal' ? <TerminalTabs /> : tab === 'tasks' ? null : (
+        {tab === 'terminal' ? <div className="flex min-w-0 items-center gap-0.5"><TerminalTabs /><NewTerminalButton /></div> : (
           <>
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-faint" />
@@ -349,18 +265,12 @@ export function BottomDrawer() {
         </Button>
       </div>
       <div className="relative min-h-0 flex-1">
-        {tab === 'tasks' ? <TasksPanel /> : tab !== 'terminal' && (
+        {tab !== 'terminal' && (
           !s ? <Empty text="Nenhuma sessão ativa." />
             : tab === 'raw' ? <RawList key={`raw:${sid}`} rows={rawRows} />
               : <LogList key={`logs:${sid}`} rows={logRows} />
         )}
-        {termMounted && (
-          <div className={tab === 'terminal' ? 'absolute inset-0' : 'hidden'}>
-            <Suspense fallback={<div className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" /> Carregando terminal…</div>}>
-              <TerminalPanel visible={tab === 'terminal'} />
-            </Suspense>
-          </div>
-        )}
+        {termMounted && <div className={tab === 'terminal' ? 'absolute inset-0' : 'hidden'}><TerminalArea visible={tab === 'terminal'} /></div>}
       </div>
     </div>
   );
@@ -368,11 +278,10 @@ export function BottomDrawer() {
 
 export function DrawerBar() {
   const counts = useCounts();
-  const badge = useTasksBadge();
   return (
     <div className="flex h-7 shrink-0 items-center gap-0.5 border-t border-border bg-surface-1 px-1.5">
       {TABS.map((t) => (
-        <TabButton key={t.id} {...t} count={counts[t.id]} active={false} onClick={() => A.toggleDrawer(t.id)} extra={t.id === 'tasks' ? <TasksTabExtra busy={badge.running} updates={badge.updates} /> : null} />
+        <TabButton key={t.id} {...t} count={counts[t.id]} active={false} onClick={() => A.toggleDrawer(t.id)} />
       ))}
       <div className="flex-1" />
       <Button variant="ghost" size="icon-xs" title={withShortcut('Abrir', 'drawer.toggle')} onClick={() => A.toggleDrawer()}>

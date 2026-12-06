@@ -28,7 +28,7 @@ export const GLOBAL_HANDLERS: Record<string, Handler> = {
   'layout.sidebar': () => A.togglePanel('sidebar'),
   'layout.inspector': () => A.togglePanel('inspector'),
   'drawer.toggle': () => A.toggleDrawer(),
-  'drawer.terminal': () => A.toggleDrawer('terminal'),
+  'drawer.terminal': () => A.toggleTerminal(),
   'tab.close': (st) => {
     if (st.activeTab === 'chat') return false;
     A.closeTab(st.activeTab);

@@ -70,19 +70,12 @@ const Row = memo(function Row({ id, provider, agentName, title, cwd, project, ti
   );
 });
 
-export function ActivityHeader() {
+/** The "Atividade" counters (waiting for you / unread), beside the tab title in the sidebar. */
+export function ActivityPills() {
   const attn = useAttention();
   const metas = useApp((s) => s.metas);
   const { needs, unread } = countsOf(metas.map((m) => m.id), attn);
-  // Fixed height and the title never shrinks: the counters only fill the space to its right.
-  return (
-    <div className="flex h-7 shrink-0 items-center gap-2 pr-2.5 pl-3.5 text-[11px] font-medium tracking-[.8px] text-muted-foreground uppercase">
-      <span className="shrink-0">Atividade</span>
-      <span className="flex min-w-0 flex-1 items-center justify-end gap-1 overflow-hidden">
-        <AttentionPills needs={needs} unread={unread} spell={needs ? 'needs' : 'unread'} />
-      </span>
-    </div>
-  );
+  return <AttentionPills needs={needs} unread={unread} spell={needs ? 'needs' : 'unread'} />;
 }
 
 export function ActivityList() {

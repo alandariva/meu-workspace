@@ -13,7 +13,7 @@ import type { ApiAgent, ApiKind, ApiKindInfo, AppTask, CliId, ExternalState, Ins
 
 export const sessions = new Map<string, SessionState>();
 
-export type DrawerTab = 'raw' | 'logs' | 'terminal' | 'tasks';
+export type DrawerTab = 'raw' | 'logs' | 'terminal';
 
 export type SettingsSection = 'appearance' | 'conversation' | 'shortcuts';
 
@@ -186,6 +186,10 @@ export function useBindings(): Bindings {
 }
 
 /** The right panel's tab (saved in the settings). */
+export function useSidebarTab(): 'activity' | 'tasks' {
+  return useApp((st) => (st.settings.sidebarTab === 'tasks' ? 'tasks' : 'activity'));
+}
+
 export function useInspectorTab(): InspectorTab {
   const t = useApp((st) => st.settings.inspectorTab);
   return t === 'details' || t === 'files' ? t : 'work';

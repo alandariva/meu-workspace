@@ -35,7 +35,7 @@ export async function runSkillsOp(op: SkillOp): Promise<boolean> {
   if (!(await A.confirm(`${VERB[op.kind]}: ${what}?`, text, VERB[op.kind], op.kind === 'remove'))) return false;
   try {
     await api.runSkills(op);
-    A.openDrawer('tasks');
+    A.showAppTasks();
     return true;
   } catch (e: any) { toast.error(e.message); return false; }
 }
@@ -44,6 +44,6 @@ export async function syncSkillsLibrary(reveal = true) {
   try {
     const id = await api.syncSkillsLibrary();
     if (!id) { toast.error('Escolha a pasta da biblioteca primeiro.'); return; }
-    if (reveal) A.openDrawer('tasks');
+    if (reveal) A.showAppTasks();
   } catch (e: any) { toast.error(e.message); }
 }
