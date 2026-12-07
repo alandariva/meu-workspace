@@ -112,7 +112,8 @@ function McpPill({ s, open }: { s: SessionState; open: boolean }) {
         variant="ghost"
         size="xs"
         aria-label="Servidores MCP"
-        aria-pressed={open}
+        id="session-mcp-trigger"
+        aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => toggleMcp()}
         className={cn(

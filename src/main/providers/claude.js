@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
+const { statusDetails } = require('../mcp/status-details');
 const attach = require('../attachments');
 const { TOOL_NAMES: KB_TOOLS } = require('../kb/schema');
 const TM = require('../tool-modes/claude');
@@ -190,6 +191,7 @@ class ClaudeProvider extends BaseProvider {
     const r = await this.control({ subtype: 'mcp_status' }, 5000);
     const list = (r.mcpServers || r.servers || []).map((s) => ({
       name: s.name, status: s.status, scope: s.scope || s.source, transport: s.transport,
+      ...statusDetails(s, this.options),
       tools: Array.isArray(s.tools) ? s.tools.length : undefined, error: s.error || null,
     }));
     this.mcpSeen = this.mcpSeen || new Map();

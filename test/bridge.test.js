@@ -232,7 +232,10 @@ async function main() {
     const r = await client.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
     assert.strictEqual(r.result.protocolVersion, '2025-03-26');
     assert.deepStrictEqual(r.result.capabilities, { tools: {} });
-    assert.deepStrictEqual(r.result.serverInfo, { name: 'workspace_ui', version: '0.1.0' });
+    const { name, version, title, description } = r.result.serverInfo;
+    assert.strictEqual(name, 'workspace_ui');
+    assert.strictEqual(version, '0.1.0');
+    assert.ok(title && description);
     assert.equal(r.result.instructions, undefined);
     const r2 = await client.request('initialize', { protocolVersion: '1999-01-01' });
     assert.strictEqual(r2.result.protocolVersion, '2025-06-18');

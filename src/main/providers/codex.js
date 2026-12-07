@@ -9,6 +9,7 @@
 //   tool user input, MCP elicitation.
 
 const { BaseProvider, toolKind } = require('./base');
+const { statusDetails } = require('../mcp/status-details');
 const attach = require('../attachments');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
@@ -576,6 +577,7 @@ class CodexProvider extends BaseProvider {
       const fromEvents = this.mcpRuntime.get(s.name);
       return {
         name: s.name,
+        ...statusDetails(s, this.options),
         status: codexMcpStatus(s.runtimeStatus, s, fromEvents),
         rawStatus: s.runtimeStatus || fromEvents || null,
         auth: s.authStatus,

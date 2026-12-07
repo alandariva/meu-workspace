@@ -9,7 +9,12 @@
 
 const http = require('http');
 
-const SERVER_INFO = { name: 'kb', title: 'Base de conhecimento (Meu Workspace)', version: '1.0.0' };
+const SERVER_INFO = {
+  name: 'kb',
+  title: 'Base de conhecimento (Meu Workspace)',
+  description: 'Consulta e registra notas, decisões, procedimentos e tarefas na sua base de conhecimento.',
+  version: '1.0.0',
+};
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-06-18';
 const TYPES = 'nota | decisao | procedimento | pessoa | time | projeto | referencia | diario';

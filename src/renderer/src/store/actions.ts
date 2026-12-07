@@ -631,7 +631,7 @@ export async function refreshMcp() {
   try { await api.sessionAction(s.meta.id, 'mcpRefresh'); } catch (e: any) { toast.error(`MCP: ${e.message}`); }
 }
 
-/** Opens/closes the MCP panel under the session header; opening asks the CLI for fresh status. */
+/** Opens/closes the MCP dialog and asks the CLI for fresh status when opening. */
 export function toggleMcp(open?: boolean) {
   const next = open ?? !getApp().mcpOpen;
   setApp({ mcpOpen: next });

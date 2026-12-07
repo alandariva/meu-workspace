@@ -19,7 +19,12 @@ const DESCRIPTION = [
   'Returns submitted with answer arrays keyed by question ID, dismissed, or timeout. After dismissal or timeout, continue if possible without repeating the question.',
 ].join(' ');
 
-const SERVER_INFO = { name: 'workspace_ui', version: '0.1.0' };
+const SERVER_INFO = {
+  name: 'workspace_ui',
+  title: 'Interface do Meu Workspace',
+  description: 'Faz perguntas ao usuário no workspace e recebe respostas abertas ou por opções.',
+  version: '0.1.0',
+};
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-06-18';
 const DEFAULT_TIMEOUT_SECONDS = 600;

@@ -258,7 +258,29 @@ export interface Permission {
   toolName: string; toolId?: string; title?: string; input?: any; reason?: any; options: { id: string; label: string; style?: string }[];
   questions?: any[]; schema?: any; suggestions?: any; ts: number;
 }
-export interface McpServer { name: string; status: string; rawStatus?: string | null; scope?: string; transport?: string; tools?: number; auth?: string; error?: string | null }
+export interface McpTool {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema?: object;
+  outputSchema?: object;
+  annotations?: object;
+}
+
+export interface McpServer {
+  name: string;
+  status: string;
+  rawStatus?: string | null;
+  scope?: string;
+  transport?: string;
+  tools?: number;
+  auth?: string;
+  error?: string | null;
+  title?: string | null;
+  description?: string | null;
+  version?: string | null;
+  toolDetails?: McpTool[] | null;
+}
 export interface LimitWindow { id: string; label: string; usedPercent: number; resetsAt: number | null; severity?: string; active?: boolean }
 export interface Limits { plan?: string; windows: LimitWindow[]; status?: string; note?: string; credits?: any; extraUsage?: any; reached?: string | null; updatedAt?: number }
 export interface ContextInfo { total: number; max: number; percent?: number; model?: string; autocompactSource?: string; categories: { id?: string; name: string; tokens: number; kind?: string; deferred?: boolean }[]; details?: any; ts: number }

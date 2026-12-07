@@ -355,7 +355,7 @@ console.log('MCP status in the session');
   c.threadId = 'th1';
   let params = null;
   c.rpc = async (method, p) => { params = { method, p }; return { data: [
-    { name: 'node_repl', runtimeStatus: 'connected', authStatus: 'unsupported', tools: { a: {}, b: {} }, toolsError: null },
+    { name: 'node_repl', runtimeStatus: 'connected', authStatus: 'unsupported', serverInfo: { title: 'Node REPL', description: 'Executa JavaScript', version: '1.0.0' }, tools: { a: { name: 'a', description: 'Primeira ferramenta', inputSchema: { type: 'object' } }, b: {} }, toolsError: null },
     { name: 'vidiq', runtimeStatus: null, authStatus: 'notLoggedIn', tools: {}, toolsError: 'Auth required' },
     { name: 'blender', runtimeStatus: 'notStarted', authStatus: 'unsupported', tools: {}, toolsError: null },
     { name: 'slow', runtimeStatus: 'starting', authStatus: 'unsupported', tools: {}, toolsError: null },
@@ -368,8 +368,13 @@ console.log('MCP status in the session');
       const by = Object.fromEntries(list.map((m) => [m.name, m]));
       assert.strictEqual(by.node_repl.status, 'connected');
       assert.strictEqual(by.node_repl.tools, 2);
+      assert.strictEqual(by.node_repl.description, 'Executa JavaScript');
+      assert.strictEqual(by.node_repl.version, '1.0.0');
+      assert.deepStrictEqual(by.node_repl.toolDetails.map((tool) => tool.name), ['a', 'b']);
+      assert.deepStrictEqual(by.node_repl.toolDetails[0].inputSchema, { type: 'object' });
       assert.strictEqual(by.vidiq.status, 'needs-auth');
       assert.strictEqual(by.vidiq.error, 'Auth required');
+      assert.strictEqual(by.vidiq.toolDetails, null);
       assert.strictEqual(by.blender.status, 'idle');
       assert.strictEqual(by.slow.status, 'pending');
     });
@@ -377,13 +382,16 @@ console.log('MCP status in the session');
     const cev = [];
     cl.on('event', (e) => cev.push(e));
     cl.alive = () => true;
-    cl.control = async () => ({ mcpServers: [{ name: 'colab', status: 'pending', scope: 'user', transport: 'stdio' }, { name: 'ws', status: 'connected', scope: 'dynamic', tools: [{ name: 'x' }] }] });
+    cl.control = async () => ({ mcpServers: [{ name: 'colab', status: 'pending', scope: 'user', transport: 'stdio' }, { name: 'ws', status: 'connected', scope: 'dynamic', tools: [{ name: 'x', description: 'Consulta dados', annotations: { readOnly: true } }] }] });
     return cl.pollMcp().then(() => {
       if (cl.mcpRepoll) clearTimeout(cl.mcpRepoll);
       test('claude mcp_status becomes the session MCP list with tool counts', () => {
         const info = kinds(cev, 'info').pop();
         assert.ok(info.mcpUpdatedAt > 0);
         assert.deepStrictEqual(info.mcpServers.map((m) => `${m.name}:${m.status}:${m.tools ?? '-'}`), ['colab:pending:-', 'ws:connected:1']);
+        assert.strictEqual(info.mcpServers[0].toolDetails, null);
+        assert.strictEqual(info.mcpServers[1].toolDetails[0].description, 'Consulta dados');
+        assert.deepStrictEqual(info.mcpServers[1].toolDetails[0].annotations, { readOnly: true });
       });
       console.log(`  (async MCP checks done — ${passed} verificações)`);
     });
