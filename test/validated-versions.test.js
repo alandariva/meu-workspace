@@ -5,6 +5,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { VALIDATED, TOOLS, checkVersion, parseVersion } = require('../src/main/validated-versions');
+const { BaseProvider } = require('../src/main/providers/base');
 
 let passed = 0;
 function test(name, fn) {
@@ -36,6 +37,19 @@ test('every validated entry says when and what', () => {
     assert.match(v.validatedAt, /^\d{4}-\d{2}-\d{2}$/, id);
     assert.ok(v.covers.length > 0, `${id}: covers vazio`);
   }
+});
+
+test('CLI version checks publish metadata and diagnostics without a chat notice', () => {
+  const provider = new BaseProvider({ provider: 'codex' });
+  const events = [];
+  provider.on('event', (event) => events.push(event));
+  const result = provider.checkCliVersion('9.9.9');
+  provider.checkCliVersion('9.9.9');
+  assert.strictEqual(result.status, 'newer');
+  assert.deepStrictEqual(events.map((event) => event.kind), ['info', 'log']);
+  assert.deepStrictEqual(events[0].versionCheck, result);
+  assert.strictEqual(events[1].level, 'warn');
+  assert.strictEqual(events[1].text, result.message);
 });
 
 test('validated versions are written only in validated-versions.js', () => {

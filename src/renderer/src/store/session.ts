@@ -11,6 +11,9 @@ const TL_CAP = 400;
 const SERIES_CAP = 600;
 const BG_DONE_CAP = 30;
 
+// Older versions wrote these diagnostics as chat notices in the session snapshot.
+const LEGACY_CLI_VERSION_NOTICE = /^(?:Codex CLI|Claude Code|Gemini CLI) (?:\S+ instalado, mas o app foi validado com \S+ \(\d{4}-\d{2}-\d{2}\)\. O protocolo e os comportamentos observados podem ter mudado\.|ainda não foi validado com este app\.)$/;
+
 let seq = 0;
 const nid = (p: string) => `${p}${++seq}_${Date.now().toString(36)}`;
 
@@ -93,7 +96,8 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
 }
 
 function restore(s: SessionState, snap: any) {
-  s.items = snap.items || [];
+  s.items = (snap.items || []).filter((item: Item) =>
+    item.type !== 'notice' || item.level !== 'warn' || !LEGACY_CLI_VERSION_NOTICE.test(item.text));
   s.usage = { ...s.usage, ...(snap.usage || {}) };
   s.context = snap.context || null;
   s.contextLive = snap.contextLive || null;
@@ -536,6 +540,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       s.diff = ev.diff;
       return;
     case 'notice':
+      if (ev.level === 'warn' && LEGACY_CLI_VERSION_NOTICE.test(ev.text)) return;
       s.items.push({ type: 'notice', id: nid('n'), level: ev.level, text: ev.text, ts: ev.ts, v: 0 });
       if (s.current) s.current = null; // later parts go into a fresh assistant block below the notice
       tl(s, ev, ev.level === 'error' ? '⚠' : 'ℹ', ev.text);

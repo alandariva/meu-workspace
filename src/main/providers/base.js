@@ -138,16 +138,12 @@ class BaseProvider extends EventEmitter {
     this.event('log', { level, source, text: String(text) });
   }
 
-  /**
-   * The CLI reported its version: once per process, a warning in the session when it is not
-   * the one this app was validated with (src/main/validated-versions.js).
-   */
+  /** Report each installed version to the inspector and logs. */
   checkCliVersion(text) {
     const r = checkVersion(this.meta.provider, text);
     if (!r.installed || this.versionChecked === r.installed) return r;
     this.versionChecked = r.installed;
     this.event('info', { versionCheck: r });
-    if (r.status === 'newer' || r.status === 'older' || r.status === 'unvalidated') this.event('notice', { level: 'warn', text: r.message });
     this.log(r.status === 'validated' ? 'info' : 'warn', r.message, 'versão');
     return r;
   }

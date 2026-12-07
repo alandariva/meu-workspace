@@ -377,6 +377,22 @@ check('opening a session is not news: CLI start-up events leave lastEventAt alon
   assert.equal(s.lastEventAt, undefined);
 });
 
+check('legacy CLI version notices stay out of chat while actionable warnings remain', () => {
+  const { s, ev } = session('codex');
+  const versionNotice = 'Codex CLI 2.0.0 instalado, mas o app foi validado com 1.0.0 (2026-01-01). O protocolo e os comportamentos observados podem ter mudado.';
+  const actionable = 'Falha ao retomar a sessão.';
+  ev('notice', { level: 'warn', text: versionNotice });
+  ev('notice', { level: 'warn', text: actionable });
+  assert.deepEqual(s.items.map((item) => item.text), [actionable]);
+  const snapshot = snapshotOf(s);
+  snapshot.items = [
+    { type: 'notice', id: 'legacy', level: 'warn', text: versionNotice, ts: 0, v: 0 },
+    ...snapshot.items,
+  ];
+  const restored = createSessionState(s.meta, snapshot);
+  assert.deepEqual(restored.items.map((item) => item.text), [actionable]);
+});
+
 check('news: a turn, an approval, a question or an error moves the session up; streaming does not', () => {
   const { s, ev } = session('claude');
   ev('turn.start', { turnId: 't1' });
