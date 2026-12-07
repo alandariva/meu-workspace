@@ -209,6 +209,7 @@ export interface ThinkingPart { type: 'thinking'; blockId: string; text: string;
 export interface ToolPart {
   type: 'tool'; toolId: string; name: string; input?: any; partial?: string; title?: string; category?: string;
   liveOutput?: string; output?: string; isError?: boolean; exitCode?: number | null; structured?: any;
+  outputLength?: number; detailId?: string; detailsRemoved?: boolean;
   startedAt: number; endedAt?: number; durationMs?: number; done: boolean; interrupted?: boolean; v: number;
   children?: Part[]; parent?: string;
   bgTaskId?: string; bgStatus?: BgStatus;   // the call left a background task running
@@ -224,6 +225,22 @@ export interface BgTask {
   stats?: { cpuPercent: number | null; rssKb: number | null; osPid: number | null };
 }
 export type Part = TextPart | ThinkingPart | ToolPart;
+
+export interface SnapshotPatch {
+  length: number;
+  changed: [number, Item][];
+  fields: Record<string, unknown>;
+}
+export interface CompactedResult { itemId: string; toolId: string; version?: number; detailId: string; output: string; outputLength: number }
+export type StorageKind = 'logs' | 'details' | 'search';
+export type LogRetentionDays = 0 | 7 | 30 | 90;
+export interface StorageUsage {
+  path: string;
+  totals: { transcripts: number; logs: number; details: number; search: number; attachments: number };
+  sessions: { id: string; title: string; transcript: number; logs: number; details: number; busy: boolean }[];
+}
+export interface StoragePlan { token: string; bytes: number; count: number; skipped: number; items: { id: string; title: string; bytes: number }[] }
+export interface StorageCleanup { bytes: number; count: number; skipped: number; details: Record<string, string[]>; errors: string[] }
 
 export interface TurnStats {
   durationMs?: number | null; apiMs?: number; ttftMs?: number | null; costUsd?: number | null; numTurns?: number;
@@ -401,6 +418,7 @@ export interface NewSessionPreset {
 }
 
 export interface Settings {
+  logRetentionDays?: LogRetentionDays;
   paths?: Partial<Record<CliId, string>>; defaultCwd?: string | null; recentFolders?: string[];
   expandedProjects?: string[]; lastSessionId?: string | null; lastProjectId?: string | null;
   projectSort?: 'activity' | 'name'; claudeMcpStartupWaitMs?: number; layout?: Record<string, number>;

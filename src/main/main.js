@@ -27,6 +27,7 @@ const { focusWindow, requestAttention, stopAttentionOnFocus } = require('./windo
 const { ApiAgentStore } = require('./api-agents');
 const { KbHost } = require('./kb/host');
 const { SearchHost } = require('./search/host');
+const { StorageService, LOG_AGES, DEFAULT_LOG_RETENTION_DAYS } = require('./storage');
 const { listModels, KINDS: API_KINDS } = require('./providers/api/catalog');
 
 // Linux/macOS: pick up the login shell's PATH (CLIs in ~/.local/bin, nvm, …) before detecting the CLIs.
@@ -56,6 +57,8 @@ let terminals = null;
 let apiAgents = null;
 let kbHost = null;
 let search = null;
+let storage = null;
+let storageTimer = null;
 let mover = null;
 let tasks = null;
 let updates = null;
@@ -92,7 +95,10 @@ async function refreshProvider(id) {
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 // claudeMcpStartupWaitMs: cap (ms) on how long the Claude CLI's first turn waits for MCP servers.
-const DEFAULT_SETTINGS = { paths: {}, defaultCwd: null, recentFolders: [], theme: DEFAULT_THEME, claudeMcpStartupWaitMs: 1500 };
+const DEFAULT_SETTINGS = {
+  paths: {}, defaultCwd: null, recentFolders: [], theme: DEFAULT_THEME, claudeMcpStartupWaitMs: 1500,
+  logRetentionDays: DEFAULT_LOG_RETENTION_DAYS,
+};
 
 function readSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { return { ...DEFAULT_SETTINGS }; }
@@ -159,6 +165,27 @@ function createWindow() {
     });
   }
   stopAttentionOnFocus(win);
+  let drained = false;
+  let draining = false;
+  const window = win;
+  window.on('close', (event) => {
+    if (drained || window.webContents.isCrashed()) return;
+    event.preventDefault();
+    if (draining) return;
+    draining = true;
+    const deadline = new Promise((resolve) => { setTimeout(resolve, 5000).unref(); });
+    const flush = (async () => {
+      if (sessions.flushTimer) clearTimeout(sessions.flushTimer);
+      sessions.flush();
+      await sessions.forwarding;
+      await window.webContents.executeJavaScript('window.__ws?.flushSnapshots()');
+      await sessions.transcripts.drain();
+    })();
+    Promise.race([flush, deadline]).catch(console.warn).finally(() => {
+      drained = true;
+      if (!window.isDestroyed()) window.close();
+    });
+  });
   win.on('closed', () => { win = null; });
 }
 
@@ -190,6 +217,7 @@ function registerIpc() {
   handle('settings:set', (patch) => {
     const s = { ...readSettings(), ...patch };
     if ('theme' in patch) { s.theme = normalizeTheme(s.theme); applyTheme(nativeTheme, s.theme); }
+    if ('logRetentionDays' in patch && s.logRetentionDays !== 0 && !LOG_AGES.includes(s.logRetentionDays)) throw new Error('Retenção de logs inválida.');
     writeSettings(s); providersCache = null; providersPending = null;
     return s;
   });
@@ -346,6 +374,7 @@ function registerIpc() {
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));
   handle('session:saveSnapshot', (id, snapshot) => sessions.saveSnapshot(id, snapshot));
+  handle('session:toolResult', (id, ref) => sessions.toolResult(id, ref));
   handle('session:refresh', (id) => sessions.refresh(id));
   handle('session:action', (id, name, arg) => sessions.action(id, name, arg));
   handle('session:stop', (id) => sessions.stop(id));
@@ -356,6 +385,9 @@ function registerIpc() {
   handle('window:attention', () => requestAttention(win));
   kbHost.registerIpc(handle, { openPath: (p) => shell.openPath(p) });
   search.registerIpc(handle);
+  handle('storage:usage', () => storage.usage());
+  handle('storage:plan', (options) => storage.plan(options));
+  handle('storage:clean', (token) => storage.clean(token));
 
   handle('dialog:pickFolder', async (defaultPath) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: defaultPath || undefined });
@@ -475,6 +507,11 @@ app.whenReady().then(() => {
   kbHost.ensure().catch((e) => console.error('kb:', e.message));
   // Search over every conversation (app sessions and the CLIs' history), indexed in a worker.
   search = new SearchHost({ userData: app.getPath('userData'), getCodexPath: () => commandPathFor('codex'), send: sendToWindow });
+  storage = new StorageService({ sessions, search, getSettings: readSettings });
+  const retainLogs = () => void storage.retainLogs().catch(console.warn);
+  retainLogs();
+  storageTimer = setInterval(retainLogs, 60 * 60 * 1000);
+  storageTimer.unref();
   tasks = new TaskRegistry({ send: sendToWindow });
   updates = new CliUpdates({
     tasks,
@@ -523,6 +560,7 @@ app.on('window-all-closed', async () => {
 let kbFlushed = false;
 app.on('before-quit', (e) => {
   quitting = true;
+  clearInterval(storageTimer);
   // Pending knowledge-base commits are written before the app exits (at most a few seconds),
   // and the search worker closes its index.
   if (kbHost && !kbFlushed) {

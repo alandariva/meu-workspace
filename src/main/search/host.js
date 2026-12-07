@@ -3,6 +3,7 @@
 // renderer's requests to it and its progress to the window.
 
 const path = require('path');
+const fs = require('fs').promises;
 const { Worker } = require('worker_threads');
 
 const CLOSE_MS = 1500;
@@ -48,6 +49,7 @@ class SearchHost {
   }
 
   call(type, args) {
+    if (this.resetting && type !== 'close') return this.resetting.then(() => this.call(type, args));
     const worker = this.ensure();
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
@@ -62,6 +64,16 @@ class SearchHost {
   search(opts) { return this.call('search', opts || {}); }
   describe(key) { return this.call('describe', { key, codexPath: this.getCodexPath() }); }
 
+  clear() {
+    if (this.resetting) return this.resetting;
+    // Close the writer before removing the files, then reopen only when search is used.
+    this.resetting = this.dispose().then(async () => {
+      for (const suffix of ['', '-wal', '-shm']) await fs.rm(this.dbFile + suffix, { force: true });
+      this.send('search:status', { running: false, done: 0, total: 0, errors: {}, finishedAt: null });
+    }).finally(() => { this.resetting = null; });
+    return this.resetting;
+  }
+
   registerIpc(handle) {
     handle('search:sync', () => this.sync());
     handle('search:refresh', (sessionId) => this.refresh(sessionId));
@@ -74,6 +86,7 @@ class SearchHost {
     if (!worker) return;
     await Promise.race([this.call('close').catch(() => {}), new Promise((r) => setTimeout(r, CLOSE_MS))]);
     this.worker = null;
+    for (const p of this.pending.values()) p.reject(new Error('O índice de busca foi fechado.'));
     this.pending.clear();
     await worker.terminate();
   }

@@ -99,7 +99,7 @@ class ProjectMover {
   /**
    * @param {object} o
    * @param {import('./projects').ProjectStore} o.projects
-   * @param {{ inFolder(folder: string): any[], stop(id: string, detail?: string): Promise<void>, relocate(from: string, to: string): string[] }} o.sessions
+   * @param {{ inFolder(folder: string): any[], stop(id: string, detail?: string): Promise<void>, relocate(from: string, to: string): Promise<string[]> }} o.sessions
    * @param {{ list(): { id: string, cwd: string }[], kill(id: string): void } | null} [o.terminals]
    * @param {() => { path: string, label: string }[]} [o.protectedPaths] folders the app itself holds open
    * @param {(from: string, to: string, info: { sessions: string[] }) => void} [o.afterMove] settings, caches…
@@ -195,7 +195,7 @@ class ProjectMover {
       }
       const projects = this.projects.relocate(from, to);
       if (renameProject && path.basename(to)) this.projects.update(id, { name: path.basename(to) });
-      const sessions = this.sessions.relocate(from, to);
+      const sessions = await this.sessions.relocate(from, to);
       const warnings = [...plan.warnings];
       let cli = { moved: { claude: 0, codex: 0 }, skipped: [] };
       if (this.relocateConversations) {

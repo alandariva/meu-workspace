@@ -15,7 +15,7 @@ export const sessions = new Map<string, SessionState>();
 
 export type DrawerTab = 'raw' | 'logs' | 'terminal';
 
-export type SettingsSection = 'appearance' | 'conversation' | 'shortcuts';
+export type SettingsSection = 'appearance' | 'conversation' | 'shortcuts' | 'storage';
 
 export interface ConfirmRequest { title: string; text: string; okLabel: string; danger?: boolean; resolve: (ok: boolean) => void }
 

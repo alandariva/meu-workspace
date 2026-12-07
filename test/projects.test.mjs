@@ -14,7 +14,15 @@ Object.defineProperty(globalThis, 'navigator', { value: { userAgent: process.pla
 const { projectFor, groupSessions, relativeTo, remapPath, recentSplit } = await import('../src/renderer/src/lib/projects.js');
 
 let passed = 0;
-const test = (name, fn) => { try { fn(); passed++; console.log(`  ok  ${name}`); } catch (e) { console.error(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; } };
+const test = (name, fn) => {
+  const ok = () => { passed++; console.log(`  ok  ${name}`); };
+  const fail = (e) => { console.error(`  FAIL ${name}\n       ${e.message}`); process.exitCode = 1; };
+  try {
+    const result = fn();
+    if (result?.then) return result.then(ok, fail);
+    ok();
+  } catch (e) { fail(e); }
+};
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-projects-'));
 const app = path.join(root, 'app');
@@ -45,23 +53,24 @@ test('rename and pin persist to disk', () => {
   assert.strictEqual(again.list()[0].id, pApp.id, 'pinned first');
 });
 test('missing folders are refused', () => assert.throws(() => store.add(path.join(root, 'nope'))));
-test('project and session notes are edited independently and survive reopening', () => {
+await test('project and session notes are edited independently and survive reopening', async () => {
   const opts = { userData: path.join(root, 'workspace'), emit: () => {}, getCommandPath: (name) => name };
   const sessionStore = new SessionManager(opts);
   const session = sessionStore.create({ provider: 'codex', cwd: app });
   const [projectNote] = store.updatePlanningNote(pApp.id, { text: ' Implementar exportação ' });
-  const [sessionNote] = sessionStore.updatePlanningNote(session.id, { text: 'Corrigir a validação' });
+  const [sessionNote] = await sessionStore.updatePlanningNote(session.id, { text: 'Corrigir a validação' });
   const [anotherProjectNote] = store.updatePlanningNote(pApp.id, { text: 'Revisar filtros' });
   store.updatePlanningNote(pApp.id, { id: projectNote.id, text: 'Exportar em CSV' });
   assert.throws(() => store.updatePlanningNote(pApp.id, { id: sessionNote.id, text: 'Projeto errado' }), /Nota não encontrada/);
-  sessionStore.saveSnapshot(session.id, { items: [{ type: 'user', text: 'Olá' }] });
+  await sessionStore.saveSnapshot(session.id, { fields: {}, length: 1, changed: [[0, { id: 'u1', type: 'user', text: 'Olá' }]] });
   const reopened = new SessionManager(opts);
-  assert.deepEqual(reopened.load(session.id).meta.planningNotes, [sessionNote]);
-  assert.equal(reopened.load(session.id).snapshot.items[0].text, 'Olá');
+  const loaded = await reopened.load(session.id);
+  assert.deepEqual(loaded.meta.planningNotes, [sessionNote]);
+  assert.equal(loaded.snapshot.items[0].text, 'Olá');
   assert.deepEqual(new ProjectStore(file).get(pApp.id).planningNotes, [anotherProjectNote, { id: projectNote.id, text: 'Exportar em CSV' }]);
   assert.equal(new ProjectStore(file).get(pApi.id).planningNotes, undefined);
-  reopened.updatePlanningNote(session.id, { id: sessionNote.id, text: null });
-  assert.deepEqual(new SessionManager(opts).load(session.id).meta.planningNotes, []);
+  await reopened.updatePlanningNote(session.id, { id: sessionNote.id, text: null });
+  assert.deepEqual((await new SessionManager(opts).load(session.id)).meta.planningNotes, []);
 });
 test('remove keeps sessions unassigned', () => { store.remove(pApi.id); assert.strictEqual(store.projectFor(path.join(api, 'x'))?.id, pApp.id); });
 

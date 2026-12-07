@@ -21,12 +21,7 @@ export const partKey = (p: Part) => (p.type === 'tool' ? p.toolId : p.blockId);
  * sum their parts' versions: tool input/output deltas bump only the part, not the item. Every
  * counter only grows, so the sum changes on any bump.
  */
-export function itemSig(it: Item): number {
-  if (it.type !== 'assistant') return it.v || 0;
-  let n = it.v || 0;
-  for (const p of it.parts) n += p.v || 0;
-  return n;
-}
+export { itemSig } from '@/store/session';
 
 // ---- UI memory that must survive virtualization (rows unmount when scrolled away) ----------
 /** Collapsible parts the user toggled (thinking / tool cards), by block or tool id. */

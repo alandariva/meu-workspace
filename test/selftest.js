@@ -591,11 +591,7 @@ console.log('Importing CLI sessions');
   const desc = { provider: 'claude', nativeId: 'abc-123', cwd: process.cwd(), title: 'Sessão do terminal', messageCount: 4 };
   const items = [{ type: 'user', id: 'h_1', text: 'oi', ts: 1, v: 0 }];
   const a = sm.createImported(desc, { items, totalMessages: 4 });
-  test('imported session keeps the native id and its history', () => {
-    assert.strictEqual(a.nativeId, 'abc-123');
-    assert.strictEqual(sm.load(a.id).snapshot.items[0].text, 'oi');
-    assert.strictEqual(a.imported.messages, 4);
-  });
+  const loaded = sm.load(a.id);
   test('importing the same session again reuses it', () => assert.strictEqual(sm.createImported(desc, { items }).id, a.id));
   const b = sm.createImported({ ...desc, fork: true }, { items });
   test('a session in use elsewhere is imported as a fork', () => assert.ok(b.id !== a.id && b.forkOnResume === true));
@@ -608,11 +604,17 @@ console.log('Importing CLI sessions');
   test('claude resumes a fork with --fork-session', () => assert.ok(args.includes('--resume') && args.includes('--fork-session')));
   const codexId = sm.createImported({ provider: 'codex', nativeId: 'cx-1', cwd: process.cwd(), title: 'cx' }, { items: [] }).id;
   Promise.all([
+    loaded,
     sm.action(codexId, 'stopTask', 'b1').then(() => null, (e) => e),
     sm.action(codexId, 'taskOutput', 'b1').then(() => null, (e) => e),
     sm.action(a.id, 'taskOutput', 'b1').then(() => null, (e) => e),
     sm.action(a.id, 'stopTask', '').then(() => null, (e) => e),
-  ]).then(async ([codex, codexOutput, notRunning, empty]) => {
+  ]).then(async ([session, codex, codexOutput, notRunning, empty]) => {
+    test('imported session keeps the native id and its history', () => {
+      assert.strictEqual(session.meta.nativeId, 'abc-123');
+      assert.strictEqual(session.snapshot.items[0].text, 'oi');
+      assert.strictEqual(session.meta.imported.messages, 4);
+    });
     test('Codex accepts stopTask and reports its unavailable output in pt-BR', () => {
       assert.match(codex.message, /não está em execução/);
       assert.match(codexOutput.message, /não disponibiliza a saída/);
@@ -627,9 +629,12 @@ console.log('Importing CLI sessions');
       assert.ok(!sm.providers.has(a.id));
     });
     test('background task actions require a task id', () => assert.match(empty.message, /Tarefa não informada/));
-  }).catch((e) => { console.error('  FAIL session-manager background actions', e); process.exitCode = 1; });
-  sm.flush && clearTimeout(sm.flushTimer);
-  fs.rmSync(dir, { recursive: true, force: true });
+  }).catch((e) => { console.error('  FAIL session-manager background actions', e); process.exitCode = 1; })
+    .finally(async () => {
+      clearTimeout(sm.flushTimer);
+      await sm.transcripts.drain();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
 }
 
 console.log('Attachments');

@@ -119,12 +119,12 @@ function restore(s: SessionState, snap: any) {
   s.limitResumes = typeof snap.limitResumes === 'number' ? snap.limitResumes : 0;
   // Anything that was running when the app closed is finished now.
   for (const it of s.items as any[]) {
-    if (it.type === 'ui' && it.status === 'pending') it.status = 'expired';
+    if (it.type === 'ui' && it.status === 'pending') { it.status = 'expired'; it.v++; }
     if (it.type !== 'assistant') continue;
     for (const p of it.parts || []) {
-      if (!p.done) { p.done = true; p.interrupted = true; }
-      if (p.type === 'tool' && p.bgStatus === 'running') p.bgStatus = 'lost';
-      for (const c of p.children || []) if (!c.done) { c.done = true; c.interrupted = true; }
+      if (!p.done) { p.done = true; p.interrupted = true; p.v++; }
+      if (p.type === 'tool' && p.bgStatus === 'running') { p.bgStatus = 'lost'; p.v++; }
+      for (const c of p.children || []) if (!c.done) { c.done = true; c.interrupted = true; p.v++; }
     }
   }
   markUnconfirmedDeliveries(s);
@@ -150,6 +150,13 @@ export function snapshotOf(s: SessionState) {
     limitResumes: s.limitResumes,
     info: { model: s.info.model, version: s.info.version, account: s.info.account, models: s.info.models, commands: s.info.commands },
   };
+}
+
+/** Parts can change independently of their assistant message. */
+export function itemSig(it: Item): number {
+  let n = it.v || 0;
+  if (it.type === 'assistant') for (const p of it.parts) n += p.v || 0;
+  return n;
 }
 
 function tl(s: SessionState, ev: { ts?: number }, icon: string, label: string, durationMs?: number) {
@@ -291,7 +298,7 @@ export function isNews(ev: WsEvent) {
 }
 
 export function applyEvent(s: SessionState, ev: WsEvent) {
-  s.version++;
+  if (ev.kind !== 'raw' && (ev.kind !== 'log' || ev.level === 'error')) s.version++;
   if (isNews(ev)) s.lastEventAt = ev.ts || Date.now();
   switch (ev.kind) {
     case 'raw':
@@ -459,6 +466,10 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
         addPart(s, ev, t);
       }
       t.output = ev.output || t.liveOutput || '';
+      t.outputLength = ev.outputLength || undefined;
+      t.detailId = ev.detailId;
+      t.detailsRemoved = undefined;
+      delete t.liveOutput;
       t.isError = !!ev.isError;
       t.exitCode = ev.exitCode;
       t.structured = ev.structured;
@@ -630,6 +641,8 @@ function linkPrograms(s: SessionState, ev: WsEvent) {
     t.title = t.title || 'Code Mode · script REPL (JavaScript)';
     t.input = { code: p.code ?? null };
     t.output = p.output ?? t.output ?? '';
+    t.outputLength = p.outputLength;
+    t.detailId = p.detailId;
     t.isError = !!p.isError;
     if (p.startedAt) t.startedAt = p.startedAt;
     if (p.endedAt) t.endedAt = p.endedAt;

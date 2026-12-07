@@ -3,11 +3,12 @@
 import { toast } from 'sonner';
 import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab, type SettingsSection } from './app-store';
-import { addUserMessage, applyEvent, createSessionState, markUiAnswered, removeUserMessage, setUserDelivery, snapshotOf, tickRunningParts } from './session';
+import { addUserMessage, applyEvent, createSessionState, itemSig, markUiAnswered, removeUserMessage, setUserDelivery, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
 import { MAX_AUTO_RESUMES, resumeMessage, resumeDueAt, shouldResume } from './limit-resume';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
 import type { PlanningNoteChange, PlanningTarget } from './types';
+import type { Item, Part, SnapshotPatch, ToolPart } from './types';
 // Pure JS modules shared with the node tests.
 import { homeOf, inFolder, projectFor, remapPath } from '@/lib/projects.js';
 import { answersFromAction } from '@/features/chat/openui-requests.js';
@@ -56,7 +57,7 @@ export async function init() {
   setInterval(tick, 500);
   setInterval(autosave, 20000);
   setInterval(checkLimitResumes, 15000);
-  window.addEventListener('beforeunload', () => { for (const id of sessions.keys()) saveNow(id); });
+  window.addEventListener('beforeunload', autosave);
 }
 
 export async function detectProviders(force: boolean) {
@@ -209,21 +210,87 @@ function tick() {
 
 // ------------------------------------------------------------------ persistence
 const saveTimers = new Map<string, any>();
-const savedVersion = new Map<string, number>();
+const saved = new Map<string, { version: number; items: { item: Item; sig: number }[] }>();
+const saving = new Map<string, Promise<void>>();
+function visitTools(parts: Part[], fn: (part: ToolPart) => boolean): boolean {
+  let changed = false;
+  for (const part of parts) {
+    if (part.type !== 'tool') continue;
+    const updated = fn(part);
+    const childUpdated = part.children ? visitTools(part.children, fn) : false;
+    if (updated || childUpdated) {
+      part.v = (part.v || 0) + 1;
+      changed = true;
+    }
+  }
+  return changed;
+}
 export function scheduleSave(id: string) {
   clearTimeout(saveTimers.get(id));
-  saveTimers.set(id, setTimeout(() => saveNow(id), 1500));
+  saveTimers.set(id, setTimeout(() => {
+    saveTimers.delete(id);
+    void saveNow(id).catch(console.warn);
+  }, 1500));
 }
 export function saveNow(id: string): Promise<void> {
   const s = sessions.get(id);
-  if (!s || savedVersion.get(id) === s.version) return Promise.resolve();
-  savedVersion.set(id, s.version);
-  // A failed write is tried again at the next autosave.
-  return api.saveSnapshot(id, JSON.parse(JSON.stringify(snapshotOf(s)))).catch(() => { savedVersion.delete(id); });
+  if (!s) return Promise.resolve();
+  const inFlight = saving.get(id);
+  if (inFlight) return inFlight.then(() => saveNow(id));
+  const previous = saved.get(id);
+  if (previous?.version === s.version) return Promise.resolve();
+  const { items, ...fields } = snapshotOf(s);
+  const changed: SnapshotPatch['changed'] = [];
+  const marks = items.map((item, i) => {
+    const sig = itemSig(item);
+    if (previous?.items[i]?.item !== item || previous.items[i].sig !== sig) changed.push([i, item]);
+    return { item, sig };
+  });
+  const version = s.version;
+  const task = api.saveSnapshot(id, { fields, length: items.length, changed }).then((compacted) => {
+    if (sessions.get(id) !== s) return;
+    if (compacted.length) {
+      const updates = new Map(compacted.map((result) => [`${result.itemId}/${result.toolId}`, result]));
+      for (const mark of marks) {
+        if (mark.item.type !== 'assistant') continue;
+        const before = itemSig(mark.item);
+        visitTools(mark.item.parts, (part) => {
+          const update = updates.get(`${mark.item.id}/${part.toolId}`);
+          if (!update || part.v !== update.version) return false;
+          const { detailId, output, outputLength } = update;
+          Object.assign(part, { detailId, output, outputLength });
+          delete part.structured;
+          delete part.liveOutput;
+          return true;
+        });
+        if (mark.sig === before) mark.sig = itemSig(mark.item);
+      }
+      bumpSessions([id]);
+    }
+    saved.set(id, { version, items: marks });
+  }).finally(() => { saving.delete(id); });
+  saving.set(id, task);
+  return task;
 }
 /** Writes every open session's transcript now (the search reads them from disk). */
 export const flushSnapshots = () => Promise.all([...sessions.keys()].map(saveNow));
-function autosave() { for (const id of sessions.keys()) saveNow(id); }
+function autosave() { for (const id of sessions.keys()) void saveNow(id).catch(console.warn); }
+
+/** A cached transcript may stay open while its stored tool details are removed. */
+export function forgetToolDetails(details: Record<string, string[]>) {
+  for (const [id, refs] of Object.entries(details)) {
+    const s = sessions.get(id);
+    if (!s) continue;
+    const removed = new Set(refs);
+    for (const item of s.items) if (item.type === 'assistant') visitTools(item.parts, (part) => {
+      if (!part.detailId || !removed.has(part.detailId)) return false;
+      delete part.detailId;
+      part.detailsRemoved = true;
+      return true;
+    });
+  }
+  bumpSessions(Object.keys(details));
+}
 
 function persistSelection() {
   const st = getApp();
@@ -244,13 +311,18 @@ export async function refreshMetas() {
 
 export async function selectSession(id: string) {
   const st = getApp();
-  if (st.activeId && st.activeId !== id) saveNow(st.activeId);
+  if (st.activeId && st.activeId !== id) void saveNow(st.activeId).catch(console.warn);
   if (!sessions.has(id)) {
     let loaded: Awaited<ReturnType<typeof api.loadSession>>;
     try { loaded = await api.loadSession(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
     const { meta, snapshot } = loaded;
     if (!meta) { toast.error('Sessão não encontrada'); return; }
-    sessions.set(id, createSessionState(meta, snapshot));
+    if (!sessions.has(id)) {
+      const items = (snapshot?.items || []) as Item[];
+      const marks = items.map((item) => ({ item, sig: itemSig(item) }));
+      sessions.set(id, createSessionState(meta, snapshot));
+      saved.set(id, { version: -1, items: marks });
+    }
   }
   const s = sessions.get(id)!;
   const proj = projectFor(homeOf(s.meta), getApp().projects);
@@ -483,7 +555,7 @@ export function setAutoResume(id: string, on: boolean, text?: string) {
   s.version++;
   bumpSessions([id]);
   if (on && changed && s.limitWait) noteLimitReached(s);
-  void saveNow(id);
+  void saveNow(id).catch(console.warn);
   checkLimitResumes();
 }
 
@@ -729,6 +801,9 @@ export async function removeSessionWithWorktree(meta: SessionMeta) {
 
 async function forgetRemoved(meta: SessionMeta) {
   sessions.delete(meta.id);
+  clearTimeout(saveTimers.get(meta.id));
+  saveTimers.delete(meta.id);
+  saved.delete(meta.id);
   drafts.delete(meta.id);
   setUnseen(meta.id, null);
   const metas = await api.listSessions();
@@ -748,7 +823,7 @@ export async function refreshProjects() {
 export function selectProject(id: string | null) {
   if (id) loadExternal(id);
   const st = getApp();
-  if (st.activeId) saveNow(st.activeId);
+  if (st.activeId) void saveNow(st.activeId).catch(console.warn);
   setApp((cur) => ({ activeProjectId: id, activeId: null, mcpOpen: false, activeTab: 'chat', expanded: id && !cur.expanded.includes(id) ? [...cur.expanded, id] : cur.expanded }));
   persistSelection();
 }

@@ -10,6 +10,7 @@ const path = require('path');
 const claudeHistory = require('../history/claude-history');
 const codexHistory = require('../history/codex-history');
 const { docsOfTranscript } = require('./text');
+const { detailsFile, metadataFile, withDetails } = require('../transcript-data');
 
 const ALL_ITEMS = 1e9; // index whole histories, not just what an import would show
 const PROGRESS_MS = 250;
@@ -32,6 +33,7 @@ class SearchIndexer {
    */
   constructor({ index, userData, createCodexCatalog, onStatus }) {
     this.index = index;
+    this.userData = userData;
     this.sessionsDir = path.join(userData, 'sessions');
     this.createCodexCatalog = createCodexCatalog || ((codexPath) => codexHistory.createCatalog({ codexPath }));
     this.onStatus = onStatus || (() => {});
@@ -125,24 +127,37 @@ class SearchIndexer {
       let st;
       try { st = await fsp.stat(file); } catch { continue; }
       present.add(key);
-      if (indexed.get(key)?.sig === signature(st)) continue;
-      jobs.push({ updatedAt: st.mtimeMs, run: () => this.readApp(id, st) });
+      const sig = await this.appSignature(id, st);
+      if (indexed.get(key)?.sig === sig) continue;
+      jobs.push({ updatedAt: st.mtimeMs, run: () => this.readApp(id, st, sig) });
     }
     for (const c of indexed.values()) if (c.origin === 'app' && !present.has(c.key)) this.index.remove(c.key);
     await this.process(jobs, errors);
   }
 
-  async readApp(id, st) {
-    const { meta, snapshot } = JSON.parse(await fsp.readFile(path.join(this.sessionsDir, `${id}.json`), 'utf8'));
+  async appSignature(id, st) {
+    const stamp = async (file) => {
+      try { return signature(await fsp.stat(file)); } catch (e) { if (e.code !== 'ENOENT') throw e; return ''; }
+    };
+    const [meta, details] = await Promise.all([stamp(metadataFile(this.userData, id)), stamp(detailsFile(this.userData, id))]);
+    return `${signature(st)}/${meta}/${details}`;
+  }
+
+  async readApp(id, st, sig) {
+    const data = JSON.parse(await fsp.readFile(path.join(this.sessionsDir, `${id}.json`), 'utf8'));
+    let meta = data.meta;
+    try { meta = JSON.parse(await fsp.readFile(metadataFile(this.userData, id), 'utf8')); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (!meta?.id) return;
     const key = `app:${id}`;
-    const items = snapshot?.items || [];
+    const items = data.snapshot?.items || [];
     const updatedAt = meta.updatedAt || st.mtimeMs;
+    const docs = withDetails(detailsFile(this.userData, id), (read) => docsOfTranscript(items, read));
     this.index.replace({
       key, origin: 'app', provider: meta.provider, sessionId: meta.id, nativeId: meta.nativeId, cwd: meta.cwd,
-      title: meta.title, updatedAt, items: Math.max(1, items.length), sig: signature(st),
+      title: meta.title, updatedAt, items: Math.max(1, items.length), sig,
       extra: { forkOnResume: !!meta.forkOnResume, imported: meta.imported || null, agentName: meta.agentName || null },
-    }, [...titleDoc(meta.title, updatedAt), ...docsOfTranscript(items)]);
+    }, [...titleDoc(meta.title, updatedAt), ...docs]);
   }
 
   /** One app session, read right away if it changed (searching inside the open conversation). */
@@ -154,8 +169,9 @@ class SearchIndexer {
       this.index.remove(`app:${id}`);
       return false;
     }
-    if (this.index.conversation(`app:${id}`)?.sig === signature(st)) return false;
-    await this.readApp(id, st);
+    const sig = await this.appSignature(id, st);
+    if (this.index.conversation(`app:${id}`)?.sig === sig) return false;
+    await this.readApp(id, st, sig);
     return true;
   }
 

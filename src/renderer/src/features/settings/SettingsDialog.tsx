@@ -13,6 +13,7 @@ import { SettingsFilter } from './settings-ui';
 import { AppearanceSection } from './AppearanceSection';
 import { ConversationSection } from './ConversationSection';
 import { ShortcutsSection } from './ShortcutsSection';
+import { StorageSection } from './StorageSection';
 
 const SEARCH_ID = 'settings-search';
 
@@ -20,6 +21,7 @@ const CONTENT: Record<SettingsSection, () => React.JSX.Element | null> = {
   appearance: AppearanceSection,
   conversation: ConversationSection,
   shortcuts: ShortcutsSection,
+  storage: StorageSection,
 };
 
 function SettingsBody({ section }: { section: SettingsSection }) {
@@ -127,7 +129,7 @@ export function SettingsDialog() {
       >
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-border pr-3 pl-5">
           <DialogTitle className="text-[15px] font-semibold">Configurações</DialogTitle>
-          <DialogDescription className="sr-only">Aparência, conversa e atalhos de teclado do Meu Workspace.</DialogDescription>
+          <DialogDescription className="sr-only">Preferências e armazenamento do Meu Workspace.</DialogDescription>
           <DialogClose
             aria-label="Fechar"
             className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-surface-3 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40"

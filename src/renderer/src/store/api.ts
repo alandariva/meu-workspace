@@ -1,7 +1,7 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
 import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, SkillItem, SkillOp, SkillPreviewItem, SkillScope, SkillSearchResult, SkillsLibraryConfig, SkillsLibraryStatus, SkillsPreflight, SkillsState, UpdatePreflight, UpdatesState, WsEvent } from './types';
-import type { PlanningNote, PlanningNoteChange, PlanningTarget } from './types';
+import type { CompactedResult, PlanningNote, PlanningNoteChange, PlanningTarget, SnapshotPatch, StorageCleanup, StorageKind, StoragePlan, StorageUsage } from './types';
 
 export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -50,7 +50,11 @@ export interface WorkspaceApi {
   interrupt(id: string): Promise<void>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
-  saveSnapshot(id: string, snapshot: any): Promise<void>;
+  saveSnapshot(id: string, patch: SnapshotPatch): Promise<CompactedResult[]>;
+  toolResult(id: string, ref: string): Promise<{ output?: string; structured?: any } | null>;
+  storageUsage(): Promise<StorageUsage>;
+  storagePlan(opts: { kind: StorageKind; days?: number; sessionId?: string }): Promise<StoragePlan>;
+  storageClean(token: string): Promise<StorageCleanup>;
   refreshSession(id: string): Promise<void>;
   sessionAction(id: string, name: string, arg?: any): Promise<any>;
   stopSession(id: string): Promise<void>;

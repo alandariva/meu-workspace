@@ -413,8 +413,11 @@ No Codex, o app acompanha os avisos `mcpServer/startupStatus/updated` e mostra q
 ## Onde ficam os dados
 
 Na pasta de dados do app (`%APPDATA%\Meu Workspace`):
-- `sessions\<id>.json`: metadados e transcrição de cada sessão.
+- `sessions\<id>.json`: transcrição de cada sessão, com prévias de resultados de ferramentas.
+- `session-meta\<id>.json`: metadados atualizados separadamente da transcrição.
+- `tool-details\<id>.sqlite`: saídas longas e dados estruturados, lidos ao expandir a ferramenta.
 - `logs\<id>.jsonl`: todo o tráfego bruto do protocolo.
+- `attachments\<id>\`: arquivos colados no chat.
 - `settings.json`: pastas recentes e caminhos personalizados dos CLIs.
 - `api-agents.json`: agentes de API (chaves criptografadas pelo cofre do sistema).
 - `api-conversations\<id>.json`: conversa das sessões de agentes de API, no formato da API.
@@ -423,6 +426,8 @@ Na pasta de dados do app (`%APPDATA%\Meu Workspace`):
 Sessões, projetos, configurações e agentes de API são gravados num arquivo temporário, descarregado no disco e só então renomeado: se o app ou o computador cair no meio, fica o conteúdo antigo ou o novo, nunca metade. Um arquivo de sessão que não puder ser lido é mantido como está (o app avisa no console e não grava por cima).
 
 A conversa em si também fica no histórico do próprio CLI (`~/.claude`, `~/.codex`, `~/.gemini`).
+
+Em **Configurações → Armazenamento**, veja quanto as sessões ocupam e calcule quanto pode liberar. A limpeza manual pode apagar logs antigos de sessões inativas, remover detalhes de ferramentas preservando as prévias ou limpar o índice de busca. A busca recria o índice quando usada novamente. Por padrão, a retenção automática apaga logs de sessões inativas após 7 dias. É possível mudar o prazo para 30 ou 90 dias ou desativar a limpeza automática.
 
 ## Estrutura
 

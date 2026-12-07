@@ -12,6 +12,8 @@ const { GeminiProvider } = require('./providers/gemini');
 const { ApiProvider } = require('./providers/api');
 const attach = require('./attachments');
 const { writeFileAtomic, removeLeftovers } = require('./atomic-write');
+const { metadataFile, parseFile, separateResult, validId } = require('./transcript-data');
+const { TranscriptHost } = require('./transcript-host');
 const { changePlanningNotes } = require('./planning-notes');
 const toolModes = require('./tool-modes');
 const { contains, remapPath } = require('./projects');
@@ -41,17 +43,25 @@ class SessionManager {
     this.logStreams = new Map();
     this.trackers = new Map(); // session id -> tool mode metrics tracker (tool-modes/stats.js)
     this.queue = [];
+    this.transcripts = new TranscriptHost(userData);
+    this.detailsInFlight = new Map();
+    this.background = new Map();
+    this.closing = new Set();
+    this.sending = new Map();
     this.flushTimer = null;
     this.loadAll();
   }
 
   loadAll() {
     removeLeftovers(this.dir);
+    removeLeftovers(path.join(this.userData, 'session-meta'));
     for (const f of fs.readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
       try {
-        const data = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8'));
-        if (data.meta?.id) this.metas.set(data.meta.id, data.meta);
+        const id = f.slice(0, -5);
+        if (!validId(id)) continue;
+        const meta = parseFile(metadataFile(this.userData, id)) || this.readFile(id).meta;
+        if (meta?.id === id) this.metas.set(id, meta);
       } catch (e) { console.warn(`sessão ilegível, mantida no disco: ${path.join(this.dir, f)} (${e.message})`); }
     }
   }
@@ -75,10 +85,8 @@ class SessionManager {
 
   writeMeta(id) {
     const meta = this.metas.get(id);
-    if (!meta) return;
-    const data = this.readFile(id);
-    data.meta = meta;
-    this.writeData(id, data);
+    if (!meta || this.closing.has(id)) return Promise.resolve();
+    return this.transcripts.call('metadata', id, { meta });
   }
 
   list() {
@@ -139,25 +147,34 @@ class SessionManager {
     return meta;
   }
 
-  load(id) {
-    const data = this.readFile(id);
+  async load(id) {
+    if (!this.metas.has(id)) throw new Error('Sessão não encontrada.');
+    const data = await this.transcripts.call('load', id);
+    if (!data) throw new Error('Sessão não encontrada.');
     return { meta: this.metas.get(id) || data.meta, snapshot: data.snapshot || null };
   }
 
-  saveSnapshot(id, snapshot) {
-    const data = this.readFile(id);
-    data.meta = this.metas.get(id) || data.meta;
-    data.snapshot = snapshot;
-    this.writeData(id, data);
+  saveSnapshot(id, patch) {
+    const meta = this.metas.get(id);
+    if (!meta || this.closing.has(id)) return Promise.reject(new Error('Sessão indisponível.'));
+    return this.transcripts.call('save', id, { meta, patch });
   }
 
-  updatePlanningNote(id, change) {
+  toolResult(id, ref) {
+    if (!this.metas.has(id) || !validId(ref)) throw new Error('Resultado inválido.');
+    return this.transcripts.call('result', id, { ref });
+  }
+
+  async updatePlanningNote(id, change) {
     const meta = this.metas.get(id);
     if (!meta) throw new Error('Sessão não encontrada');
-    const notes = changePlanningNotes(meta.planningNotes, change);
-    const data = this.readFile(id);
-    this.writeData(id, { ...data, meta: { ...meta, planningNotes: notes } });
+    const previous = meta.planningNotes;
+    const notes = changePlanningNotes(previous, change);
     meta.planningNotes = notes;
+    try { await this.writeMeta(id); } catch (e) {
+      if (meta.planningNotes === notes) meta.planningNotes = previous;
+      throw e;
+    }
     return notes;
   }
 
@@ -204,6 +221,19 @@ class SessionManager {
     const meta = this.metas.get(id);
     if (ev.kind === 'raw' || ev.kind === 'log') this.appendLog(id, ev);
     if (meta) {
+      if (ev.kind === 'bg.list') {
+        const tasks = new Set((ev.tasks || []).map((task) => task.taskId));
+        if (tasks.size) this.background.set(id, tasks); else this.background.delete(id);
+      } else if (ev.kind === 'bg.start' && ev.backgrounded !== false) {
+        const tasks = this.background.get(id) || new Set();
+        tasks.add(ev.taskId);
+        this.background.set(id, tasks);
+      } else if (ev.kind === 'bg.end' || (ev.kind === 'bg.update' && ev.status && ev.status !== 'running')) {
+        const tasks = this.background.get(id);
+        if (tasks?.delete(ev.taskId) && !tasks.size) this.background.delete(id);
+      } else if (ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) {
+        this.background.delete(id);
+      }
       let dirty = false;
       if (ev.kind === 'info' && ev.nativeId && ev.nativeId !== meta.nativeId) {
         // After a fork the CLI reports the copy's id: from now on resume the copy, not the original.
@@ -222,7 +252,7 @@ class SessionManager {
       if (ev.kind === 'usage' && ev.scope === 'turn' && typeof ev.costUsd === 'number') meta.costUsd = (meta.costUsd || 0) + ev.costUsd;
       if (provider.meta.nativeId && provider.meta.nativeId !== meta.nativeId) { meta.nativeId = provider.meta.nativeId; dirty = true; }
       // A failed write must not take the event stream down; the next change tries again.
-      if (dirty) { try { this.writeMeta(id); } catch (e) { console.error(`não foi possível salvar a sessão ${id}: ${e.message}`); } }
+      if (dirty) void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
     }
     this.queue.push({ sessionId: id, ...ev });
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 24);
@@ -233,7 +263,37 @@ class SessionManager {
     if (!this.queue.length) return;
     const batch = this.queue;
     this.queue = [];
-    this.emitToRenderer(batch);
+    const entries = new Map();
+    const original = new Map();
+    const preview = (id, event) => {
+      const compact = separateResult(event.output, event.structured, (ref, body) => {
+        if (!entries.has(id)) entries.set(id, []);
+        entries.get(id).push([ref, body]);
+      });
+      return compact ? { ...event, ...compact, structured: undefined } : event;
+    };
+    const cooked = batch.map((ev) => {
+      if (ev.kind === 'tool.end') return preview(ev.sessionId, ev);
+      if (ev.kind === 'program.link') return { ...ev, programs: (ev.programs || []).map((program) => preview(ev.sessionId, program)) };
+      return ev;
+    });
+    for (const id of entries.keys()) this.detailsInFlight.set(id, (this.detailsInFlight.get(id) || 0) + 1);
+    const run = async () => {
+      await Promise.all([...entries].map(async ([id, results]) => {
+        try { await this.transcripts.call('store', id, { entries: results }); }
+        catch (e) { original.set(id, true); console.error(`Falha ao guardar resultados da sessão ${id}: ${e.message}`); }
+        finally {
+          const count = this.detailsInFlight.get(id);
+          if (count === 1) this.detailsInFlight.delete(id); else this.detailsInFlight.set(id, count - 1);
+        }
+      }));
+      this.emitToRenderer(cooked.map((ev, i) => original.has(ev.sessionId) ? batch[i] : ev));
+    };
+    // A compact result reaches the renderer only after its full version is durable.
+    if (!entries.size && !this.forwarding) { this.emitToRenderer(batch); return; }
+    const forwarding = (this.forwarding || Promise.resolve()).then(run);
+    this.forwarding = forwarding;
+    void forwarding.finally(() => { if (this.forwarding === forwarding) this.forwarding = null; }).catch(console.error);
   }
 
   appendLog(id, ev) {
@@ -241,12 +301,16 @@ class SessionManager {
     if (!s) {
       s = fs.createWriteStream(this.logFile(id), { flags: 'a' });
       this.logStreams.set(id, s);
+      s.on('error', (error) => {
+        if (this.logStreams.get(id) === s) this.logStreams.delete(id);
+        console.error(`Falha no log da sessão ${id}: ${error.message}`);
+      });
     }
     s.write(JSON.stringify({ ts: ev.ts, kind: ev.kind, dir: ev.dir, level: ev.level, source: ev.source, line: ev.line, text: ev.text }) + '\n');
   }
 
   // Validates a prompt and records it on the session's metadata (title, last activity).
-  prepareMessage(id, text, attachments) {
+  async prepareMessage(id, text, attachments) {
     text = typeof text === 'string' ? text : '';
     const files = attach.normalize(attachments); // re-read from disk; throws on a missing file
     if (!text.trim() && !files.length) throw new Error('Mensagem vazia.');
@@ -254,17 +318,23 @@ class SessionManager {
     if (meta) {
       if (meta.title === 'Nova sessão' || !meta.title) meta.title = (text.replace(/\s+/g, ' ').trim() || attach.titleFor(files)).slice(0, 70) || 'Sessão';
       meta.updatedAt = Date.now(); // a message sent is the session's latest event (projects sort by it)
-      this.writeMeta(id);
+      await this.writeMeta(id);
     }
     return { text, files };
   }
 
   async send(id, text, attachments) {
-    const msg = this.prepareMessage(id, text, attachments);
-    const p = await this.ensureProvider(id);
-    if (msg.files.length) await p.send(msg.text, msg.files);
-    else await p.send(msg.text);
-    return this.metas.get(id);
+    this.sending.set(id, (this.sending.get(id) || 0) + 1);
+    try {
+      const msg = await this.prepareMessage(id, text, attachments);
+      const p = await this.ensureProvider(id);
+      if (msg.files.length) await p.send(msg.text, msg.files);
+      else await p.send(msg.text);
+      return this.metas.get(id);
+    } finally {
+      const count = this.sending.get(id);
+      if (count === 1) this.sending.delete(id); else this.sending.set(id, count - 1);
+    }
   }
 
   /** Whether this session's provider can redirect a running turn (see BaseProvider.steer). */
@@ -283,7 +353,7 @@ class SessionManager {
     if (!this.canSteer(id)) return { mode: 'unsupported', meta: this.metas.get(id) };
     const running = this.providers.get(id);
     if (!running || !running.busy) return { mode: 'started', meta: await this.send(id, text, attachments) };
-    const msg = this.prepareMessage(id, text, attachments);
+    const msg = await this.prepareMessage(id, text, attachments);
     const r = await running.steer(msg.text, msg.files, messageId);
     return { mode: r?.mode || 'steered', awaitingDelivery: r?.awaitingDelivery, meta: this.metas.get(id) };
   }
@@ -314,7 +384,7 @@ class SessionManager {
     if ('archivedAt' in clean && clean.archivedAt !== null && !(Number.isFinite(clean.archivedAt) && clean.archivedAt > 0)) delete clean.archivedAt;
     Object.assign(meta, clean);
     if (meta.archivedAt === null) delete meta.archivedAt;
-    this.writeMeta(id);
+    await this.writeMeta(id);
     // Archiving is the app's own business: the CLI never hears about it.
     const { archivedAt: _archived, ...forProvider } = clean;
     // A provider still starting was built from the old metadata: it gets the patch once ready.
@@ -349,7 +419,7 @@ class SessionManager {
     if (name === 'remoteControl') {
       if (!p.setRemoteControl) throw new Error('Remote Control só existe para sessões do Claude.');
       const meta = this.metas.get(id);
-      if (meta) { meta.remoteControl = !!arg; this.writeMeta(id); }
+      if (meta) { meta.remoteControl = !!arg; await this.writeMeta(id); }
       return p.setRemoteControl(!!arg);
     }
     throw new Error(`Ação desconhecida: ${name}`);
@@ -415,8 +485,9 @@ class SessionManager {
    * The folder `from` moved to `to` (project-move.js, after stopping their processes): the
    * sessions in it work in the new path from now on. Returns the ids that changed.
    */
-  relocate(from, to) {
+  async relocate(from, to) {
     const changed = [];
+    const writes = [];
     for (const meta of this.metas.values()) {
       let touched = false;
       const next = remapPath(meta.cwd, from, to);
@@ -431,16 +502,25 @@ class SessionManager {
         }
       }
       if (!touched) continue;
-      try { this.writeMeta(meta.id); } catch (e) { console.error(`não foi possível salvar a sessão ${meta.id}: ${e.message}`); }
+      writes.push(this.writeMeta(meta.id).catch((e) => console.error(`não foi possível salvar a sessão ${meta.id}: ${e.message}`)));
       changed.push(meta.id);
     }
+    await Promise.all(writes);
     return changed;
   }
 
   async remove(id) {
-    await this.stop(id);
-    this.metas.delete(id);
-    try { fs.unlinkSync(this.file(id)); } catch { /* ignore */ }
+    if (!this.metas.has(id) || this.closing.has(id)) return;
+    this.closing.add(id);
+    try {
+      await this.stop(id);
+      if (this.flushTimer) clearTimeout(this.flushTimer);
+      this.flush();
+      await this.forwarding;
+      await this.transcripts.call('remove', id);
+      this.metas.delete(id);
+      this.background.delete(id);
+    } finally { this.closing.delete(id); }
     try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
     if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images
     const s = this.logStreams.get(id);
@@ -458,7 +538,7 @@ class SessionManager {
       if (agent && (meta.agentName !== agent.name || meta.agentKind !== agent.kind)) {
         meta.agentName = agent.name;
         meta.agentKind = agent.kind;
-        this.writeMeta(meta.id);
+        await this.writeMeta(meta.id);
       }
       const p = this.providers.get(meta.id);
       if (p && !p.busy) {
@@ -472,8 +552,13 @@ class SessionManager {
   async disposeAll() {
     for (const [, p] of this.providers) { try { await p.dispose(); } catch { /* ignore */ } }
     this.providers.clear();
+    this.background.clear();
     for (const [, s] of this.logStreams) s.end();
     this.logStreams.clear();
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flush();
+    await this.forwarding;
+    await this.transcripts.drain();
   }
 }
 

@@ -78,7 +78,7 @@ function uiText(item) {
  * @returns {{ item: string, part: string|null, parents: string[], ord: number, kind: string, label: string|null,
  *             ts: number, error: boolean, msg: string, think: string, cmd: string, out: string, file: string }[]}
  */
-function docsOfTranscript(items) {
+function docsOfTranscript(items, readDetails) {
   const docs = [];
   const push = (base, cols) => {
     const doc = { part: null, parents: [], label: null, error: false, msg: '', think: '', cmd: '', out: '', file: '', ...base };
@@ -96,8 +96,10 @@ function docsOfTranscript(items) {
     if (part.type === 'text') push({ ...base, ts, kind: 'assistant', part: part.blockId, parents }, { msg: part.text });
     else if (part.type === 'thinking') push({ ...base, ts, kind: 'thinking', part: part.blockId, parents }, { think: part.text });
     else if (part.type === 'tool') {
+      const detail = part.detailId && readDetails?.(part.detailId);
+      const result = detail ? { ...part, ...detail, output: detail.output || part.output } : part;
       push({ ...base, ts, kind: 'tool', part: part.toolId, parents, label: part.name || null, error: !!part.isError },
-        { cmd: commandText(part), out: outputText(part), file: filesOf(part).join('\n') });
+        { cmd: commandText(part), out: outputText(result), file: filesOf(result).join('\n') });
       if (parents.length < MAX_DEPTH) for (const c of part.children || []) walk(c, base, [...parents, part.toolId]);
     }
   };

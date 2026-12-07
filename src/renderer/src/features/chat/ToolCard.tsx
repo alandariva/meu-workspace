@@ -1,16 +1,17 @@
 // Tool call card: collapsible summary (icon, name, title, sub-events, exit code, duration,
 // status) and a lazily rendered body (command, file link, diff, input, live/final output,
 // stderr, subagent activity, id).
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import {
-  Bot, Brain, Braces, Check, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
-  SquareTerminal, Wrench, X, type LucideIcon,
+  Bot, Brain, Braces, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
+  SquareTerminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import * as A from '@/store/actions';
+import { api } from '@/store/api';
 import type { Part, ToolPart } from '@/store/types';
 import { fmtMs, pretty, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { expandedOutputs, openState } from './context';
+import { expandedOutputs, openState, useChatSession } from './context';
 import { Pill, Spinner } from './pills';
 import { BgOutputView, bgStatus } from '@/features/session/BgTasks';
 import { FileRef } from '@/features/files/file-actions';
@@ -103,10 +104,68 @@ function BgSection({ part }: { part: ToolPart }) {
   );
 }
 
-function ToolBody({ part }: { part: ToolPart; v: number }) {
+type Result = Awaited<ReturnType<typeof api.toolResult>>;
+
+function useToolResult(ref?: string) {
+  const sessionId = useChatSession()?.meta.id;
+  const [loaded, setLoaded] = useState<{ ref: string; detail: Result; error?: string }>();
+  useEffect(() => {
+    if (!sessionId || !ref) return;
+    let live = true;
+    api.toolResult(sessionId, ref).then(
+      (detail) => { if (live) setLoaded({ ref, detail }); },
+      (e: Error) => { if (live) setLoaded({ ref, detail: null, error: e.message }); },
+    );
+    return () => { live = false; };
+  }, [sessionId, ref]);
+  return ref && loaded?.ref === ref ? loaded : undefined;
+}
+
+function ResultOutput({ part, loaded, label }: { part: ToolPart; loaded?: ReturnType<typeof useToolResult>; label?: string }) {
   const [full, setFull] = useState(() => expandedOutputs.has(part.toolId));
+  const out = part.done ? loaded?.detail?.output || part.output : part.liveOutput;
+  const count = Math.max(part.outputLength || 0, out?.length || 0);
+  const shown = full || !out ? out : out.slice(0, OUTPUT_LIMIT);
+  const status = part.detailId && !loaded ? 'Carregando resultado…'
+    : loaded?.error ? `Falha ao carregar os detalhes: ${loaded.error}`
+    : part.detailsRemoved || (part.detailId && !loaded?.detail) ? 'Detalhes removidos do armazenamento.' : null;
+  if (!out && !status) return part.done ? null : <div className="text-muted-foreground">Executando…</div>;
+  return (
+    <div data-mw-col="out">
+      <KvLabel>
+        <span>{label || (part.done ? (part.isError ? 'Erro' : 'Resultado') : 'Saída (ao vivo)')}</span>
+        {count > 0 && <span>{count.toLocaleString('pt-BR')} caracteres</span>}
+      </KvLabel>
+      {shown && <CodeBox text={shown} err={part.isError} />}
+      {status && <div className="mt-1 text-xs text-muted-foreground" role="status">{status}</div>}
+      {!full && out && out.length > OUTPUT_LIMIT && (
+        <button
+          type="button"
+          className="mt-1.5 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11.5px] hover:bg-surface-hover"
+          onClick={() => { expandedOutputs.add(part.toolId); setFull(true); }}
+        >
+          Mostrar tudo ({(out.length - OUTPUT_LIMIT).toLocaleString('pt-BR')} caracteres restantes)
+        </button>
+      )}
+    </div>
+  );
+}
+
+function StructuredResult({ value }: { value: unknown }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs text-muted-foreground">Dados estruturados</summary>
+      {open && <CodeBox text={pretty(value)} />}
+    </details>
+  );
+}
+
+function ToolBody({ part }: { part: ToolPart; v: number }) {
+  const loaded = useToolResult(part.detailId);
+  const structured = loaded?.detail?.structured ?? part.structured;
   const input = part.input;
-  const diff = editDiff(part);
+  const diff = editDiff({ ...part, structured });
   const sections: ReactNode[] = [];
   const hasInput = input && typeof input === 'object' && Object.keys(input).length > 0;
   if (hasInput) {
@@ -127,34 +186,12 @@ function ToolBody({ part }: { part: ToolPart; v: number }) {
   } else if (part.partial) {
     sections.push(<Section key="partial" label="Entrada (sendo gerada)"><CodeBox text={part.partial} /></Section>);
   }
-  const out = part.done ? part.output : part.liveOutput;
-  if (out) {
-    const shown = full || out.length <= OUTPUT_LIMIT ? out : out.slice(0, OUTPUT_LIMIT);
-    sections.push(
-      <div key="out" data-mw-col="out">
-        <KvLabel>
-          <span>{part.done ? (part.isError ? 'Erro' : 'Resultado') : 'Saída (ao vivo)'}</span>
-          <span>{out.length.toLocaleString('pt-BR')} caracteres</span>
-        </KvLabel>
-        <CodeBox text={shown} err={part.isError} />
-        {!full && out.length > OUTPUT_LIMIT && (
-          <button
-            type="button"
-            className="mt-1.5 rounded-md border border-border bg-surface-2 px-2 py-0.5 text-[11.5px] hover:bg-surface-hover"
-            onClick={() => { expandedOutputs.add(part.toolId); setFull(true); }}
-          >
-            Mostrar tudo ({(out.length - OUTPUT_LIMIT).toLocaleString('pt-BR')} caracteres restantes)
-          </button>
-        )}
-      </div>,
-    );
-  } else if (!part.done) {
-    sections.push(<div key="running" className="text-muted-foreground">Executando…</div>);
-  }
+  sections.push(<ResultOutput key="out" part={part} loaded={loaded} />);
   if (part.bgTaskId) sections.push(<BgSection key="bg" part={part} />);
-  if (part.structured && !diff && part.structured.stderr) {
-    sections.push(<Section key="stderr" col="out" label="stderr"><CodeBox text={String(part.structured.stderr)} err /></Section>);
+  if (!diff && structured?.stderr) {
+    sections.push(<Section key="stderr" col="out" label="stderr"><CodeBox text={String(structured.stderr)} err /></Section>);
   }
+  if (structured != null) sections.push(<StructuredResult key="structured" value={structured} />);
   if (part.children?.length) {
     sections.push(
       <Section key="kids" label="Atividade do subagente">
@@ -177,15 +214,12 @@ function ChildRow({ c }: { c: Part }) {
       </div>
     );
   }
-  const Icon = CATEGORY_ICON[c.category || 'other'] || Wrench;
-  return (
-    <div data-mw-part={c.toolId} className="flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground">
-      <Icon className="size-3 shrink-0 text-tool" />
-      <span className="text-text-2">{c.name}</span>
-      <span className="min-w-0 truncate">{truncate(c.title || '', 100)}</span>
-      {c.done ? (c.isError ? <X className="size-3 shrink-0 text-err" /> : <Check className="size-3 shrink-0 text-ok" />) : <Spinner className="size-3" />}
-    </div>
-  );
+  return <ToolCard part={c} v={c.v} />;
+}
+
+function ProgramOutput({ part }: { part: ToolPart }) {
+  const loaded = useToolResult(part.detailId);
+  return <ResultOutput part={part} loaded={loaded} label={part.isError ? 'Erro' : 'Saída do script'} />;
 }
 
 /** Tool calls by name, e.g. "Bash ×2, Read". */
@@ -234,7 +268,7 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
           <Section col="cmd" label="Código (JavaScript)">
             {code ? <CodeBox text={code} /> : <div className="text-[12px] text-muted-foreground">O código aparece quando o turno termina (vem do transcript do CLI).</div>}
           </Section>
-          {part.done && part.output ? <Section col="out" label={part.isError ? 'Erro' : 'Saída do script'}><CodeBox text={truncate(part.output, OUTPUT_LIMIT)} err={part.isError} /></Section> : null}
+          {part.done && <ProgramOutput part={part} />}
           <div className="font-mono text-[11px] text-muted-foreground">id: {part.toolId}</div>
         </div>
       )}
