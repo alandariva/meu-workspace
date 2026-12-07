@@ -10,12 +10,10 @@ import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { homeOf, projectFor } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
-import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useBindings, useMessageStyle, useThemePreference, useTranscriptMode } from '@/store/app-store';
+import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useBindings, useMessageStyle, useTranscriptMode } from '@/store/app-store';
 import { MESSAGE_STYLES } from '@/lib/message-style';
 import { shortcutLabel } from '@/features/shortcuts/keymap';
 import { TRANSCRIPT_MODES } from '@/lib/activity';
-import { THEME_OPTIONS } from '@/theme/preference';
-import { THEME_ICONS } from '@/features/theme/icons';
 import * as A from '@/store/actions';
 import * as T from '@/store/tasks';
 import { openSkills, syncSkillsLibrary } from '@/store/skills';
@@ -66,7 +64,6 @@ function useEntries(): Entry[] {
   const panels = useApp((s) => s.panels);
   const sortMode = useApp((s) => s.projectSort);
   const transcriptMode = useTranscriptMode();
-  const theme = useThemePreference();
   const apiAgents = useApp((s) => s.apiAgents);
   const savedProfiles = useApp((s) => s.settings.sessionProfiles);
   const updates = useApp((s) => s.updates);
@@ -132,12 +129,7 @@ function useEntries(): Entry[] {
   act('kb', 'Base de conhecimento', <BookOpen />, () => openKb(), ['notas', 'obsidian', 'conhecimento', 'kb', 'vault']);
   act('kb-today', 'Diário de hoje', <CalendarDays />, () => openDiary(), ['diario', 'nota do dia', 'daily', 'base de conhecimento']);
   act('kb-tasks', 'Tarefas da base', <CircleCheck />, () => openKb('tasks', null), ['pendencias', 'todo', 'a fazer', 'base de conhecimento']);
-  for (const o of THEME_OPTIONS) {
-    if (o.id === theme) continue;
-    const Icon = THEME_ICONS[o.id];
-    act(`theme-${o.id}`, `Tema: ${o.label}`, <Icon />, () => A.setThemePreference(o.id), ['aparencia', 'modo claro', 'modo escuro', 'theme', 'cores', o.hint]);
-  }
-  act('settings', 'Configurações', <Settings />, () => A.openSettings('appearance'), ['preferências', 'opções', 'aparência', 'settings', 'preferences'], sc('settings.open'));
+  act('settings', 'Configurações', <Settings />, () => A.openSettings('appearance'), ['preferências', 'opções', 'aparência', 'settings', 'preferences', 'tema', 'modo claro', 'modo escuro'], sc('settings.open'));
   act('settings-shortcuts', 'Atalhos de teclado', <Keyboard />, () => A.openSettings('shortcuts'), ['teclas', 'keybindings', 'configurar atalhos', 'shortcuts', 'configurações']);
   for (const m of MESSAGE_STYLES) {
     if (m.id === messageStyleNow) continue;

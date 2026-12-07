@@ -217,7 +217,7 @@ function TerminalsMenu() {
 
 export function WorkspaceBar() {
   return (
-    <div className="mt-2.5 flex divide-x divide-border overflow-hidden rounded-md border border-border bg-surface-2/60">
+    <div className="flex divide-x divide-border overflow-hidden rounded-md border border-border bg-surface-2/60">
       <AgentsMenu />
       <SkillsMenu />
       <TerminalsMenu />

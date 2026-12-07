@@ -77,10 +77,30 @@ test('every color utility of globals.css points to a token', () => {
   for (const name of used) assert.ok(THEMES.light.has(name), `sem token ${name}`);
 });
 
-test('the window colors are the themes’ background and foreground', () => {
+test('the integrated window controls follow theme changes', () => {
+  const nativeTheme = Object.assign(new EventEmitter(), { shouldUseDarkColors: false });
+  const overlays = [];
+  const win = Object.assign(new EventEmitter(), {
+    setBackgroundColor() {},
+    setTitleBarOverlay: (colors) => overlays.push(colors),
+  });
+  main.followTheme(nativeTheme, win, true);
+  nativeTheme.emit('updated');
+  nativeTheme.shouldUseDarkColors = true;
+  nativeTheme.emit('updated');
+  win.emit('closed');
+  nativeTheme.emit('updated');
+  assert.deepEqual(overlays, ['light', 'dark'].map((theme) => ({
+    color: THEMES[theme].get('--surface-1'),
+    symbolColor: THEMES[theme].get('--foreground'),
+  })));
+});
+
+test('the native window colors match the theme tokens', () => {
   for (const theme of ['light', 'dark']) {
     assert.equal(main.WINDOW_COLORS[theme].background, THEMES[theme].get('--background'));
     assert.equal(main.WINDOW_COLORS[theme].foreground, THEMES[theme].get('--foreground'));
+    assert.equal(main.WINDOW_COLORS[theme].surface, THEMES[theme].get('--surface-1'));
   }
 });
 

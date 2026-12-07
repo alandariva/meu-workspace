@@ -1,6 +1,6 @@
 // App shell: resizable panels (sidebar | center + bottom drawer | inspector), global
 // shortcuts (features/shortcuts), dialogs, command palette and toasts. Each area lives in src/features/*.
-import { useEffect } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -18,9 +18,11 @@ import { BottomDrawer, DrawerBar } from '@/features/drawer/BottomDrawer';
 import { Dialogs } from '@/features/dialogs/Dialogs';
 import { SettingsDialog } from '@/features/settings/SettingsDialog';
 import { useGlobalShortcuts } from '@/features/shortcuts/global-shortcuts';
+import { IS_MAC } from '@/features/shortcuts/keymap';
 import { CommandPalette } from '@/features/command/CommandPalette';
 import { SearchDialog } from '@/features/search/SearchDialog';
 import { TabBar } from '@/features/layout/TabBar';
+import { WorkspaceHeader } from '@/features/layout/WorkspaceHeader';
 import { KnowledgeView } from '@/features/knowledge/KnowledgeView';
 import { installKbListener } from '@/features/knowledge/kb-store';
 
@@ -45,7 +47,7 @@ function CenterArea() {
   const diff = activeTab === 'diff';
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <TabBar />
+      {IS_MAC && <TabBar />}
       <div className="relative min-h-0 flex-1">
         <div className={chat ? 'absolute inset-0 flex flex-col' : 'hidden'}>
           {session ? (
@@ -80,15 +82,31 @@ function CenterArea() {
 export function App() {
   const panels = useApp((s) => s.panels);
   const drawerOpen = useApp((s) => s.drawer.open);
+  const [sidebarWidth, setSidebarWidth] = useState(270);
+  const [inspectorWidth, setInspectorWidth] = useState(380);
+  const headerColumns = {
+    '--sidebar-width': panels.sidebar ? `${sidebarWidth}px` : undefined,
+    '--inspector-width': panels.inspector ? `${inspectorWidth}px` : undefined,
+  } as CSSProperties;
   useGlobalShortcuts();
   useEffect(() => { installKbListener(); }, []);
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-screen flex-col bg-background text-foreground">
+        {!IS_MAC && (
+          <header className="shrink-0 border-b border-border bg-surface-1" style={headerColumns}>
+            <WorkspaceHeader className="window-title-bar window-drag-region [&_.workspace-settings]:size-7">
+              <div className="flex h-full min-w-0">
+                <TabBar className="window-title-tabs h-full min-w-0 shrink border-b-0" />
+              </div>
+              <div aria-hidden="true" className="window-drag-region h-full" />
+            </WorkspaceHeader>
+          </header>
+        )}
         <Group orientation="horizontal" id="mw-main" className="min-h-0 flex-1">
           {panels.sidebar && (
             <>
-              <Panel id="sidebar" defaultSize="270px" minSize="200px" maxSize="520px">
+              <Panel id="sidebar" defaultSize="270px" minSize="200px" maxSize="520px" onResize={({ inPixels }) => setSidebarWidth(inPixels)}>
                 <Sidebar />
               </Panel>
               <ResizeHandle />
@@ -115,7 +133,7 @@ export function App() {
           {panels.inspector && (
             <>
               <ResizeHandle />
-              <Panel id="inspector" defaultSize="380px" minSize="280px" maxSize="640px">
+              <Panel id="inspector" defaultSize="380px" minSize="280px" maxSize="640px" onResize={({ inPixels }) => setInspectorWidth(inPixels)}>
                 <Inspector />
               </Panel>
             </>

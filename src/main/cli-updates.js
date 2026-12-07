@@ -2,7 +2,7 @@
 // Which CLIs have a newer version than the one installed, and installing it when the user asks.
 // Nothing here updates on its own: checkAll() only reads (the registry and `--version`), and
 // update(cli) runs only from the "Atualizar" button. Both run as tasks (app-tasks.js), so every
-// step shows in the "Tarefas" tab of the bottom drawer.
+// step shows in the "Tarefas" tab of the sidebar.
 //
 // Latest version: the npm registry's dist-tags of each CLI's package (PROVIDERS[id].npmPackage).
 // For Claude Code they are the same versions as its native installer's channels; the channel
@@ -115,8 +115,9 @@ class CliUpdates {
     if (this.checking) return this.checking;
     const taskId = this.tasks.start({
       kind: 'updates-check',
-      title: 'Verificar atualizações dos CLIs',
+      title: 'Verificação de versões dos CLIs',
       detail: reason === 'startup' ? 'automática, ao abrir o app · só consulta, não instala nada' : 'só consulta, não instala nada',
+      keepLatest: true,
     });
     this.checkTaskId = taskId;
     this.reason = reason;

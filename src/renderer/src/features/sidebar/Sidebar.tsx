@@ -1,10 +1,10 @@
-// Left sidebar, the whole workspace: brand, the workspace bar (agents, skills, terminals: WorkspaceBar),
+// Left sidebar, the whole workspace: agents, skills, terminals (WorkspaceBar),
 // "Nova sessão", the project tree and,
 // below it, "Atividade" (latest news across projects) or "Tarefas" (what the app runs: CLI updates,
 // skills…), split vertically; the split and the tab are remembered.
 // What belongs to the open session or project (work, files, details) is on the right panel.
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { BookOpen, Loader2, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search, Settings } from 'lucide-react';
+import { BookOpen, Loader2, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { api } from '@/store/api';
 import { getApp, setApp, useApp, useSidebarTab } from '@/store/app-store';
@@ -13,8 +13,8 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { openKb } from '@/features/knowledge/kb-store';
 import { openSearch } from '@/features/search/search-store';
-import { ThemeMenu } from '@/features/theme/ThemeMenu';
-import { useWithShortcut } from '@/features/shortcuts/keymap';
+import { WorkspaceHeader } from '@/features/layout/WorkspaceHeader';
+import { IS_MAC, useWithShortcut } from '@/features/shortcuts/keymap';
 import { IconButton, SectionTitle } from './IconButton';
 import { ProjectTree, setOrphansOpen, useOrphansOpen } from './ProjectTree';
 import { ActivityList, ActivityPills } from './ActivityList';
@@ -89,17 +89,10 @@ export function Sidebar() {
   const layout = useDefaultLayout({ id: 'mw-sidebar-activity' });
   const newTip = useWithShortcut('Nova sessão', 'session.new');
   const searchTip = useWithShortcut('Buscar em todas as conversas', 'search.all');
-  const settingsTip = useWithShortcut('Configurações', 'settings.open');
   return (
     <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-foreground">
-      <div className="shrink-0 px-3 pt-3 pb-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold tracking-[.2px]">
-          <span className="text-info">◆</span> Meu Workspace
-          <ThemeMenu className="ml-auto" />
-          <IconButton tip={settingsTip} onClick={() => A.openSettings()}>
-            <Settings />
-          </IconButton>
-        </div>
+      <div className="shrink-0 space-y-2.5 px-3 pt-3 pb-2.5">
+        {IS_MAC && <WorkspaceHeader />}
         <WorkspaceBar />
       </div>
       <div className="flex shrink-0 gap-1.5 px-3 pb-2.5">

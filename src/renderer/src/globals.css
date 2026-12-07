@@ -92,3 +92,32 @@
 
 @keyframes mw-pulse { 50% { opacity: .35; } }
 .animate-mw-pulse { animation: mw-pulse 1.2s infinite; }
+
+/* Electron reports the space available beside the system's window controls. */
+.window-title-bar {
+  --title-safe-left: env(titlebar-area-x, 0px);
+  --title-safe-width: env(titlebar-area-width, 100%);
+  --title-safe-right: calc(100vw - var(--title-safe-left) - var(--title-safe-width));
+  /* Include the same separator width as the panels below the header. */
+  --title-left-column: calc(var(--sidebar-width) + var(--spacing) - var(--title-safe-left));
+  --title-right-column: calc(var(--inspector-width) + var(--spacing) - var(--title-safe-right));
+  display: grid;
+  grid-template-columns: max(0px, var(--title-left-column, 12rem)) minmax(0, 1fr) max(3rem, var(--title-right-column, 0px));
+  gap: 0;
+  margin-left: var(--title-safe-left);
+  width: var(--title-safe-width);
+  height: max(2.25rem, env(titlebar-area-height, 0px));
+}
+
+.window-drag-region {
+  app-region: drag;
+  user-select: none;
+}
+
+.window-title-bar .workspace-brand {
+  padding-inline: 0.75rem;
+}
+
+.window-title-bar :is(.window-title-tabs, .workspace-settings) {
+  app-region: no-drag;
+}

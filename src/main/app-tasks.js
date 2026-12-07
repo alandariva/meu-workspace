@@ -1,6 +1,6 @@
 'use strict';
 // Tasks the app itself runs outside a session (e.g. checking for and installing CLI updates),
-// shown in the "Tarefas" tab of the bottom drawer. Kept in memory: the main process holds the
+// shown in the "Tarefas" tab of the sidebar. Kept in memory: the main process holds the
 // real state, so a reloaded window gets everything back through list().
 //
 // Events sent to the window:
@@ -28,13 +28,13 @@ class TaskRegistry {
     this.flushTimer = null;
   }
 
-  /** Starts a task; cancel (optional) is called once when the user asks to stop it. */
-  start({ kind, title, detail = null, cancel = null }) {
+  /** Starts a task; keepLatest preserves the newest finished result of its kind. */
+  start({ kind, title, detail = null, cancel = null, keepLatest = false }) {
     const id = `t${this.now().toString(36)}-${(++this.seq).toString(36)}`;
     const t = {
       id, kind, title, detail, status: 'running', startedAt: this.now(), endedAt: null, progress: null, summary: null,
       rev: 0, cancelable: typeof cancel === 'function', canceling: false,
-      output: '', outputSeq: 0, outputDropped: 0, pending: '', canceller: cancel,
+      output: '', outputSeq: 0, outputDropped: 0, pending: '', canceller: cancel, keepLatest,
     };
     this.tasks.set(id, t);
     this.changed(t);
@@ -100,7 +100,7 @@ class TaskRegistry {
 
   // ---- internals
   meta(t) {
-    const { output, pending, canceller, ...m } = t;
+    const { output, pending, canceller, keepLatest, ...m } = t;
     return m;
   }
 
@@ -121,8 +121,12 @@ class TaskRegistry {
 
   prune() {
     const finished = [...this.tasks.values()].filter((t) => t.status !== 'running');
+    const overflow = finished.length - this.keep;
+    if (overflow <= 0) return [];
+    const latestByKind = new Map(finished.filter((t) => t.keepLatest).map((t) => [t.kind, t.id]));
+    const removable = finished.filter((t) => latestByKind.get(t.kind) !== t.id);
     const removed = [];
-    for (const t of finished.slice(0, Math.max(0, finished.length - this.keep))) {
+    for (const t of removable.slice(0, overflow)) {
       this.tasks.delete(t.id);
       removed.push(t.id);
     }

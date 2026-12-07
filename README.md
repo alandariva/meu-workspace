@@ -167,7 +167,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 
 ## Temas
 
-O app tem tema **escuro** (o padrão) e **claro**, além da opção **Sistema**, que acompanha o sistema operacional. Troque pelo botão ao lado do nome do app, no topo da barra lateral, ou pela paleta de comandos (`Ctrl+K`, "Tema"). A troca é imediata (chat, editor, terminal, gráficos e a moldura da janela) e fica salva.
+O app tem tema **escuro** (o padrão) e **claro**, além da opção **Sistema**, que acompanha o sistema operacional. Escolha o tema em **Configurações → Aparência**. A troca é imediata e fica salva.
 
 Para mexer nas cores:
 - **Todas as cores ficam em `src/renderer/src/theme/tokens.css`**, com os mesmos tokens em `:root` (claro) e `.dark` (escuro). Componentes usam os tokens (`bg-surface-1`, `text-warn`, `var(--code)`), nunca valores literais.

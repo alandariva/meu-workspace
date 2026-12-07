@@ -8,7 +8,7 @@ import { useApp, useActiveProject, useActiveSession } from '@/store/app-store';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import * as A from '@/store/actions';
 
-export function TabBar() {
+export function TabBar({ className }: { className?: string }) {
   const tabs = useApp((s) => s.tabs);
   const activeTab = useApp((s) => s.activeTab);
   const dirty = useApp((s) => s.dirtyFiles);
@@ -32,7 +32,7 @@ export function TabBar() {
         <ContextMenuTrigger asChild>
           <div
             className={cn(
-              'group flex h-9 shrink-0 cursor-pointer items-center gap-2 border-r border-border px-3 text-[12.5px] text-muted-foreground hover:bg-surface-2 hover:text-foreground',
+              'group flex shrink-0 cursor-pointer items-center gap-2 border-r border-border px-3 text-[12.5px] text-muted-foreground hover:bg-surface-2 hover:text-foreground',
               activeTab === id && 'bg-background text-foreground shadow-[inset_0_2px_0_var(--info)]',
             )}
             title={title}
@@ -66,7 +66,7 @@ export function TabBar() {
   };
 
   return (
-    <div className="flex h-9 shrink-0 overflow-x-auto border-b border-border bg-surface-1">
+    <div className={cn('flex h-9 shrink-0 overflow-x-auto border-b border-border bg-surface-1', className)}>
       {item('chat', undefined, <>
         {session || !project ? <MessageSquare className="size-3.5" /> : <FolderOpen className="size-3.5" />}
         <span className="max-w-[260px] truncate">{label}</span>

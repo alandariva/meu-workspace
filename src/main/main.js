@@ -108,13 +108,22 @@ function writeSettings(s) {
 }
 
 function createWindow() {
+  const devUrl = process.env.MW_DEV_URL || null;
+  const built = path.join(__dirname, '..', '..', 'dist', 'renderer', 'index.html');
+  const hasBuild = fs.existsSync(built);
+  const integratedTitleBar = process.platform !== 'darwin' && Boolean(devUrl || hasBuild);
+  const colors = windowColors(nativeTheme);
   win = new BrowserWindow({
     width: 1560,
     height: 980,
     minWidth: 1100,
     minHeight: 680,
-    backgroundColor: windowColors(nativeTheme).background,
+    backgroundColor: colors.background,
     title: 'Meu Workspace',
+    ...(integratedTitleBar && {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: colors.surface, symbolColor: colors.foreground, height: 36 },
+    }),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -128,15 +137,13 @@ function createWindow() {
   });
   // The renderer is a React app built by Vite: the dev server during development
   // (npm run dev sets MW_DEV_URL), else the build in dist/renderer.
-  const devUrl = process.env.MW_DEV_URL || null;
-  const built = path.join(__dirname, '..', '..', 'dist', 'renderer', 'index.html');
   if (devUrl) win.loadURL(devUrl);
-  else if (fs.existsSync(built)) win.loadFile(built);
+  else if (hasBuild) win.loadFile(built);
   else {
     const c = windowColors(nativeTheme);
     win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:${c.background};color:${c.foreground};font:14px 'Segoe UI',system-ui,sans-serif;padding:40px"><h2>Interface ainda não compilada</h2><p>Rode <code>npm run build</code> (ou <code>npm run dev</code> para desenvolver) e abra de novo.</p></body>`)}`);
   }
-  followTheme(nativeTheme, win);
+  followTheme(nativeTheme, win, integratedTitleBar);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };

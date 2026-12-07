@@ -1,4 +1,4 @@
-// App tasks (bottom drawer "Tarefas") and CLI updates. The main process holds the real state
+// App tasks (sidebar tab "Tarefas") and CLI updates. The main process holds the real state
 // (src/main/app-tasks.js, src/main/cli-updates.js) and pushes every change; this module merges it
 // into the store and holds the actions. Updating a CLI only happens through runUpdate (a click).
 import { toast } from 'sonner';
@@ -154,7 +154,7 @@ export async function runUpdate(cli: CliId): Promise<boolean> {
     `${pf.name}: ${pf.version || 'versão atual'} → ${pf.latest || 'última versão'}${pf.channel ? ` (canal ${pf.channel})` : ''}.`,
     note ? `${note.tone === 'warn' ? '⚠ ' : ''}${note.text}` : null,
     live.length ? `${live.length === 1 ? '1 sessão usa' : `${live.length} sessões usam`} o ${pf.name} agora (${names}): ${live.length === 1 ? 'ela continua' : 'elas continuam'} na versão atual até o CLI reiniciar${live.some((s) => s.busy) ? ', e há um turno em andamento' : ''}.` : null,
-    'A saída aparece ao vivo na aba Tarefas da gaveta.',
+    'Abra a entrada da atualização na aba Tarefas da barra lateral para acompanhar a saída ao vivo.',
   ].filter((l) => l !== null).join('\n');
   if (!(await A.confirm(`Atualizar o ${pf.name}?`, text, 'Atualizar', false))) return false;
   try {

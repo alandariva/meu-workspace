@@ -80,6 +80,23 @@ function registry(opts = {}) {
     assert.strictEqual(reg.get(running).status, 'running');
   });
 
+  await test('the latest retained result survives pruning until a newer check finishes', () => {
+    const { reg, updates } = registry({ keep: 2 });
+    const check = () => reg.start({ kind: 'updates-check', title: 'Verificação', keepLatest: true });
+    const first = check();
+    reg.finish(first);
+    const next = check();
+    const olderTask = reg.start({ kind: 'k', title: 'Tarefa anterior' });
+    const newerTask = reg.start({ kind: 'k', title: 'Tarefa recente' });
+    reg.finish(olderTask);
+    reg.finish(newerTask);
+    assert.deepStrictEqual(reg.list().map((t) => t.id), [first, next, newerTask]);
+
+    reg.finish(next);
+    assert.deepStrictEqual(reg.list().map((t) => t.id), [next, newerTask]);
+    assert.deepStrictEqual(updates().at(-1).removed, [first]);
+  });
+
   await test('cancel calls the owner once; tasks without a canceller cannot be canceled', () => {
     const { reg } = registry();
     let calls = 0;
