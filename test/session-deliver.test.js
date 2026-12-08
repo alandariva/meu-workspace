@@ -1,0 +1,145 @@
+'use strict';
+// Messages from the app to a session (SessionManager.deliver, used by the agent orchestrator) and
+// the per-session queue shared with the user's send and steer. Fake providers stand in for the CLIs.
+// Run: node test/session-deliver.test.js
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { SessionManager } = require('../src/main/session-manager');
+const { FakeProvider, FakeNoSteer, tick } = require('./fake-provider');
+
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; console.log(`  ok  ${name}`); } catch (e) { process.exitCode = 1; console.error(`  FAIL ${name}\n       ${e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n       ') : e}`); }
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-deliver-'));
+const from = { sessionId: 'coord-1', title: 'Coordenador', provider: 'claude' };
+
+function setup() {
+  FakeProvider.reset();
+  const events = [];
+  const userData = fs.mkdtempSync(path.join(tmp, 'u-'));
+  const sm = new SessionManager({ userData, emit: (batch) => events.push(...batch), getCommandPath: () => null, providerClasses: { fake: FakeProvider, fakenosteer: FakeNoSteer } });
+  return { sm, events };
+}
+const kinds = (sm, events, id, kind) => { sm.flush(); return events.filter((e) => e.sessionId === id && e.kind === kind); };
+
+(async () => {
+  console.log('entrega de mensagens do app às sessões');
+
+  await test('idle session: the message starts a turn (send) and shows as an agent message', async () => {
+    const { sm, events } = setup();
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    const r = await sm.deliver(id, 'relatório', { from });
+    const p = FakeProvider.of(id);
+    assert.strictEqual(r.mode, 'sent');
+    assert.deepStrictEqual(p.calls.filter((c) => c[0] !== 'start'), [['send', 'relatório', false]]);
+    const shown = kinds(sm, events, id, 'user.external');
+    assert.strictEqual(shown.length, 1);
+    assert.strictEqual(shown[0].origin, 'agent');
+    assert.deepStrictEqual(shown[0].from, from);
+    await sm.disposeAll();
+  });
+
+  await test('busy session: the message joins the running turn (steer), no second turn', async () => {
+    const { sm, events } = setup();
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    await sm.send(id, 'trabalho do usuário');
+    const r = await sm.deliver(id, 'relatório', { from });
+    const p = FakeProvider.of(id);
+    assert.strictEqual(r.mode, 'steered');
+    assert.deepStrictEqual(p.calls.filter((c) => c[0] !== 'start'), [['send', 'trabalho do usuário', false], ['steer', 'relatório']]);
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 1);
+    await sm.disposeAll();
+  });
+
+  await test('steer refused: the message waits for the end of the turn, then starts the next one', async () => {
+    const { sm, events } = setup();
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    FakeProvider.plan[id] = { refuseSteer: true };
+    await sm.send(id, 'trabalho');
+    const r = await sm.deliver(id, 'relatório', { from });
+    const p = FakeProvider.of(id);
+    assert.strictEqual(r.mode, 'held');
+    assert.strictEqual(p.calls.filter((c) => c[0] === 'send').length, 1);
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 0, 'not shown before it is delivered');
+    p.endTurn('fim');
+    await tick(20);
+    assert.deepStrictEqual(p.calls.filter((c) => c[0] === 'send').pop(), ['send', 'relatório', false]);
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 1);
+    await sm.disposeAll();
+  });
+
+  await test('provider without steer: held messages go together as one turn when the turn ends', async () => {
+    const { sm, events } = setup();
+    const { id } = sm.create({ provider: 'fakenosteer', cwd: tmp, title: 'w' });
+    await sm.send(id, 'trabalho');
+    assert.strictEqual((await sm.deliver(id, 'um', { from })).mode, 'held');
+    assert.strictEqual((await sm.deliver(id, 'dois', { from })).mode, 'held');
+    const p = FakeProvider.of(id);
+    p.endTurn('fim');
+    await tick(20);
+    const sends = p.calls.filter((c) => c[0] === 'send');
+    assert.strictEqual(sends.length, 2);
+    assert.deepStrictEqual(sends[1], ['send', 'um\n\ndois', false]);
+    assert.deepStrictEqual(kinds(sm, events, id, 'user.external').map((e) => e.text), ['um', 'dois']);
+    await sm.disposeAll();
+  });
+
+  await test('a send and a delivery at the same time never start two turns', async () => {
+    const { sm } = setup();
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    FakeProvider.plan[id] = { startDelay: 40 }; // both arrive while the CLI is still starting
+    const [, r] = await Promise.all([sm.send(id, 'do usuário'), sm.deliver(id, 'do agente', { from })]);
+    const p = FakeProvider.of(id);
+    assert.strictEqual(FakeProvider.instances.length, 1, 'one process');
+    assert.deepStrictEqual(p.calls.filter((c) => c[0] !== 'start'), [['send', 'do usuário', false], ['steer', 'do agente']]);
+    assert.strictEqual(r.mode, 'steered');
+    await sm.disposeAll();
+  });
+
+  await test('a delivery and then the user\'s send: the send joins the turn the delivery started', async () => {
+    const { sm } = setup();
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    FakeProvider.plan[id] = { startDelay: 40 };
+    await Promise.all([sm.deliver(id, 'do agente', { from }), sm.send(id, 'do usuário')]);
+    const p = FakeProvider.of(id);
+    const sends = p.calls.filter((c) => c[0] === 'send');
+    assert.strictEqual(sends.length, 1);
+    assert.ok(sends.every((c) => c[2] === false), 'provider.send never called while busy');
+    assert.deepStrictEqual(p.calls.filter((c) => c[0] === 'steer'), [['steer', 'do usuário']]);
+    await sm.disposeAll();
+  });
+
+  await test('stopping a session drops its held messages and tells the observer', async () => {
+    const { sm } = setup();
+    const { id } = sm.create({ provider: 'fakenosteer', cwd: tmp, title: 'w' });
+    const seen = [];
+    sm.eventListener = (sid, ev) => { if (ev.kind === 'held.dropped' || ev.kind === 'interrupt.requested') seen.push([sid, ev.kind, ev.items?.length]); };
+    await sm.send(id, 'trabalho');
+    await sm.deliver(id, 'relatório', { from });
+    await sm.interrupt(id);
+    await tick(20); // the held report started the next turn
+    await sm.deliver(id, 'outro', { from });
+    await sm.stop(id);
+    await tick(20);
+    // Stopping a busy process is also a stop of its turn by the user.
+    assert.deepStrictEqual(seen, [[id, 'interrupt.requested', undefined], [id, 'held.dropped', 1], [id, 'interrupt.requested', undefined]]);
+    assert.strictEqual(FakeProvider.instances.length, 1, 'the stopped process is not started again');
+    await sm.disposeAll();
+  });
+
+  await test('unknown session or empty text is refused', async () => {
+    const { sm } = setup();
+    await assert.rejects(sm.deliver('nope', 'x'), /não encontrada/);
+    const { id } = sm.create({ provider: 'fake', cwd: tmp, title: 'w' });
+    await assert.rejects(sm.deliver(id, '  '), /vazia/);
+    await sm.disposeAll();
+  });
+
+  console.log(`\nsession-deliver: ${passed} ok`);
+  fs.rmSync(tmp, { recursive: true, force: true });
+})();

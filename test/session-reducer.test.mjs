@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createSessionState, applyEvent, snapshotOf, addUserMessage, outputRate } from '../src/renderer/src/store/session.ts';
 import { splitUsage } from '../src/renderer/src/lib/usage.ts';
+import { parseAgentMessage } from '../src/renderer/src/lib/agent-message.ts';
 import { enqueue, editQueued, isBusy, moveQueued, moveQueuedTo, nextToDrain, removeQueued, requeueFront } from '../src/renderer/src/store/queue.ts';
 
 let passed = 0;
@@ -63,6 +64,31 @@ check('codex: a repeated totals update adds nothing', () => {
   }
   ev('turn.end', { turnId: 't1' });
   assert.deepEqual(pairs(s), [[2000, 50]]);
+});
+
+check('subagents retain individual usage and activity without overwriting the parent', () => {
+  const { s, ev } = session('claude');
+  ev('usage', { scope: 'request', input: 500, contextUsed: 500 });
+  ev('usage', { scope: 'request', input: 30, contextUsed: 30, parentToolId: 'call-a' });
+  ev('usage', { scope: 'request-final', output: 20, parentToolId: 'call-a' });
+  ev('subagent.update', { agent: { id: 'call-a', toolId: 'call-a', status: 'running', activity: { id: 'msg', label: 'Mensagem', delta: 'Um' } } });
+  ev('subagent.update', { agent: { id: 'a', totalTokens: 60 } });
+  ev('subagent.update', { agent: { id: 'a', toolId: 'call-a', status: 'running', contextUsed: 30, activity: { id: 'msg', delta: ' agente' } } });
+  ev('subagent.update', { agent: { id: 'a', activity: { id: 'msg', detail: 'evento antigo', at: 20 } } });
+  ev('subagent.update', { agent: { id: 'a', activity: { id: 'early', label: 'Shell', at: 10 } } });
+  ev('subagent.update', { agent: { id: 'b', status: 'completed', totalTokens: 0 } });
+  assert.equal(s.usage.request.input, 500);
+  assert.equal(s.usage.request.output, undefined);
+  assert.equal(s.contextLive.used, 500);
+  assert.equal(s.subagents.length, 2);
+  assert.equal(s.subagents[0].id, 'a');
+  assert.equal(s.subagents[0].activity[1].detail, 'Um agente');
+  assert.equal(s.subagents[0].activity[0].id, 'early');
+  assert.equal(s.subagents[0].totalTokens, 60);
+  assert.equal(s.subagents[1].totalTokens, 0);
+  const restored = createSessionState(s.meta, snapshotOf(s));
+  assert.deepEqual(restored.subagents.map((a) => a.status), ['lost', 'completed']);
+  assert.equal(restored.subagents[0].contextUsed, 30);
 });
 
 check('codex: totals reset by a CLI restart fall back to the request', () => {
@@ -413,6 +439,53 @@ check('news: a turn, an approval, a question or an error moves the session up; s
   const workspaceAsked = s.lastEventAt;
   ev('status', { state: 'error', detail: 'x' });
   assert.ok(s.lastEventAt > workspaceAsked);
+});
+
+check('agent messages keep who sent them; other external messages do not', () => {
+  const { s, ev } = session('claude');
+  ev('user.external', { text: '[agent 3f9a1c2e · codex · completed] Revisão\n42', origin: 'agent', from: { sessionId: 'w1', title: 'Revisão', provider: 'codex', extra: 'x' } });
+  ev('user.external', { text: 'oi do celular', origin: 'remote', from: { sessionId: 'nope', title: 'x' } });
+  const [agent, remote] = s.items;
+  assert.equal(agent.type, 'user');
+  assert.equal(agent.origin, 'agent');
+  assert.deepEqual(agent.from, { sessionId: 'w1', title: 'Revisão', provider: 'codex' });
+  assert.equal(remote.from, undefined);
+  assert.ok(s.lastEventAt > 0, 'a message from an agent is news');
+  const restored = createSessionState(s.meta, snapshotOf(s));
+  assert.deepEqual(restored.items[0].from, agent.from, 'kept in the snapshot');
+});
+
+check('delegation.update: the worker keeps its link; the coordinator only takes note', () => {
+  const worker = session('codex');
+  const d = { parentId: 'p1', taskId: 's1', status: 'running', workspace: 'shared', createdAt: 1, updatedAt: 2, runs: 1 };
+  worker.ev('delegation.update', { workerId: 's1', delegation: d });
+  assert.deepEqual(worker.s.meta.delegation, d);
+  worker.ev('delegation.update', { workerId: 's1', delegation: { ...d, status: 'completed', result: { text: 'ok', isError: false, at: 3 }, deliveredAt: null } });
+  assert.equal(worker.s.meta.delegation.status, 'completed');
+  assert.equal(worker.s.meta.delegation.deliveredAt, null);
+  const coord = session('claude');
+  coord.ev('delegation.update', { workerId: 'other', delegation: d });
+  assert.equal(coord.s.meta.delegation, undefined);
+  assert.equal(coord.s.items.length, 0);
+});
+
+check('agent messages: reports, the coordinator and the first task are told apart for the chat', () => {
+  const two = parseAgentMessage('[agent 3f9a1c2e · codex · completed] Revisão do README\nSem problemas.\n\nSegundo parágrafo.\n\n[agent 0a1b2c3d · claude · failed] Testes\nturn/start falhou');
+  assert.equal(two.length, 2);
+  assert.deepEqual({ ...two[0] }, { kind: 'report', taskId: '3f9a1c2e', provider: 'codex', state: 'completed', title: 'Revisão do README', label: 'Concluído', tone: 'ok', body: 'Sem problemas.\n\nSegundo parágrafo.' });
+  assert.equal(two[1].tone, 'err');
+  assert.equal(two[1].body, 'turn/start falhou');
+  const limit = parseAgentMessage('[agent 3f9a1c2e · codex · usage limit reached, resets 2026-12-08 18:00] T\n')[0];
+  assert.equal(limit.label, 'Limite de uso atingido, resets 2026-12-08 18:00');
+  assert.equal(limit.tone, 'warn');
+  const cut = parseAgentMessage('[agent 3f9a1c2e · codex · completed] T\nabc\n(truncated: call status with task="3f9a1c2e" and full=true for the whole text)')[0];
+  assert.match(cut.body, /^abc\n\n\*\(relatório cortado/);
+  assert.deepEqual(parseAgentMessage('[from coordinator] E o teste?').map((x) => [x.kind, x.body]), [['coordinator', 'E o teste?']]);
+  const task = parseAgentMessage('You are a worker agent started by another agent (the coordinator), which cannot see this conversation.\nYour final message…\n\nTask:\nConte os arquivos');
+  assert.deepEqual([task[0].kind, task[0].label, task[0].body], ['task', 'Tarefa', 'Conte os arquivos']);
+  // A header in the middle of a text is part of that text, not a new section.
+  assert.equal(parseAgentMessage('oi\n[agent 3f9a1c2e · codex · completed] T').length, 1);
+  assert.equal(parseAgentMessage('oi')[0].kind, 'raw');
 });
 
 console.log(`\n${passed} verificações do redutor de sessão ${process.exitCode ? 'com FALHAS' : 'ok'}`);

@@ -12,6 +12,7 @@ import { SECTIONS, buildIndex, searchIndex } from './settings-index';
 import { SettingsFilter } from './settings-ui';
 import { AppearanceSection } from './AppearanceSection';
 import { ConversationSection } from './ConversationSection';
+import { AgentsSection } from './AgentsSection';
 import { ShortcutsSection } from './ShortcutsSection';
 import { StorageSection } from './StorageSection';
 
@@ -20,6 +21,7 @@ const SEARCH_ID = 'settings-search';
 const CONTENT: Record<SettingsSection, () => React.JSX.Element | null> = {
   appearance: AppearanceSection,
   conversation: ConversationSection,
+  agents: AgentsSection,
   shortcuts: ShortcutsSection,
   storage: StorageSection,
 };

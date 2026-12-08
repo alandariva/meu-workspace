@@ -17,6 +17,7 @@
 //   tool.output       { toolId, delta }
 //   tool.end          { toolId, output, isError, durationMs?, exitCode?, structured? }
 //   usage             { scope: 'request'|'turn'|'session', input, output, cacheRead, cacheWrite, reasoning, contextUsed, contextWindow, costUsd, model }
+//   subagent.update   { agent: { id, toolId?, parentId?, status?, ...telemetry, activity?: { id, label?, detail?, delta?, status? } } }
 //   context           { total, max, percent, categories: [{ name, tokens, kind }], details }
 //   limits            { plan, windows: [{ id, label, usedPercent, resetsAt, severity }], note? }
 //   permission        { requestId, permKind, toolName, title, input, reason, options, questions? }
@@ -158,8 +159,10 @@ class BaseProvider extends EventEmitter {
     const fullArgs = [...spec.prefixArgs, ...args];
     const cwd = this.meta.cwd && fs.existsSync(this.meta.cwd) ? this.meta.cwd : process.cwd();
     let shown = `$ ${spec.command} ${fullArgs.map((a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a)).join(' ')}\n  cwd: ${cwd}`;
-    const secret = this.options.uiServer?.env?.MW_BRIDGE_TOKEN;
-    if (secret) shown = shown.split(secret).join('***');
+    for (const s of [this.options.uiServer, this.options.kbServer, this.options.agentsServer]) {
+      const secret = s?.env?.MW_BRIDGE_TOKEN;
+      if (secret) shown = shown.split(secret).join('***');
+    }
     this.log('info', shown, 'spawn');
     const proc = spawn(spec.command, fullArgs, {
       cwd,

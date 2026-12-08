@@ -15,6 +15,8 @@ const gitWorktree = require('./git-worktree');
 const gitDiscard = require('./git-discard');
 const attachments = require('./attachments');
 const { UiBridge } = require('./ui-bridge');
+const { Orchestrator } = require('./orchestrator');
+const { ModelCatalog } = require('./model-catalog');
 const { ProjectStore, remapPath, contains } = require('./projects');
 const { ProjectMover } = require('./project-move');
 const { relocateConversations } = require('./cli-relocate');
@@ -51,6 +53,7 @@ let quitting = false;
 let win = null;
 let sessions = null;
 let uiBridge = null;
+let orchestrator = null; // delegation between agents (orchestrator.js)
 let projects = null;
 let history = null;
 let terminals = null;
@@ -98,6 +101,8 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const DEFAULT_SETTINGS = {
   paths: {}, defaultCwd: null, recentFolders: [], theme: DEFAULT_THEME, claudeMcpStartupWaitMs: 1500,
   logRetentionDays: DEFAULT_LOG_RETENTION_DAYS,
+  // Delegation between agents: on by default, at most maxWorkers (1..8) running per coordinator.
+  orchestration: { enabled: true, maxWorkers: 3 },
 };
 
 function readSettings() {
@@ -225,6 +230,11 @@ function registerIpc() {
     const s = { ...readSettings(), ...patch };
     if ('theme' in patch) { s.theme = normalizeTheme(s.theme); applyTheme(nativeTheme, s.theme); }
     if ('logRetentionDays' in patch && s.logRetentionDays !== 0 && !LOG_AGES.includes(s.logRetentionDays)) throw new Error('Retenção de logs inválida.');
+    if ('orchestration' in patch) {
+      const o = patch.orchestration || {};
+      const n = Math.round(Number(o.maxWorkers));
+      s.orchestration = { enabled: o.enabled !== false, maxWorkers: n >= 1 && n <= 8 ? n : DEFAULT_SETTINGS.orchestration.maxWorkers };
+    }
     writeSettings(s); providersCache = null; providersPending = null;
     return s;
   });
@@ -268,7 +278,8 @@ function registerIpc() {
     if (opts.addProject !== false && opts.cwd && !projects.projectFor(opts.cwd)) {
       try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
     }
-    const { addProject, remember, worktree, ...rest } = opts;
+    // delegation: only the orchestrator links sessions (a window cannot make a worker).
+    const { addProject, remember, worktree, delegation, ...rest } = opts;
     if (!worktree) return sessions.create(rest);
     // Worktree: the session works in a checkout of its own (a branch of its own, beside the
     // repository); the project, the recent folders and the default folder stay the original ones.
@@ -378,6 +389,7 @@ function registerIpc() {
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
   handle('session:steer', (id, text, files, messageId) => sessions.steer(id, text, files, messageId));
   handle('session:interrupt', (id) => sessions.interrupt(id));
+  handle('agents:stop', (id) => orchestrator.userStop(id));
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));
   handle('session:saveSnapshot', (id, snapshot) => sessions.saveSnapshot(id, snapshot));
@@ -463,7 +475,24 @@ app.whenReady().then(() => {
     getSettings: readSettings,
     getCommandPath: commandPathFor,
     kbServerSpec: (id) => kbHost.kbServerSpec(id),
+    agentsServerSpec: (id) => (orchestrator ? orchestrator.agentsServerSpec(id) : null),
   });
+  orchestrator = new Orchestrator({
+    sessions,
+    uiBridge,
+    getSettings: readSettings,
+    createWorktree: (o) => gitWorktree.create(o),
+    discardWorktree: (wt) => gitWorktree.discard(wt),
+    availableAgents: async () => {
+      const all = await getProviders();
+      return Object.keys(all).filter((k) => all[k] && all[k].installed);
+    },
+    // The models each CLI offers to the account (asked to the CLI itself), for delegate / models.
+    models: new ModelCatalog({ file: path.join(app.getPath('userData'), 'agent-models.json'), getCommandPath: commandPathFor }),
+  });
+  // Workers that were running when the app closed: marked interrupted, their coordinators told
+  // once they are opened again (nothing is started now).
+  orchestrator.reconcile();
   history = new HistoryService({ getCommandPath: commandPathFor });
   terminals = new TerminalManager({
     onData: (id, data) => sendToWindow('term:data', { id, data }),
@@ -560,6 +589,9 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', async () => {
   quitting = process.platform !== 'darwin';
+  // Before the processes end: a worker killed by the shutdown is not a report to deliver (it is
+  // marked interrupted at the next start).
+  if (orchestrator && quitting) orchestrator.dispose();
   if (sessions) await sessions.disposeAll();
   if (process.platform !== 'darwin') app.quit();
 });
@@ -576,5 +608,6 @@ app.on('before-quit', (e) => {
     Promise.race([Promise.allSettled([kbHost.dispose(), search?.dispose()]), new Promise((r) => setTimeout(r, 5000))]).finally(() => app.quit());
     return;
   }
+  if (orchestrator) orchestrator.dispose();
   if (sessions) sessions.disposeAll(); if (uiBridge) uiBridge.stop().catch(() => {}); if (history) history.dispose(); if (terminals) terminals.killAll(); if (tasks) tasks.dispose();
 });

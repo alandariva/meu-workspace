@@ -2,6 +2,11 @@
 // Owns sessions: creates provider adapters, persists metadata and transcripts,
 // writes every raw protocol line to a per-session log file, and forwards the
 // normalized event stream to the renderer in small batches.
+//
+// Messages reach a session through one path at a time (see serial()): the user's send and steer
+// and the app's own deliveries (deliver(), used by the agent orchestrator) are queued per session
+// from preparing the message until the provider has taken it, so two of them never both start a
+// turn on an idle provider.
 
 const fs = require('fs');
 const path = require('path');
@@ -25,7 +30,7 @@ const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./t
 const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
 
 class SessionManager {
-  constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec }) {
+  constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec, agentsServerSpec, providerClasses }) {
     this.userData = userData;
     this.dir = path.join(userData, 'sessions');
     this.logDir = path.join(userData, 'logs');
@@ -37,6 +42,16 @@ class SessionManager {
     this.getCommandPath = getCommandPath;
     this.uiBridge = uiBridge || null; // lets agents show OpenUI surfaces (see ui-bridge.js)
     this.kbServerSpec = kbServerSpec || (() => null); // id -> kb MCP server spec, or null when the KB is off
+    // id -> agents MCP server spec (orchestrator.js), or null when delegation is off.
+    this.agentsServerSpec = agentsServerSpec || (() => null);
+    // Tests swap in fake adapters; the app always uses the real ones.
+    this.providerClasses = { ...PROVIDER_CLASSES, ...(providerClasses || {}) };
+    // One observer of every session's events (the orchestrator), called before the renderer gets
+    // them. It also hears app-only events: 'interrupt.requested', 'session.removed', 'held.dropped'
+    // (deliveries dropped by stop()) and 'ui.resolved' (an ask_user answered).
+    this.eventListener = null;
+    this.chains = new Map(); // session id -> tail of its message queue (serial())
+    this.held = new Map(); // session id -> deliveries waiting for the running turn to end
     this.getSettings = getSettings || (() => ({}));
     this.metas = new Map();
     this.providers = new Map();
@@ -95,14 +110,16 @@ class SessionManager {
     }));
   }
 
-  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId, toolMode: askedMode, worktree }) {
-    if (!PROVIDER_CLASSES[provider]) throw new Error(`Provedor desconhecido: ${provider}`);
+  // internal.id: the id to use (the orchestrator names a worker's worktree branch after it before
+  // the session exists). Kept out of the first argument, which comes from the renderer.
+  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId, toolMode: askedMode, worktree, delegation }, internal = {}) {
+    if (!this.providerClasses[provider]) throw new Error(`Provedor desconhecido: ${provider}`);
     let agent = null;
     if (provider === 'api') {
       agent = this.apiAgents && agentId ? this.apiAgents.get(agentId) : null;
       if (!agent) throw new Error('Escolha um agente de API.');
     }
-    const id = crypto.randomUUID();
+    const id = typeof internal.id === 'string' && validId(internal.id) && !this.metas.has(internal.id) ? internal.id : crypto.randomUUID();
     const now = Date.now();
     // Tool Execution Mode, fixed per session: the one asked for (the dialog or a profile), else
     // the provider's saved preference (settings.toolModes), which asking does not change.
@@ -115,6 +132,8 @@ class SessionManager {
       ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
       // A git worktree made for this session (main.js): cwd is inside it, `from` is where it was asked.
       ...(worktree ? { worktree } : {}),
+      // A worker started by another agent (orchestrator.js): its link to the coordinator.
+      ...(delegation ? { delegation } : {}),
     };
     this.metas.set(id, meta);
     this.writeData(id, { meta, snapshot: null });
@@ -184,7 +203,7 @@ class SessionManager {
     if (this.starting.has(id)) return this.starting.get(id);
     const meta = this.metas.get(id);
     if (!meta) throw new Error('Sessão não encontrada');
-    const Cls = PROVIDER_CLASSES[meta.provider];
+    const Cls = this.providerClasses[meta.provider];
     let provider = null;
     const promise = (async () => {
       try {
@@ -194,10 +213,12 @@ class SessionManager {
         }
         let kbServer = null;
         try { kbServer = await this.kbServerSpec(id); } catch { kbServer = null; }
+        let agentsServer = null;
+        try { agentsServer = await this.agentsServerSpec(id); } catch { agentsServer = null; }
         const settings = this.getSettings() || {};
         const extra = meta.provider === 'api'
           ? { agent: this.apiAgents ? this.apiAgents.resolve(meta.agentId) : null, conversationFile: this.apiConversationFile(id) }
-          : { commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
+          : { commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, agentsServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
         provider = new Cls({ ...meta }, extra);
         provider.on('event', (ev) => this.onProviderEvent(id, provider, ev));
         await provider.start();
@@ -254,6 +275,10 @@ class SessionManager {
       // A failed write must not take the event stream down; the next change tries again.
       if (dirty) void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
     }
+    this.observe(id, ev);
+    // Deliveries held while the turn ran go out now, after the provider has finished the turn
+    // (it still updates its state right after emitting turn.end).
+    if (ev.kind === 'turn.end' && this.held.has(id)) setTimeout(() => this.flushHeld(id), 0);
     this.queue.push({ sessionId: id, ...ev });
     if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 24);
   }
@@ -323,14 +348,33 @@ class SessionManager {
     return { text, files };
   }
 
+  /**
+   * Runs fn after every message already queued for this session (send, steer, deliver): from
+   * preparing the message until the provider has taken it. A provider marks itself busy only after
+   * its process is up, so without this a delivery and a send arriving together would both see an
+   * idle provider and start two turns (two turn/start on one Codex thread).
+   */
+  serial(id, fn) {
+    const run = (this.chains.get(id) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {});
+    this.chains.set(id, tail);
+    void tail.then(() => { if (this.chains.get(id) === tail) this.chains.delete(id); });
+    return run;
+  }
+
   async send(id, text, attachments) {
     this.sending.set(id, (this.sending.get(id) || 0) + 1);
     try {
-      const msg = await this.prepareMessage(id, text, attachments);
-      const p = await this.ensureProvider(id);
-      if (msg.files.length) await p.send(msg.text, msg.files);
-      else await p.send(msg.text);
-      return this.metas.get(id);
+      return await this.serial(id, async () => {
+        const msg = await this.prepareMessage(id, text, attachments);
+        const p = await this.ensureProvider(id);
+        const files = msg.files.length ? [msg.files] : [];
+        // A delivery started a turn while this message waited: join that turn instead of
+        // starting a second one (the provider would refuse or run them on top of each other).
+        if (p.busy && typeof p.steer === 'function') await p.steer(msg.text, ...files);
+        else await p.send(msg.text, ...files);
+        return this.metas.get(id);
+      });
     } finally {
       const count = this.sending.get(id);
       if (count === 1) this.sending.delete(id); else this.sending.set(id, count - 1);
@@ -340,7 +384,7 @@ class SessionManager {
   /** Whether this session's provider can redirect a running turn (see BaseProvider.steer). */
   canSteer(id) {
     const running = this.providers.get(id);
-    const Cls = PROVIDER_CLASSES[running?.meta?.provider || this.metas.get(id)?.provider];
+    const Cls = this.providerClasses[running?.meta?.provider || this.metas.get(id)?.provider];
     return typeof (running ? running.steer : Cls?.prototype.steer) === 'function';
   }
 
@@ -351,11 +395,84 @@ class SessionManager {
    */
   async steer(id, text, attachments, messageId) {
     if (!this.canSteer(id)) return { mode: 'unsupported', meta: this.metas.get(id) };
+    return this.serial(id, async () => {
+      const msg = await this.prepareMessage(id, text, attachments);
+      const running = this.providers.get(id);
+      if (!running || !running.busy) {
+        const p = await this.ensureProvider(id);
+        if (msg.files.length) await p.send(msg.text, msg.files); else await p.send(msg.text);
+        return { mode: 'started', meta: this.metas.get(id) };
+      }
+      const r = await running.steer(msg.text, msg.files, messageId);
+      return { mode: r?.mode || 'steered', awaitingDelivery: r?.awaitingDelivery, meta: this.metas.get(id) };
+    });
+  }
+
+  /**
+   * A message from the app itself (another agent's report or question, see orchestrator.js). It
+   * shows in the transcript as a user message of origin `origin` (`from`: { sessionId, title,
+   * provider } of the agent that sent it) and reaches the agent the only way that does not cut
+   * its work: an idle session starts a turn with it (send), a busy one gets it in the running
+   * turn (steer), and a provider without steer, or one that refuses it, gets it when the turn
+   * ends. Resolves { mode: 'sent' | 'steered' | 'held' }.
+   */
+  deliver(id, text, { origin = 'agent', from = null } = {}) {
+    if (!this.metas.has(id)) return Promise.reject(new Error('Sessão não encontrada.'));
+    if (typeof text !== 'string' || !text.trim()) return Promise.reject(new Error('Mensagem vazia.'));
+    return this.serial(id, () => this.deliverNow(id, [{ text, origin, from }]));
+  }
+
+  // Inside serial(). Several held messages go together, as one prompt.
+  async deliverNow(id, items) {
+    const meta = this.metas.get(id);
+    if (!meta || this.closing.has(id)) throw new Error('Sessão indisponível.');
+    const text = items.map((m) => m.text).join('\n\n');
+    const shown = () => { for (const m of items) this.emitEvent(id, { kind: 'user.external', text: m.text, origin: m.origin, from: m.from }); };
     const running = this.providers.get(id);
-    if (!running || !running.busy) return { mode: 'started', meta: await this.send(id, text, attachments) };
-    const msg = await this.prepareMessage(id, text, attachments);
-    const r = await running.steer(msg.text, msg.files, messageId);
-    return { mode: r?.mode || 'steered', awaitingDelivery: r?.awaitingDelivery, meta: this.metas.get(id) };
+    if (running && running.busy) {
+      if (typeof running.steer === 'function') {
+        try {
+          const r = await running.steer(text, []);
+          if (r?.mode !== 'unsupported') { shown(); return { mode: r?.mode === 'started' ? 'sent' : 'steered' }; }
+        } catch (e) {
+          this.emitEvent(id, { kind: 'log', level: 'info', source: 'agents', text: `mensagem de agente aguardando o fim do turno (${e.message})` });
+        }
+      }
+      const list = this.held.get(id) || [];
+      list.push(...items);
+      this.held.set(id, list);
+      return { mode: 'held' };
+    }
+    meta.updatedAt = Date.now(); // like a message sent: the session's latest event
+    void this.writeMeta(id).catch(() => {});
+    const p = await this.ensureProvider(id);
+    // A provider that became busy while it started (an external turn) takes it like above.
+    if (p.busy) return this.deliverNow(id, items);
+    shown();
+    await p.send(text);
+    return { mode: 'sent' };
+  }
+
+  flushHeld(id) {
+    const items = this.held.get(id);
+    if (!items || !items.length) { this.held.delete(id); return Promise.resolve(null); }
+    this.held.delete(id);
+    return this.serial(id, () => this.deliverNow(id, items)).catch((e) => {
+      console.error(`não foi possível entregar mensagens à sessão ${id}: ${e.message}`);
+      this.emitEvent(id, { kind: 'notice', level: 'error', text: `Não foi possível entregar uma mensagem de agente: ${e.message}` });
+    });
+  }
+
+  /** An event made by the app (not the CLI) for this session: same path as the provider's own. */
+  emitEvent(id, ev) {
+    if (!this.metas.has(id)) return;
+    this.onProviderEvent(id, this.providers.get(id) || { meta: {} }, { ts: Date.now(), ...ev });
+  }
+
+  // The orchestrator watches every session; a failure there must not stop the event stream.
+  observe(id, ev) {
+    if (!this.eventListener) return;
+    try { this.eventListener(id, ev); } catch (e) { console.error(`observador de eventos falhou: ${e.stack || e.message}`); }
   }
 
   /** Pasted bytes (a clipboard image) saved as a file of this session, ready to attach. */
@@ -365,6 +482,7 @@ class SessionManager {
   }
 
   async interrupt(id) {
+    this.observe(id, { kind: 'interrupt.requested', ts: Date.now() });
     const p = this.providers.get(id);
     if (p) await p.interrupt();
   }
@@ -405,7 +523,7 @@ class SessionManager {
       if (typeof arg !== 'string' || !arg) throw new Error('Tarefa não informada.');
       const running = this.providers.get(id);
       const provider = running?.meta?.provider || this.metas.get(id)?.provider;
-      const handler = running ? running[name] : PROVIDER_CLASSES[provider]?.prototype[name];
+      const handler = running ? running[name] : this.providerClasses[provider]?.prototype[name];
       if (typeof handler !== 'function') throw new Error(name === 'stopTask' ? 'Este provedor não permite parar tarefas em background.' : 'Este provedor não disponibiliza a saída de tarefas em background.');
       if (!running) throw new Error(name === 'stopTask' ? 'O processo desta sessão não está em execução — a tarefa já foi encerrada.' : 'Saída desta tarefa não encontrada.');
       return running[name](arg);
@@ -449,12 +567,20 @@ class SessionManager {
       this.uiRequests.delete(requestId);
       const p = this.providers.get(sessionId) || { meta: {} };
       this.onProviderEvent(sessionId, p, { kind: 'log', ts: Date.now(), level: 'info', source: 'workspace_ui', text: `resposta enviada ao agente: ${JSON.stringify(result).slice(0, 400)}` });
+      // The renderer drops the form on its own; the orchestrator needs to know the wait is over.
+      this.observe(sessionId, { kind: 'ui.resolved', ts: Date.now(), requestId });
     }
     return ok;
   }
 
   async stop(id, detail = 'Processo parado pelo usuário') {
     if (this.uiBridge) this.uiBridge.cancelSession(id);
+    // Deliveries waiting for the turn to end must not start the process again when it does: the
+    // orchestrator hands its reports over once more when the session is next ready.
+    const held = this.held.get(id);
+    if (held) { this.held.delete(id); this.observe(id, { kind: 'held.dropped', ts: Date.now(), items: held }); }
+    // A turn cut by stopping the process was stopped by the user (not a failure of the agent).
+    if (this.providers.get(id)?.busy) this.observe(id, { kind: 'interrupt.requested', ts: Date.now() });
     if (!this.providers.has(id) && this.starting?.has(id)) await this.starting.get(id).catch(() => null);
     const p = this.providers.get(id);
     if (!p) return;
@@ -511,6 +637,8 @@ class SessionManager {
 
   async remove(id) {
     if (!this.metas.has(id) || this.closing.has(id)) return;
+    // As it was before stopping (the observer learns what the session was doing when deleted).
+    const meta = structuredClone(this.metas.get(id));
     this.closing.add(id);
     try {
       await this.stop(id);
@@ -520,7 +648,9 @@ class SessionManager {
       await this.transcripts.call('remove', id);
       this.metas.delete(id);
       this.background.delete(id);
+      this.held.delete(id);
     } finally { this.closing.delete(id); }
+    this.observe(id, { kind: 'session.removed', ts: Date.now(), meta });
     try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
     if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images
     const s = this.logStreams.get(id);

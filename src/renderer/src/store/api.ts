@@ -48,6 +48,8 @@ export interface WorkspaceApi {
   /** Message for the running turn (native steer); see SessionManager.steer. */
   steer(id: string, text: string, attachments?: Attachment[], messageId?: string): Promise<{ mode: 'steered' | 'started' | 'unsupported'; awaitingDelivery?: boolean; meta: SessionMeta }>;
   interrupt(id: string): Promise<void>;
+  /** Stops a delegated agent (its coordinator is told it was stopped by the user); false if it was not running. */
+  stopWorker(id: string): Promise<boolean>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
   saveSnapshot(id: string, patch: SnapshotPatch): Promise<CompactedResult[]>;

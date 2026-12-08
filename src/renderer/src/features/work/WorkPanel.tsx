@@ -4,7 +4,8 @@
 import { memo, useState } from 'react';
 import { Square, TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { BUSY_STATES, fmtClock, fmtMs, fmtUntil, STATE_LABEL, truncate } from '@/lib/format';
+import { BUSY_STATES, fmtClock, fmtInt, fmtMs, fmtTokens, fmtUntil, STATE_LABEL, truncate } from '@/lib/format';
+import { forecastDetails, forecastLine, forecastWindow, shortLeft, type ForecastTone } from '@/lib/quota';
 import { useApp, useClock } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { BgTask, SessionState } from '@/store/types';
@@ -15,6 +16,8 @@ import { BgTaskList, bgStatus, StatusIcon } from '@/features/session/BgTasks';
 import { mcpSummary } from '@/features/session/mcp';
 import { PlanSection } from './PlanSection';
 import { ChangesSection } from './ChangesSection';
+import { SubagentsSection } from './SubagentsSection';
+import { DelegatedSection } from './DelegatedSection';
 import { shortcutLabel } from '@/features/shortcuts/keymap';
 
 function StateLineImpl({ s }: { s: SessionState; v: number }) {
@@ -120,29 +123,42 @@ function Background({ s }: { s: SessionState; v: number }) {
   );
 }
 
-/** Time left in the few characters the footer has: "12 min", "2h09", "3 d". */
-function shortLeft(ms: number) {
-  const min = Math.max(1, Math.round(ms / 60000));
-  if (min < 60) return `${min} min`;
-  if (min < 48 * 60) return `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`;
-  return `${Math.round(min / 1440)} d`;
+const level = (pct: number) => (pct >= 90 ? 'var(--err)' : pct >= 70 ? 'var(--warn)' : 'var(--info)');
+const TONE: Record<ForecastTone, string> = { err: 'text-err', warn: 'text-warn', muted: 'text-faint' };
+
+/** "Semanal (todos os modelos)" → "Semanal"; "Sessão (5 h)" → "Sessão"; "Semanal (Opus)" → "Semanal · Opus". */
+function shortLabel(label: string) {
+  return label
+    .replace(/^Sessão \(5 h\)$/, 'Sessão')
+    .replace(/ \(todos os modelos\)$/, '')
+    .replace(/^(.+?) \((.+)\)$/, '$1 · $2');
 }
 
-const level = (pct: number) => (pct >= 90 ? 'var(--err)' : pct >= 70 ? 'var(--warn)' : 'var(--info)');
-
-function Gauge({ label, pct, note, title, onClick }: { label: string; pct: number; note?: string; title: string; onClick: () => void }) {
+/** One gauge: name and numbers on top, the bar (with a tick where an even pace would be), one line below. */
+function Gauge({ label, pct, color, mark, right, sub, title, onClick }: {
+  label: string; pct: number; color?: string; mark?: number | null; right?: string; sub?: { text: string; tone: ForecastTone } | null; title: string; onClick: () => void;
+}) {
   const p = Math.max(0, Math.min(100, pct));
+  const c = color || level(p);
   return (
-    <button type="button" onClick={onClick} title={`${title}\nclique para ver os detalhes`} className="grid w-full grid-cols-[76px_minmax(0,1fr)_34px_52px] items-center gap-2 rounded px-1.5 py-[3px] text-left text-[11.5px] hover:bg-surface-hover">
-      <span className="truncate text-muted-foreground">{label}</span>
-      <Meter pct={p} color={level(p)} />
-      <span className="text-right font-mono tabular-nums" style={{ color: p >= 70 ? level(p) : 'var(--text-2)' }}>{p.toFixed(0)}%</span>
-      <span className="truncate text-right text-[11px] text-faint tabular-nums">{note}</span>
+    <button type="button" onClick={onClick} title={`${title}\nclique para ver os detalhes`} className="block w-full rounded px-1.5 py-1 text-left hover:bg-surface-hover">
+      <span className="flex items-baseline gap-1.5 text-[11.5px]">
+        <span className="min-w-0 truncate font-medium text-text-2">{label}</span>
+        <span className="ml-auto shrink-0 font-mono font-semibold tabular-nums" style={{ color: p >= 70 ? level(p) : 'var(--foreground)' }}>{p.toFixed(p > 0 && p < 10 ? 1 : 0)}%</span>
+        {right ? <span className="shrink-0 truncate text-[11px] text-faint tabular-nums">{right}</span> : null}
+      </span>
+      <span className="relative mt-1 block">
+        <Meter pct={p} color={c} />
+        {mark != null && mark > 0 && mark < 100 && (
+          <span className="absolute -top-[2px] h-[9px] w-[2px] -translate-x-1/2 rounded-full bg-foreground/45" style={{ left: `${mark}%` }} />
+        )}
+      </span>
+      {sub ? <span className={cn('mt-0.5 block truncate text-[10.5px] leading-tight', TONE[sub.tone])}>{sub.text}</span> : null}
     </button>
   );
 }
 
-/** Pinned under the tab: how full the context and the subscription's windows are. */
+/** Pinned under the tab: how full the context and the subscription's windows are, and when the quotas run out. */
 function FooterImpl({ s }: { s: SessionState; v: number }) {
   useClock();
   const used = s.contextLive?.used ?? s.context?.total;
@@ -151,19 +167,39 @@ function FooterImpl({ s }: { s: SessionState; v: number }) {
   const windows = s.limits?.windows || [];
   if (context == null && !windows.length) return null;
   const now = Date.now();
+  const approx = s.contextLive?.approximate ? ' (aproximado)' : '';
   return (
-    <div className="max-h-[40%] shrink-0 overflow-y-auto border-t border-border px-2 py-1.5">
-      {context != null && <Gauge label="Contexto" pct={context} title={`Janela de contexto${s.contextLive?.approximate ? ' (aproximado)' : ''}`} onClick={() => A.revealSection('details', 'context')} />}
-      {windows.map((w) => (
+    <div className="max-h-[45%] shrink-0 overflow-y-auto border-t border-border px-1.5 py-1">
+      {context != null && (
         <Gauge
-          key={w.id}
-          label={w.label}
-          pct={w.usedPercent || 0}
-          note={w.resetsAt && w.resetsAt > now ? shortLeft(w.resetsAt - now) : undefined}
-          title={`${w.label}${w.resetsAt ? ` — ${fmtUntil(w.resetsAt)}` : ''}`}
-          onClick={() => A.revealSection('details', 'limits')}
+          label="Contexto"
+          pct={context}
+          right={`${fmtTokens(used)} / ${fmtTokens(max)}`}
+          sub={context >= 80 ? { text: `sobram ${fmtTokens(Math.max(0, max! - used!))} tokens · perto da compactação`, tone: context >= 90 ? 'err' : 'warn' } : null}
+          title={`Janela de contexto${approx}: ${fmtInt(used)} de ${fmtInt(max)} tokens (sobram ${fmtInt(Math.max(0, max! - used!))})`}
+          onClick={() => A.revealSection('details', 'context')}
         />
-      ))}
+      )}
+      {windows.map((w) => {
+        const f = forecastWindow(w, s.limitHistory?.[w.id], now);
+        const line = forecastLine(f, now);
+        const p = w.usedPercent || 0;
+        // Running out before the reset paints the bar even when the usage is still low.
+        const color = line?.tone === 'err' ? 'var(--err)' : line?.tone === 'warn' && p < 70 ? 'var(--warn)' : undefined;
+        return (
+          <Gauge
+            key={w.id}
+            label={shortLabel(w.label)}
+            pct={p}
+            color={color}
+            mark={f?.elapsedPct}
+            right={w.resetsAt && w.resetsAt > now ? `· ${shortLeft(w.resetsAt - now)}` : undefined}
+            sub={line}
+            title={[w.label + (w.resetsAt ? ` — ${fmtUntil(w.resetsAt)}` : ''), ...forecastDetails(f, now), f ? 'a marca na barra indica onde o uso estaria num ritmo uniforme' : ''].filter(Boolean).join('\n')}
+            onClick={() => A.revealSection('details', 'limits')}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -176,6 +212,8 @@ export function WorkPanel({ s }: { s: SessionState }) {
       <StateLine s={s} v={v} />
       <Warnings s={s} />
       <PlanSection s={s} v={v} />
+      <SubagentsSection agents={s.subagents} />
+      <DelegatedSection s={s} />
       <ChangesSection cwd={s.meta.cwd} />
       <Background s={s} v={v} />
     </>

@@ -1,13 +1,13 @@
 // Message components rendered by assistant-ui (ThreadPrimitive.Unstable_MessageById picks one by
 // role). Each reads our own transcript item from ItemCtx for what assistant-ui does not model:
 // origin labels, per-turn statistics, notices and agent-requested OpenUI surfaces.
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
-  Ban, Brain, Check, Copy, UserRound, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
+  Ban, Bot, Brain, Check, Copy, UserRound, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
 } from 'lucide-react';
 import * as A from '@/store/actions';
-import type { NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
+import type { AgentRef, NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
 import { fmtClock, fmtMs, fmtTokens, fmtUsd, PROVIDER_META, truncate, sessionAgentLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { splitUsage } from '@/lib/usage';
@@ -18,6 +18,8 @@ import { AttachmentList } from './attachments';
 import { GroupedParts, hasMinimalContent } from './ActivityView';
 import { sessions, useApp, useMessageStyle, useTranscriptMode } from '@/store/app-store';
 import { USER_MESSAGE_LOOK } from './user-message-look';
+import { Markdown } from './markdown';
+import { parseAgentMessage, type AgentMessageSection } from '@/lib/agent-message';
 
 function CopyMessage() {
   const copied = useAuiState((s) => s.message.isCopied);
@@ -32,11 +34,74 @@ function CopyMessage() {
   );
 }
 
+const TONE = { ok: 'text-ok', err: 'text-err', warn: 'text-warn', info: 'text-info' } as const;
+const AGENT_BODY_FOLD = 1600; // longer reports start folded
+
+function AgentSection({ section, from, alone }: { section: AgentMessageSection; from?: AgentRef; alone: boolean }) {
+  const long = section.body.length > AGENT_BODY_FOLD;
+  const [open, setOpen] = useState(!long);
+  const provider = section.provider || (alone ? from?.provider : null) || null;
+  const meta = provider ? PROVIDER_META[provider] : null;
+  const title = section.title || (alone ? from?.title : '') || '';
+  return (
+    <div className="px-3.5 py-2.5">
+      <div className="mb-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+        {meta ? <span className="font-semibold" style={{ color: meta.color }}>{meta.short}</span> : null}
+        {title ? <span className="min-w-0 truncate font-medium text-foreground" title={title}>{title}</span> : null}
+        <span className={TONE[section.tone]}>{section.label}</span>
+        {section.taskId ? <span className="font-mono text-[10px] text-muted-foreground" title="Id da tarefa, usado pelo agente">{section.taskId}</span> : null}
+      </div>
+      {section.body ? (
+        <div className={cn('relative break-words', !open && 'max-h-40 overflow-hidden')}>
+          <Markdown text={section.body} allowImages={false} />
+          {!open ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface-2 to-transparent" /> : null}
+        </div>
+      ) : null}
+      {long ? (
+        <button type="button" className="mt-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline" onClick={() => setOpen(!open)}>
+          {open ? 'Recolher' : 'Mostrar tudo'}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A message from another agent (a worker's report, or the coordinator talking to a worker). It is
+ * a user message for the model, but not something the user wrote: drawn on the left, as a card of
+ * its own, with the sending agent, the state and the body as Markdown.
+ */
+function AgentMessage({ item }: { item: UserItem }) {
+  const sections = parseAgentMessage(item.text);
+  const coordinator = sections[0].kind === 'coordinator' || sections[0].kind === 'task';
+  const from = item.from;
+  const open = from?.sessionId;
+  return (
+    <MessagePrimitive.Root className="group/msg mt-[18px] mb-1.5">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <Bot className="size-3.5 text-info" aria-hidden />
+        <span className="font-semibold text-info">{coordinator ? 'Do agente coordenador' : sections.length > 1 ? 'Relatórios de agentes' : 'De um agente delegado'}</span>
+        <span>· {fmtClock(item.ts)}</span>
+        {open ? (
+          <button type="button" className="hover:text-foreground hover:underline" title="Abrir a sessão deste agente" onClick={() => void A.selectSession(open)}>
+            abrir a sessão
+          </button>
+        ) : null}
+        <CopyMessage />
+      </div>
+      <div className="divide-y divide-border rounded-[10px] rounded-l-[3px] border border-border border-l-[3px] border-l-info bg-surface-2">
+        {sections.map((section, i) => <AgentSection key={section.taskId || i} section={section} from={from} alone={sections.length === 1} />)}
+      </div>
+    </MessagePrimitive.Root>
+  );
+}
+
 export function UserMessage() {
   const ctx = useItemCtx();
   const look = USER_MESSAGE_LOOK[useMessageStyle()];
   if (!ctx || ctx.item.type !== 'user') return null;
   const item = ctx.item as UserItem;
+  if (item.origin === 'agent') return <AgentMessage item={item} />;
   const delivery = item.delivery && {
     sending: 'Enviando…',
     waiting: 'Aguardando o Claude Code',

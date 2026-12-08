@@ -16,6 +16,10 @@ const toolModes = require('../tool-modes');
 const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
 const { instructions: openUiInstructions } = require('./openui-instructions.json');
 const BACKGROUND_POLL_MS = 2000;
+const AGENT_STATUS = {
+  pendingInit: 'pending', running: 'running', completed: 'completed', errored: 'failed',
+  interrupted: 'stopped', shutdown: 'stopped', notFound: 'lost',
+};
 
 // UI permission mode -> Codex approval policy + sandbox.
 const MODES = {
@@ -57,6 +61,29 @@ function userInput(text, attachments) {
   return input;
 }
 
+function agentItemActivity(item, done) {
+  let label;
+  let detail;
+  switch (item.type) {
+    case 'commandExecution': label = 'Shell'; detail = item.command; break;
+    case 'fileChange': label = 'Editar arquivos'; detail = (item.changes || []).map((change) => change.path).join('\n'); break;
+    case 'imageView': label = 'Ver imagem'; detail = item.path; break;
+    case 'webSearch': label = 'Buscar na web'; detail = item.query; break;
+    case 'mcpToolCall': label = `${item.server}.${item.tool}`; break;
+    case 'dynamicToolCall': label = item.tool; break;
+    case 'agentMessage': label = 'Mensagem'; detail = item.text || undefined; break;
+    case 'plan': label = 'Plano'; detail = item.text || undefined; break;
+    case 'contextCompaction': label = 'Compactar contexto'; break;
+    default: return null;
+  }
+  const stopped = ['interrupted', 'declined'].includes(item.status);
+  const failed = item.status === 'failed' || !!item.error || item.success === false || (item.exitCode != null && item.exitCode !== 0);
+  return {
+    id: item.id, label, detail: typeof detail === 'string' ? detail.slice(0, 4000) : undefined,
+    status: !done ? 'running' : stopped ? 'stopped' : failed ? 'failed' : 'completed',
+  };
+}
+
 class CodexProvider extends BaseProvider {
   constructor(meta, options) {
     super(meta, options);
@@ -64,6 +91,7 @@ class CodexProvider extends BaseProvider {
     this.pending = new Map();      // rpc id -> { resolve, reject, timer, method }
     this.serverRequests = new Map(); // rpc id (as string) -> { method, params }
     this.items = new Map();        // itemId -> item
+    this.agents = new Map();       // child thread ID -> observation state
     this.threadId = meta.nativeId || null;
     this.turnId = null;
     this.contextWindow = null;
@@ -224,9 +252,8 @@ class CodexProvider extends BaseProvider {
     try {
       const { config } = await this.rpc('config/read', { cwd: this.meta.cwd }, 5000);
       const current = config?.developer_instructions;
-      const instructions = typeof current === 'string' && current
-        ? `${current}\n\n${openUiInstructions}`
-        : openUiInstructions;
+      const hint = this.options.agentsServer?.hint;
+      const instructions = [typeof current === 'string' ? current : '', openUiInstructions, hint || ''].filter(Boolean).join('\n\n');
       // Override only this key for the thread. The model prompt and config files stay native.
       return { config: { developer_instructions: instructions } };
     } catch {
@@ -235,7 +262,8 @@ class CodexProvider extends BaseProvider {
     }
   }
 
-  // Process-level overrides register workspace_ui (ask_user) and the knowledge base.
+  // Process-level overrides register workspace_ui (ask_user), the knowledge base and the agents
+  // (delegation) server.
   uiServerArgs() {
     const str = (s) => (String(s).includes("'") ? JSON.stringify(String(s)) : `'${s}'`);
     const server = (name, spec, toolTimeoutSec) => {
@@ -250,11 +278,16 @@ class CodexProvider extends BaseProvider {
         '-c', `${base}.tool_timeout_sec=${toolTimeoutSec}`,
       ];
     };
-    return [...server('workspace_ui', this.options.uiServer, 6 * 3600), ...server('kb', this.options.kbServer, 120)];
+    return [
+      ...server('workspace_ui', this.options.uiServer, 6 * 3600),
+      ...server('kb', this.options.kbServer, 120),
+      ...server('agents', this.options.agentsServer, 120),
+    ];
   }
 
   onExit(code) {
     this.clearBackgroundPoll();
+    this.agents.clear();
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
     this.pending.clear();
     if (this.busy) {
@@ -621,8 +654,8 @@ class CodexProvider extends BaseProvider {
       return `${m} min`;
     };
     const windows = [];
-    if (merged.primary) windows.push({ id: 'primary', label: label(merged.primary), usedPercent: merged.primary.usedPercent, resetsAt: merged.primary.resetsAt ? merged.primary.resetsAt * 1000 : null });
-    if (merged.secondary) windows.push({ id: 'secondary', label: label(merged.secondary), usedPercent: merged.secondary.usedPercent, resetsAt: merged.secondary.resetsAt ? merged.secondary.resetsAt * 1000 : null });
+    if (merged.primary) windows.push({ id: 'primary', label: label(merged.primary), usedPercent: merged.primary.usedPercent, resetsAt: merged.primary.resetsAt ? merged.primary.resetsAt * 1000 : null, windowMs: merged.primary.windowDurationMins ? merged.primary.windowDurationMins * 60e3 : null });
+    if (merged.secondary) windows.push({ id: 'secondary', label: label(merged.secondary), usedPercent: merged.secondary.usedPercent, resetsAt: merged.secondary.resetsAt ? merged.secondary.resetsAt * 1000 : null, windowMs: merged.secondary.windowDurationMins ? merged.secondary.windowDurationMins * 60e3 : null });
     this.event('limits', {
       plan: merged.planType, windows,
       credits: merged.credits ? { has: merged.credits.hasCredits, unlimited: merged.credits.unlimited, balance: merged.credits.balance } : null,
@@ -632,6 +665,149 @@ class CodexProvider extends BaseProvider {
   }
 
   // -------------------------------------------------------------- protocol
+  updateAgent(id, fields) {
+    const agent = this.agents.get(id);
+    if (!agent) return;
+    if (fields.status) agent.status = fields.status;
+    if (fields.name) agent.name = fields.name;
+    if (fields.model) agent.model = fields.model;
+    this.event('subagent.update', {
+      agent: { id, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null)) },
+    });
+  }
+
+  discoverAgent(id, fields) {
+    if (!id || id === this.threadId) return;
+    const existing = this.agents.get(id);
+    if (!existing) this.agents.set(id, { watching: false, status: 'pending' });
+    this.updateAgent(id, fields);
+    if (!existing || fields.status === 'pending' || fields.status === 'running') this.watchAgent(id);
+  }
+
+  watchAgent(id) {
+    const agent = this.agents.get(id);
+    if (agent.watching || agent.retryAt > Date.now() || !this.alive() || this.disposed) return;
+    agent.watching = true;
+    // Rejoin the child on the same server. No turn is started and no settings are supplied.
+    this.rpc('thread/resume', { threadId: id, excludeTurns: true }, 10000).then((result) => {
+      if (this.agents.get(id) !== agent) return;
+      const child = result.thread;
+      this.updateAgent(id, {
+        name: child?.agentNickname || child?.name || child?.agentRole,
+        model: child?.model || result.model, effort: child?.reasoningEffort || result.reasoningEffort,
+        observationError: false,
+      });
+      void this.readAgentActivity(id, agent);
+    }).catch((error) => {
+      if (this.agents.get(id) !== agent) return;
+      agent.watching = false;
+      agent.retryAt = Date.now() + 2000;
+      this.updateAgent(id, { observationError: true });
+      this.log('debug', `subagente ${id}: ${error.message}`, 'subagentes');
+      void this.readAgentActivity(id, agent);
+    });
+  }
+
+  async readAgentActivity(id, agent) {
+    // A fast child can produce items before the live subscription is installed.
+    try {
+      const page = await this.rpc('thread/items/list', { threadId: id, limit: 30, sortDirection: 'desc' }, 5000);
+      if (this.agents.get(id) !== agent) return;
+      for (const entry of page.data || []) {
+        if (!entry.item?.id || this.items.has(entry.item.id)) continue;
+        const activity = agentItemActivity(entry.item, entry.item.status !== 'inProgress');
+        if (activity) this.updateAgent(id, { activity: { ...activity, at: entry.completedAtMs ?? entry.startedAtMs ?? 0 } });
+      }
+    } catch (error) {
+      if (this.agents.get(id) === agent) this.log('debug', `histórico do subagente ${id}: ${error.message}`, 'subagentes');
+    }
+  }
+
+  onAgentLifecycle(item, threadId) {
+    const parentId = item.senderThreadId || threadId;
+    const parent = this.agents.has(parentId) ? parentId : undefined;
+    if (item.type === 'subAgentActivity') {
+      const agent = this.agents.get(item.agentThreadId);
+      const status = { started: 'running', completed: 'completed', interrupted: 'stopped' }[item.kind];
+      // The activity event can arrive before the response to the spawn tool.
+      const alreadyFailed = status === 'completed' && ['failed', 'stopped'].includes(agent?.status);
+      const staleStart = status === 'running' && ['completed', 'failed', 'stopped', 'lost'].includes(agent?.status);
+      this.discoverAgent(item.agentThreadId, {
+        parentId: parent, name: agent?.name ? undefined : item.agentPath, model: item.model, effort: item.reasoningEffort,
+        status: alreadyFailed || staleStart ? undefined : status,
+      });
+      return;
+    }
+    if (item.type !== 'collabAgentToolCall') return;
+    const spawn = item.tool === 'spawnAgent';
+    const ids = new Set([...(item.receiverThreadIds || []), ...Object.keys(item.agentsStates || {})]);
+    for (const id of ids) {
+      const state = item.agentsStates?.[id];
+      const agent = this.agents.get(id);
+      const status = AGENT_STATUS[state?.status];
+      const staleSpawn = spawn && ['pending', 'running'].includes(status) && ['completed', 'failed', 'stopped', 'lost'].includes(agent?.status);
+      const message = typeof state?.message === 'string' ? state.message.slice(0, 4000) : undefined;
+      this.discoverAgent(id, {
+        parentId: spawn ? parent : undefined,
+        prompt: spawn && typeof item.prompt === 'string' ? item.prompt.slice(0, 4000) : undefined,
+        model: spawn && !agent?.model ? item.model : undefined, effort: spawn ? item.reasoningEffort : undefined,
+        status: staleSpawn ? undefined : status, summary: status === 'completed' || status === 'failed' ? message : undefined,
+      });
+    }
+  }
+
+  onAgentNotification(id, method, p) {
+    switch (method) {
+      case 'turn/started':
+        return this.updateAgent(id, { status: 'running' });
+      case 'turn/completed': {
+        const { status, error, durationMs } = p.turn || {};
+        return this.updateAgent(id, {
+          status: AGENT_STATUS[status] || (status === 'failed' ? 'failed' : undefined),
+          summary: error?.message, durationMs,
+        });
+      }
+      case 'thread/status/changed': {
+        const status = p.status?.type;
+        if (status === 'systemError') return this.updateAgent(id, { status: 'failed' });
+        if (status === 'active') return this.updateAgent(id, { status: p.status.activeFlags?.length ? 'waiting' : 'running' });
+        return;
+      }
+      case 'thread/closed': {
+        const agent = this.agents.get(id);
+        agent.watching = false;
+        if (['pending', 'waiting', 'running'].includes(agent.status)) this.updateAgent(id, { status: 'lost' });
+        return;
+      }
+      case 'thread/tokenUsage/updated': {
+        const { last, total, modelContextWindow } = p.tokenUsage || {};
+        return this.updateAgent(id, {
+          contextUsed: last?.totalTokens, contextWindow: modelContextWindow,
+          totalTokens: total?.totalTokens, inputTokens: total?.inputTokens, outputTokens: total?.outputTokens,
+          cachedTokens: total?.cachedInputTokens, reasoningTokens: total?.reasoningOutputTokens, observationError: false,
+        });
+      }
+      case 'thread/settings/updated':
+        return this.updateAgent(id, { model: p.threadSettings?.model, effort: p.threadSettings?.effort });
+      case 'item/started':
+      case 'item/completed': {
+        if (!p.item?.id) return;
+        // Approval requests use the regular approval UI and need the originating tool's metadata.
+        this.items.set(p.item.id, p.item);
+        const activity = agentItemActivity(p.item, method === 'item/completed');
+        if (activity) this.updateAgent(id, { activity, observationError: false });
+        return;
+      }
+      case 'item/agentMessage/delta':
+      case 'item/plan/delta':
+        if (p.itemId && p.delta) this.updateAgent(id, {
+          activity: { id: p.itemId, label: method === 'item/plan/delta' ? 'Plano' : 'Mensagem', delta: p.delta },
+        });
+        return;
+      default:
+    }
+  }
+
   onMessage(m) {
     if (!m || typeof m !== 'object') return;
     if (m.id != null && !m.method) {
@@ -711,9 +887,9 @@ class CodexProvider extends BaseProvider {
         // a form described by a JSON schema, or a URL to open. Rendered as an OpenUI form.
         if (params._meta?.codex_approval_kind === 'mcp_tool_call') {
           const m = params._meta;
-          if ((params.serverName === 'workspace_ui' && m.tool_name === 'ask_user') || params.serverName === 'kb') {
-            // Asking the user a question / using the knowledge base must not need approval
-            // (same as --allowedTools on Claude).
+          if ((params.serverName === 'workspace_ui' && m.tool_name === 'ask_user') || params.serverName === 'kb' || params.serverName === 'agents') {
+            // Asking the user a question / using the knowledge base / delegating must not need
+            // approval (same as --allowedTools on Claude); workers ask for their own permissions.
             this.reply(id, { action: 'accept', content: {}, _meta: { persist: 'session' } });
             this.serverRequests.delete(requestId);
             this.log('info', `aprovação automática: ${params.serverName}.${m.tool_name}`, 'openui');
@@ -790,9 +966,23 @@ class CodexProvider extends BaseProvider {
   }
 
   onNotification(method, p) {
+    if (method === 'thread/started') {
+      const thread = p.thread;
+      const spawn = thread?.source?.subAgent?.thread_spawn;
+      const parentId = thread?.parentThreadId || spawn?.parent_thread_id;
+      if (parentId && (parentId === this.threadId || this.agents.has(parentId))) this.discoverAgent(thread.id, {
+        parentId: parentId === this.threadId ? undefined : parentId,
+        name: thread.agentNickname || thread.name || spawn?.agent_nickname || thread.agentRole || spawn?.agent_role,
+        model: thread.model, effort: thread.reasoningEffort,
+      });
+      return;
+    }
+    const threadId = p.threadId;
+    const child = this.threadId && threadId && threadId !== this.threadId;
+    if (child && !this.agents.has(threadId)) return;
+    if (method === 'item/started' || method === 'item/completed') this.onAgentLifecycle(p.item || {}, threadId);
+    if (child) return this.onAgentNotification(threadId, method, p);
     switch (method) {
-      case 'thread/started':
-        return;
       case 'turn/started':
         this.turnId = p.turn?.id;
         this.busy = true;

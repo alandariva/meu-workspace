@@ -3,7 +3,7 @@
 import { toast } from 'sonner';
 import { api } from './api';
 import { bumpSessions, getApp, sessions, setApp, useApp, type DrawerTab, type SettingsSection } from './app-store';
-import { addUserMessage, applyEvent, createSessionState, itemSig, markUiAnswered, removeUserMessage, setUserDelivery, snapshotOf, tickRunningParts } from './session';
+import { addUserMessage, applyEvent, createSessionState, isSubagentActive, itemSig, markUiAnswered, removeUserMessage, setUserDelivery, snapshotOf, tickRunningParts } from './session';
 import * as Q from './queue';
 import { MAX_AUTO_RESUMES, resumeMessage, resumeDueAt, shouldResume } from './limit-resume';
 import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, NewSessionPreset, ProjectMoveResult, ProviderId, QueuedMessage, SessionMeta, SessionProfile, SessionState, ToolModeId, UiItem, Unseen, UserItem, WsEvent, InspectorTab } from './types';
@@ -114,11 +114,33 @@ function flushTicks() {
   bumpSessions(ids);
 }
 
+// Events of sessions this window has not loaded (a worker the orchestrator started in the main
+// process): kept in order while the session loads, then applied, so its transcript is complete.
+const adopting = new Map<string, WsEvent[]>();
+function adopt(ev: WsEvent) {
+  const waiting = adopting.get(ev.sessionId);
+  if (waiting) { waiting.push(ev); return; }
+  adopting.set(ev.sessionId, [ev]);
+  void ensureLoaded(ev.sessionId).catch(() => null).then((s) => {
+    const events = adopting.get(ev.sessionId) || [];
+    adopting.delete(ev.sessionId);
+    // Gone (deleted meanwhile): its events go with it.
+    if (s) { onEvents(events); refreshMetasSoon(); }
+  });
+}
+
+let metasTimer: any = null;
+/** Re-reads the session list once a burst of changes is over (delegations, adopted sessions). */
+function refreshMetasSoon() {
+  if (metasTimer) return;
+  metasTimer = setTimeout(() => { metasTimer = null; void refreshMetas().catch(() => {}); }, 150);
+}
+
 export function onEvents(batch: WsEvent[]) {
   let listDirty = false;
   for (const ev of batch) {
     const s = sessions.get(ev.sessionId);
-    if (!s) continue;
+    if (!s) { adopt(ev); continue; }
     applyEvent(s, ev);
     pendingTicks.add(ev.sessionId);
     // the sidebar re-sorts on news (isNews, in applyEvent) and refreshes its marks and dots
@@ -137,6 +159,8 @@ export function onEvents(batch: WsEvent[]) {
     if (ev.kind === 'ui.request' && ev.tool === 'ask_user') callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
     if (ev.kind === 'user.delivered' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
+    if (ev.kind === 'subagent.update' && !s.turn) scheduleSave(ev.sessionId);
+    if (ev.kind === 'delegation.update') { refreshMetasSoon(); listDirty = true; }
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
   }
   // Coalesce renders: at most one store update per animation frame.
@@ -192,6 +216,8 @@ function callUser(s: SessionState, what: string, body?: string) {
   void api.requestAttention().catch(() => {});
 }
 function notifyDone(s: SessionState, ev: WsEvent) {
+  // A worker's report goes to its coordinator, not to the user (approvals still notify).
+  if (s.meta.delegation) return;
   if (document.hasFocus() && s.meta.id === getApp().activeId) return;
   notify(s, 'turno concluído', ev.isError ? `Erro: ${ev.error || ''}` : s.meta.title);
 }
@@ -199,7 +225,12 @@ function notifyDone(s: SessionState, ev: WsEvent) {
 function tick() {
   const s = active();
   let running = false;
-  for (const st of sessions.values()) if (st.turn || st.permissions.length || st.bgTasks.some((t) => t.status === 'running')) { running = true; break; }
+  for (const st of sessions.values()) {
+    if (st.turn || st.permissions.length || st.bgTasks.some((t) => t.status === 'running') || st.subagents.some((agent) => isSubagentActive(agent.status))) {
+      running = true;
+      break;
+    }
+  }
   if (!running && getApp().tasks.some((t) => t.status === 'running')) running = true; // app tasks (drawer "Tarefas")
   if (s && (s.turn || (s.status.state !== 'ready' && s.status.state !== 'idle' && s.status.state !== 'stopped'))) {
     if (tickRunningParts(s)) bumpSessions([s.meta.id]);
@@ -303,28 +334,40 @@ export async function refreshMetas() {
   for (const m of metas) {
     const s = sessions.get(m.id);
     if (!s) continue;
-    const { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes } = m;
-    Object.assign(s.meta, { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes });
+    const { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, worktree, resolvedModel } = m;
+    Object.assign(s.meta, { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, worktree, resolvedModel });
   }
   setApp((st) => ({ metas, listTick: st.listTick + 1 }));
+}
+
+const loading = new Map<string, Promise<SessionState | null>>();
+/** The session's state, loading its transcript first if this window does not have it (null: no such session). */
+export function ensureLoaded(id: string): Promise<SessionState | null> {
+  const have = sessions.get(id);
+  if (have) return Promise.resolve(have);
+  let pending = loading.get(id);
+  if (!pending) {
+    pending = api.loadSession(id).then(({ meta, snapshot }) => {
+      if (!meta) return null;
+      if (!sessions.has(id)) {
+        const items = (snapshot?.items || []) as Item[];
+        const marks = items.map((item) => ({ item, sig: itemSig(item) }));
+        sessions.set(id, createSessionState(meta, snapshot));
+        saved.set(id, { version: -1, items: marks });
+      }
+      return sessions.get(id)!;
+    }).finally(() => { loading.delete(id); });
+    loading.set(id, pending);
+  }
+  return pending;
 }
 
 export async function selectSession(id: string) {
   const st = getApp();
   if (st.activeId && st.activeId !== id) void saveNow(st.activeId).catch(console.warn);
-  if (!sessions.has(id)) {
-    let loaded: Awaited<ReturnType<typeof api.loadSession>>;
-    try { loaded = await api.loadSession(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
-    const { meta, snapshot } = loaded;
-    if (!meta) { toast.error('Sessão não encontrada'); return; }
-    if (!sessions.has(id)) {
-      const items = (snapshot?.items || []) as Item[];
-      const marks = items.map((item) => ({ item, sig: itemSig(item) }));
-      sessions.set(id, createSessionState(meta, snapshot));
-      saved.set(id, { version: -1, items: marks });
-    }
-  }
-  const s = sessions.get(id)!;
+  let s: SessionState | null;
+  try { s = await ensureLoaded(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
+  if (!s) { toast.error('Sessão não encontrada'); return; }
   const proj = projectFor(homeOf(s.meta), getApp().projects);
   setApp((cur) => ({
     activeId: id,
@@ -720,6 +763,21 @@ export async function sessionAction(name: string, arg?: any) {
   const s = active();
   if (!s) return;
   try { await api.sessionAction(s.meta.id, name, arg); } catch (e: any) { toast.error(e.message, { duration: 7000 }); }
+}
+
+// ------------------------------------------------------------------ delegated agents
+/** Stops a delegated agent; the agent that started it is told the user stopped it. */
+export async function stopWorker(id: string) {
+  try { await api.stopWorker(id); } catch (e: any) { toast.error(`Não foi possível parar o agente: ${e.message}`, { duration: 7000 }); }
+}
+
+export async function setOrchestration(patch: { enabled?: boolean; maxWorkers?: number }) {
+  const next = { ...(getApp().settings.orchestration || {}), ...patch };
+  setApp((st) => ({ settings: { ...st.settings, orchestration: next } }));
+  try {
+    const s = await api.setSettings({ orchestration: next });
+    setApp((st) => ({ settings: { ...st.settings, orchestration: s.orchestration } }));
+  } catch (e: any) { toast.error(`Não foi possível salvar: ${e.message}`, { duration: 7000 }); }
 }
 
 // ------------------------------------------------------------------ background tasks

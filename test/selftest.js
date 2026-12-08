@@ -249,6 +249,44 @@ console.log('workspace_ui MCP server injection');
   });
 }
 
+console.log('agents MCP server injection (delegation)');
+{
+  const env = { ELECTRON_RUN_AS_NODE: '1', MW_BRIDGE_URL: 'http://127.0.0.1:5000', MW_BRIDGE_TOKEN: 'agents-token', MW_SESSION_ID: 's1', MW_AGENTS_TOOLS: 'delegate,message,status,stop' };
+  const agentsServer = { command: 'C:\\app\\electron.exe', args: ['C:\\app\\src\\main\\mcp\\agents-mcp.js'], env, tools: ['delegate', 'message', 'status', 'stop'], hint: 'AGENTS-HINT' };
+  const claudeArgs = new ClaudeProvider(meta('claude'), { agentsServer }).buildArgs();
+  test('claude gets the agents server in --mcp-config and its tools in --allowedTools', () => {
+    const cfg = JSON.parse(claudeArgs[claudeArgs.indexOf('--mcp-config') + 1]);
+    assert.strictEqual(cfg.mcpServers.agents.command, agentsServer.command);
+    assert.strictEqual(cfg.mcpServers.agents.env.MW_AGENTS_TOOLS, 'delegate,message,status,stop');
+    assert.strictEqual(cfg.mcpServers.agents.tools, undefined);
+    assert.strictEqual(claudeArgs[claudeArgs.indexOf('--allowedTools') + 1], 'mcp__agents__delegate,mcp__agents__message,mcp__agents__status,mcp__agents__stop');
+  });
+  test('claude gets the agents hint after the OpenUI instructions', () => {
+    assert.strictEqual(claudeArgs[claudeArgs.indexOf('--append-system-prompt') + 1], openUiInstructions + '\n\nAGENTS-HINT');
+  });
+  test('codex gets the agents server with a 120 s tool timeout', () => {
+    const joined = new CodexProvider(meta('codex'), { agentsServer }).uiServerArgs().join(' ');
+    assert.ok(joined.includes("mcp_servers.agents.command='C:\\app\\electron.exe'"), joined);
+    assert.ok(joined.includes("MW_AGENTS_TOOLS='delegate,message,status,stop'"), joined);
+    assert.ok(joined.includes('mcp_servers.agents.tool_timeout_sec=120'), joined);
+  });
+  test('spawn log masks the agents server token', () => {
+    const p = new ClaudeProvider(meta('claude'), { agentsServer, commandPath: 'C:\\definitely\\missing\\claude.exe' });
+    const logs = [];
+    p.on('event', (e) => { if (e.kind === 'log') logs.push(e.text); });
+    try { p.spawnProcess(['--mcp-config', JSON.stringify({ t: 'agents-token' })], {}).on('error', () => {}); } catch { /* spawn may throw */ }
+    assert.ok(logs.length && logs.every((l) => !l.includes('agents-token')), logs.join('\n'));
+  });
+  (async () => {
+    const p = new CodexProvider(meta('codex'), { agentsServer });
+    p.rpc = async () => ({ config: { developer_instructions: 'Existing.' } });
+    const cfg = await p.openUiConfig();
+    test('codex gets the agents hint in its developer instructions', () => {
+      assert.strictEqual(cfg.config.developer_instructions, `Existing.\n\n${openUiInstructions}\n\nAGENTS-HINT`);
+    });
+  })().catch((e) => { console.error('  FAIL Codex agents hint', e); process.exitCode = 1; });
+}
+
 console.log('OpenUI instructions at startup');
 {
   test('Claude appends the shared instructions to its native prompt, including on resume', () => {
@@ -315,6 +353,12 @@ console.log('Codex MCP tool approvals');
   approval(9, 'workspace_ui');
   test('workspace_ui auto-approval is limited to ask_user', () => {
     assert.ok(kinds(ev, 'permission').some((event) => event.requestId === '9'));
+  });
+  approval(10, 'agents', 'delegate');
+  test('agents (delegation) tools are accepted automatically', () => {
+    const r = sent.find((x) => x.id === 10);
+    assert.ok(r && r.result.action === 'accept', JSON.stringify(sent));
+    assert.ok(!kinds(ev, 'permission').some((event) => event.requestId === '10'));
   });
 }
 
@@ -495,6 +539,103 @@ console.log('Claude (background tasks)');
     });
   }).catch((e) => { console.error('  FAIL background-task async checks', e); process.exitCode = 1; });
 }
+
+console.log('Subagent telemetry');
+{
+  const p = new ClaudeProvider(meta('claude'), {});
+  const events = [];
+  p.on('event', (event) => events.push(event));
+  const stream = (parent, event) => p.onMessage({ type: 'stream_event', parent_tool_use_id: parent, event });
+  const task = (subtype, fields) => p.onMessage({ type: 'system', subtype, ...fields });
+  p.onMessage({ type: 'assistant', message: { id: 'dispatch', content: [
+    { type: 'tool_use', id: 'call-a', name: 'Agent', input: { description: 'Revisão' } },
+    { type: 'tool_use', id: 'call-b', name: 'Task', input: { description: 'Testes' } },
+  ] } });
+  task('task_started', { task_id: 'agent-a', tool_use_id: 'call-a', task_type: 'local_agent', is_backgrounded: false });
+  task('task_started', { task_id: 'agent-b', tool_use_id: 'call-b', task_type: 'local_agent', is_backgrounded: true });
+  stream('call-a', { type: 'message_start', message: { id: 'msg-a', model: 'model-a', usage: { input_tokens: 20, cache_read_input_tokens: 60 } } });
+  stream('call-b', { type: 'message_start', message: { id: 'msg-b', model: 'model-b', usage: { input_tokens: 45 } } });
+  stream('call-a', { type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+  stream('call-b', { type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+  stream('call-a', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Revisando' } });
+  stream('call-b', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Testando' } });
+  stream('call-a', { type: 'message_delta', usage: { output_tokens: 12 } });
+  p.onMessage({ type: 'assistant', parent_tool_use_id: 'call-a', message: { id: 'msg-a', usage: {
+    input_tokens: 20, cache_read_input_tokens: 60, output_tokens: 12,
+  }, content: [] } });
+  stream('call-a', { type: 'message_start', message: { id: 'msg-a2', usage: { input_tokens: 100 } } });
+  task('task_progress', { task_id: 'agent-b', last_tool_name: 'Read', usage: { total_tokens: 150, tool_uses: 2, duration_ms: 500 } });
+  task('task_notification', { task_id: 'agent-b', status: 'completed', usage: { total_tokens: 180 }, summary: 'Feito' });
+  task('task_started', { task_id: 'shell', tool_use_id: 'call-shell', task_type: 'local_bash', is_backgrounded: true });
+  const agents = kinds(events, 'subagent.update').map((event) => event.agent);
+  test('Claude: concurrently streamed messages and context belong to the originating agent', () => {
+    assert(agents.some((a) => a.id === 'agent-a' && a.toolId === 'call-a' && a.contextUsed === 80 && a.contextWindow == null));
+    assert(agents.some((a) => a.id === 'agent-b' && a.contextUsed === 45));
+    assert(agents.some((a) => a.id === 'agent-a' && a.activity?.id === 'msg-a:0' && a.activity.delta === 'Revisando'));
+    assert(agents.some((a) => a.id === 'agent-b' && a.activity?.id === 'msg-b:0' && a.activity.delta === 'Testando'));
+  });
+  test('Claude: native task snapshots carry accumulated tokens and tools, without including Bash jobs', () => {
+    assert(agents.some((a) => a.id === 'agent-b' && a.totalTokens === 150 && a.toolUses === 2 && a.lastTool === 'Read'));
+    assert(agents.some((a) => a.id === 'agent-b' && a.status === 'completed' && a.totalTokens === 180));
+    assert(!agents.some((a) => a.id === 'shell' || a.toolId === 'call-shell'));
+  });
+  test('Claude: observed tokens grow across requests and a repeated final sample is counted once', () => {
+    const measured = agents.filter((a) => a.id === 'agent-a' && a.observedTokens != null);
+    assert.deepEqual(measured.map((a) => a.observedTokens), [80, 92, 92, 192]);
+    assert(measured.every((a) => a.totalTokens == null));
+  });
+}
+
+void (async () => {
+  const p = new CodexProvider({ ...meta('codex'), nativeId: 'root' }, {});
+  p.alive = () => true;
+  const calls = [];
+  p.rpc = async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'thread/resume') return { thread: { agentNickname: 'Revisor' } };
+    if (method === 'thread/items/list') return { data: [
+      { item: { id: 'early', type: 'commandExecution', command: 'rg --files', status: 'completed' }, completedAtMs: 100 },
+      { item: { id: 'shell', type: 'commandExecution', command: 'histórico já observado', status: 'completed' } },
+    ] };
+    throw new Error(`Método inesperado: ${method}`);
+  };
+  const events = [];
+  p.on('event', (event) => events.push(event));
+  const notify = (method, threadId, fields) => p.onMessage({ method, params: { threadId, ...fields } });
+  notify('turn/started', 'root', { turn: { id: 'root-turn' } });
+  notify('item/completed', 'root', { item: {
+    type: 'collabAgentToolCall', id: 'spawn', tool: 'spawnAgent', senderThreadId: 'root', receiverThreadIds: ['child'],
+    agentsStates: { child: { status: 'running' } }, prompt: 'Verificar testes',
+  } });
+  notify('item/started', 'child', { item: { id: 'shell', type: 'commandExecution', command: 'git status' } });
+  notify('thread/tokenUsage/updated', 'unrelated', { tokenUsage: { last: { totalTokens: 999 } } });
+  notify('thread/tokenUsage/updated', 'child', { tokenUsage: {
+    last: { totalTokens: 80 }, total: { totalTokens: 250, inputTokens: 200, outputTokens: 50, cachedInputTokens: 100 }, modelContextWindow: 400,
+  } });
+  notify('item/agentMessage/delta', 'child', { itemId: 'reply', delta: 'Tudo certo.' });
+  notify('turn/completed', 'child', { turn: { id: 'child-turn', status: 'completed', durationMs: 800 } });
+  await new Promise(setImmediate);
+  const agents = kinds(events, 'subagent.update').map((event) => event.agent);
+  test('Codex: rejoin once without settings and read bounded activity already produced', () => {
+    assert.deepEqual(calls, [
+      ['thread/resume', { threadId: 'child', excludeTurns: true }],
+      ['thread/items/list', { threadId: 'child', limit: 30, sortDirection: 'desc' }],
+    ]);
+    assert(agents.some((a) => a.name === 'Revisor'));
+    assert(agents.some((a) => a.activity?.id === 'early' && a.activity.at === 100));
+    assert.equal(agents.filter((a) => a.activity?.id === 'shell').length, 1);
+  });
+  test('Codex: the child activity, usage and completion do not mutate the parent turn', () => {
+    assert.equal(p.turnId, 'root-turn');
+    assert.equal(p.busy, true);
+    assert.equal(kinds(events, 'turn.end').length, 0);
+    assert.equal(kinds(events, 'usage').length, 0);
+    assert(agents.some((a) => a.id === 'child' && a.contextUsed === 80 && a.totalTokens === 250 && a.contextWindow === 400));
+    assert(agents.some((a) => a.id === 'child' && a.activity?.delta === 'Tudo certo.'));
+    assert(agents.some((a) => a.id === 'child' && a.status === 'completed'));
+    assert(agents.every((a) => a.id === 'child'));
+  });
+})();
 
 console.log('Codex (background terminals)');
 {

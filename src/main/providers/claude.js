@@ -52,6 +52,9 @@ class ClaudeProvider extends BaseProvider {
     this.msgState = new Map();       // msgId -> { texts: [], thinking: [] }
     this.toolNames = new Map();      // toolId -> name
     this.taskOutputs = new Map();    // background task id -> output file (from the CLI, never from the renderer)
+    this.agentCalls = new Map();     // tool use id -> latest task identity and lifecycle state
+    this.agentTasks = new Map();     // task id -> tool use id, if known
+    this.agentMessages = new Map();  // tool use id -> current streamed message id
     this.currentMsgId = null;
     this.contextWindow = null;       // the window shown: /context's when known (see turnWindow)
     this.cliContext = null;          // last get_context_usage: { model, max }
@@ -80,7 +83,9 @@ class ClaudeProvider extends BaseProvider {
       // In print mode the CLI omits thinking text by default (only token counts arrive).
       // "summarized" streams the model's reasoning summary as thinking_delta events.
       '--thinking-display', 'summarized',
-      '--append-system-prompt', openUiInstructions,
+      // The agents server's hint: Claude Code lists MCP tools only through ToolSearch, so the
+      // model must be told the delegation tools exist.
+      '--append-system-prompt', this.options.agentsServer?.hint ? `${openUiInstructions}\n\n${this.options.agentsServer.hint}` : openUiInstructions,
     ];
     const mode = MODE_FLAGS[this.meta.permissionMode];
     if (this.meta.permissionMode === 'bypass') args.push('--dangerously-skip-permissions');
@@ -100,6 +105,7 @@ class ClaudeProvider extends BaseProvider {
     }
     const ui = this.options.uiServer;
     const kb = this.options.kbServer;
+    const agents = this.options.agentsServer;
     const servers = {};
     const allowed = [];
     if (ui) {
@@ -111,6 +117,12 @@ class ClaudeProvider extends BaseProvider {
       // kb: the user's knowledge base; the agent reads and records notes on its own.
       servers.kb = { type: 'stdio', command: kb.command, args: kb.args, env: kb.env };
       allowed.push(...KB_TOOLS.map((t) => `mcp__kb__${t}`));
+    }
+    if (agents) {
+      // agents: delegation to other agents (orchestrator.js). Its tools only start sessions the
+      // user sees and can stop; each worker asks for its own permissions.
+      servers.agents = { type: 'stdio', command: agents.command, args: agents.args, env: agents.env };
+      allowed.push(...(agents.tools || []).map((t) => `mcp__agents__${t}`));
     }
     if (Object.keys(servers).length) args.push('--mcp-config', JSON.stringify({ mcpServers: servers }));
     if (allowed.length) args.push('--allowedTools', allowed.join(','));
@@ -268,6 +280,9 @@ class ClaudeProvider extends BaseProvider {
     if (this.remote) { this.remote = { ...this.remote, enabled: false, state: 'off', url: null }; this.event('remote', { ...this.remote }); }
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
     this.pending.clear();
+    this.agentCalls.clear();
+    this.agentTasks.clear();
+    this.agentMessages.clear();
     if (this.busy) {
       this.busy = false;
       this.event('turn.end', { turnId: this.turnId, isError: true, error: `CLI encerrou (code=${code})`, durationMs: Date.now() - this.turnStartedAt });
@@ -447,6 +462,12 @@ class ClaudeProvider extends BaseProvider {
     }
     if (!payload.parentToolId) this.notePart(kind, payload);
     super.event(kind, payload);
+    if (kind === 'tool.start') this.onAgentToolStart(payload);
+    if (kind === 'tool.end' && payload.parentToolId && this.agentCalls.has(payload.parentToolId)) {
+      this.updateAgent(payload.parentToolId, null, {
+        activity: { id: payload.toolId, status: payload.isError ? 'failed' : 'completed', detail: payload.output?.slice(0, 1200) },
+      });
+    }
   }
 
   /** Remembers which model message a top-level part came from (block ids start with it). */
@@ -632,12 +653,13 @@ class ClaudeProvider extends BaseProvider {
     };
     if (Array.isArray(u.limits) && u.limits.length) {
       for (const l of u.limits) {
-        windows.push({ id: l.kind + (l.scope?.model?.display_name || ''), label: labelFor(l), usedPercent: l.percent_precise ?? l.percent, resetsAt: l.resets_at ? Date.parse(l.resets_at) : null, severity: l.severity, active: l.is_active });
+        const windowMs = l.kind === 'session' ? 5 * 3600e3 : String(l.kind).startsWith('weekly') ? 7 * 86400e3 : null;
+        windows.push({ id: l.kind + (l.scope?.model?.display_name || ''), label: labelFor(l), usedPercent: l.percent_precise ?? l.percent, resetsAt: l.resets_at ? Date.parse(l.resets_at) : null, windowMs, severity: l.severity, active: l.is_active });
       }
     } else if (u.rate_limits) {
       const r = u.rate_limits;
-      if (r.five_hour) windows.push({ id: 'five_hour', label: 'Sessão (5 h)', usedPercent: r.five_hour.utilization_precise ?? r.five_hour.utilization, resetsAt: Date.parse(r.five_hour.resets_at) });
-      if (r.seven_day) windows.push({ id: 'seven_day', label: 'Semanal', usedPercent: r.seven_day.utilization_precise ?? r.seven_day.utilization, resetsAt: Date.parse(r.seven_day.resets_at) });
+      if (r.five_hour) windows.push({ id: 'five_hour', label: 'Sessão (5 h)', usedPercent: r.five_hour.utilization_precise ?? r.five_hour.utilization, resetsAt: Date.parse(r.five_hour.resets_at), windowMs: 5 * 3600e3 });
+      if (r.seven_day) windows.push({ id: 'seven_day', label: 'Semanal', usedPercent: r.seven_day.utilization_precise ?? r.seven_day.utilization, resetsAt: Date.parse(r.seven_day.resets_at), windowMs: 7 * 86400e3 });
     }
     this.event('limits', {
       plan: u.subscription_type,
@@ -829,6 +851,7 @@ class ClaudeProvider extends BaseProvider {
         this.event('bg.list', {
           tasks: (Array.isArray(m.tasks) ? m.tasks : []).filter((t) => t && t.task_id).map((t) => compact({ taskId: t.task_id, taskType: t.task_type, description: t.description })),
         });
+        for (const task of Array.isArray(m.tasks) ? m.tasks : []) this.onAgentTask({ ...task, is_backgrounded: true });
         return;
       case 'notification':
         this.onNotification(m);
@@ -856,6 +879,7 @@ class ClaudeProvider extends BaseProvider {
   onTask(m) {
     const taskId = m.task_id;
     if (!taskId) return;
+    this.onAgentTask(m);
     switch (m.subtype) {
       case 'task_started':
         this.event('bg.start', compact({ taskId, toolId: m.tool_use_id, description: m.description, taskType: m.task_type, backgrounded: !!m.is_backgrounded }));
@@ -880,6 +904,86 @@ class ClaudeProvider extends BaseProvider {
         this.event('bg.end', compact({ taskId, toolId: m.tool_use_id, status: m.status, summary: m.summary, outputFile: m.output_file }));
         return;
     }
+  }
+
+  updateAgent(toolId, taskId, fields) {
+    toolId ||= this.agentTasks.get(taskId);
+    if (toolId) {
+      const call = this.agentCalls.get(toolId) || {};
+      if (taskId && call.taskId !== taskId) call.taskId = taskId;
+      if (fields.status) call.status = fields.status;
+      this.agentCalls.set(toolId, call);
+      taskId = call.taskId;
+    }
+    if (taskId) this.agentTasks.set(taskId, toolId);
+    const id = taskId || toolId;
+    if (id) this.event('subagent.update', { agent: compact({ id, toolId, ...fields }) });
+  }
+
+  onAgentTask(m) {
+    const taskId = m.task_id;
+    const toolId = m.tool_use_id || this.agentTasks.get(taskId);
+    if (!taskId || !(this.agentTasks.has(taskId) || this.agentCalls.has(toolId) ||
+      m.task_type === 'local_agent' || m.task_type === 'remote_agent' || m.subagent_type)) return;
+    const patch = m.patch || {};
+    const started = m.subtype === 'task_started' || !m.subtype;
+    const state = m.status || patch.status || (started ? 'running' : undefined);
+    if (toolId && (m.is_backgrounded || patch.is_backgrounded)) {
+      this.agentCalls.set(toolId, { ...this.agentCalls.get(toolId), backgrounded: true });
+    }
+    this.updateAgent(toolId, taskId, {
+      parentId: m.parent_task_id,
+      name: m.subagent_type,
+      description: m.description || patch.description,
+      status: state === 'killed' ? 'stopped' : state,
+      endedAt: patch.end_time,
+      totalTokens: m.usage?.total_tokens,
+      toolUses: m.usage?.tool_uses,
+      durationMs: m.usage?.duration_ms ?? m.duration_ms,
+      lastTool: m.last_tool_name,
+      progress: m.subtype === 'task_progress' ? m.summary : undefined,
+      summary: m.subtype === 'task_notification' ? m.summary : patch.error,
+    });
+  }
+
+  onAgentToolStart({ toolId, name, input, parentToolId }) {
+    if (name === 'Agent' || name === 'Task') {
+      const first = !this.agentCalls.has(toolId);
+      this.updateAgent(toolId, input?.resume, {
+        parentId: this.agentCalls.get(parentToolId)?.taskId || (this.agentCalls.has(parentToolId) ? parentToolId : undefined),
+        name: input?.name || input?.subagent_type,
+        model: input?.model,
+        description: input?.description,
+        prompt: typeof input?.prompt === 'string' ? input.prompt.slice(0, 4000) : undefined,
+        status: first ? 'running' : undefined,
+      });
+    }
+    if (parentToolId && this.agentCalls.has(parentToolId)) {
+      const title = toolTitle(name, input);
+      this.updateAgent(parentToolId, null, { lastTool: title, activity: { id: toolId, label: title, status: 'running' } });
+    }
+  }
+
+  agentUsage(toolId, taskId, msg, msgId) {
+    const u = msg.usage || {};
+    const input = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    let observedTokens;
+    if (msgId && (input > 0 || u.output_tokens > 0)) {
+      // Start, delta and complete can repeat the same request's counts.
+      const message = this.msg(msgId);
+      const prev = message.agentUsage || { input: 0, output: 0 };
+      const current = { input: Math.max(prev.input, input), output: Math.max(prev.output, u.output_tokens || 0) };
+      message.agentUsage = current;
+      const call = this.agentCalls.get(toolId) || {};
+      call.observedTokens = (call.observedTokens || 0) + current.input + current.output - prev.input - prev.output;
+      this.agentCalls.set(toolId, call);
+      observedTokens = call.observedTokens;
+    }
+    if (input <= 0 && observedTokens == null && !taskId) return;
+    this.updateAgent(toolId, taskId, {
+      model: msg.model, contextUsed: input > 0 ? input : undefined, contextIsInput: input > 0 ? true : undefined,
+      observedTokens,
+    });
   }
 
   async stopTask(taskId) {
@@ -944,7 +1048,7 @@ class ClaudeProvider extends BaseProvider {
     switch (e.type) {
       case 'message_start': {
         const msg = e.message || {};
-        this.stopPrepWatch();
+        if (!parentToolId) this.stopPrepWatch();
         if (!this.busy && !parentToolId) {
           // A turn we did not start (e.g. a prompt sent through Remote Control).
           this.busy = true;
@@ -952,9 +1056,15 @@ class ClaudeProvider extends BaseProvider {
           this.turnStartedAt = Date.now();
           this.event('turn.start', { turnId: this.turnId, external: true });
         }
-        this.currentMsgId = msg.id || m.api_message_id || `m${Date.now()}`;
-        if (!parentToolId) this.closePrograms(this.currentMsgId);
-        this.msg(this.currentMsgId);
+        const msgId = msg.id || m.api_message_id || `m${Date.now()}`;
+        if (parentToolId) {
+          this.agentMessages.set(parentToolId, msgId);
+          this.agentUsage(parentToolId, m.agent_id, msg, msgId);
+        } else {
+          this.currentMsgId = msgId;
+          this.closePrograms(msgId);
+        }
+        this.msg(msgId);
         const u = msg.usage || {};
         const ctx = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
         // Code Mode replays each tool call a REPL script makes as a message of its own: same id
@@ -970,7 +1080,7 @@ class ClaudeProvider extends BaseProvider {
         return;
       }
       case 'content_block_start': {
-        const msgId = m.api_message_id || this.currentMsgId;
+        const msgId = m.api_message_id || (parentToolId ? this.agentMessages.get(parentToolId) : this.currentMsgId);
         const key = `${msgId}:${e.index}`;
         const cb = e.content_block || {};
         if (cb.type === 'text') {
@@ -992,7 +1102,7 @@ class ClaudeProvider extends BaseProvider {
         return;
       }
       case 'content_block_delta': {
-        const msgId = m.api_message_id || this.currentMsgId;
+        const msgId = m.api_message_id || (parentToolId ? this.agentMessages.get(parentToolId) : this.currentMsgId);
         const key = `${msgId}:${e.index}`;
         const b = this.blocks.get(key);
         const d = e.delta || {};
@@ -1000,6 +1110,7 @@ class ClaudeProvider extends BaseProvider {
         if (d.type === 'text_delta') {
           b.text += d.text || '';
           this.event('block.delta', { blockId: key, text: d.text || '' });
+          if (parentToolId && d.text) this.updateAgent(parentToolId, m.agent_id, { activity: { id: key, label: 'Mensagem', delta: d.text } });
         } else if (d.type === 'thinking_delta') {
           b.text += d.thinking || '';
           this.event('block.delta', { blockId: key, text: d.thinking || '', estTokens: d.estimated_tokens ?? undefined });
@@ -1012,7 +1123,7 @@ class ClaudeProvider extends BaseProvider {
         return;
       }
       case 'content_block_stop': {
-        const msgId = m.api_message_id || this.currentMsgId;
+        const msgId = m.api_message_id || (parentToolId ? this.agentMessages.get(parentToolId) : this.currentMsgId);
         const key = `${msgId}:${e.index}`;
         const b = this.blocks.get(key);
         if (!b) return;
@@ -1023,12 +1134,15 @@ class ClaudeProvider extends BaseProvider {
         } else if (b.type === 'tool') {
           let input = null;
           try { input = b.partial ? JSON.parse(b.partial) : null; } catch { /* partial */ }
-          if (input) this.event('tool.start', { toolId: b.toolId, name: this.toolNames.get(b.toolId), input, title: toolTitle(this.toolNames.get(b.toolId), input), category: toolKind(this.toolNames.get(b.toolId)) });
+          if (input) this.event('tool.start', { toolId: b.toolId, name: this.toolNames.get(b.toolId), input, title: toolTitle(this.toolNames.get(b.toolId), input), category: toolKind(this.toolNames.get(b.toolId)), parentToolId });
         }
         return;
       }
       case 'message_delta': {
         const u = e.usage || {};
+        if (parentToolId && !this.syntheticStream?.get(parentToolId)) {
+          this.agentUsage(parentToolId, m.agent_id, e, this.agentMessages.get(parentToolId));
+        }
         if (!this.syntheticStream?.get(parentToolId)) this.event('usage', {
           scope: 'request-final', parentToolId,
           input: u.input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, cacheWrite: u.cache_creation_input_tokens || 0,
@@ -1041,6 +1155,7 @@ class ClaudeProvider extends BaseProvider {
         return;
       }
       case 'message_stop':
+        if (parentToolId) this.agentMessages.delete(parentToolId);
         return;
       default:
         this.log('debug', `stream_event não mapeado: ${e.type}`);
@@ -1058,6 +1173,7 @@ class ClaudeProvider extends BaseProvider {
     const msgId = msg.id;
     const st = this.msg(msgId);
     const parentToolId = m.parent_tool_use_id || null;
+    if (parentToolId) this.agentUsage(parentToolId, m.agent_id, msg, msgId);
     for (const c of msg.content || []) {
       if (c.type === 'tool_use' || c.type === 'server_tool_use' || c.type === 'mcp_tool_use') {
         this.toolNames.set(c.id, c.name);
@@ -1073,6 +1189,7 @@ class ClaudeProvider extends BaseProvider {
           this.event('block.start', { blockId: id, blockType: 'text', parentToolId });
           this.event('block.delta', { blockId: id, text: c.text });
           this.event('block.end', { blockId: id });
+          if (parentToolId) this.updateAgent(parentToolId, m.agent_id, { activity: { id, label: 'Mensagem', detail: c.text } });
         }
       } else if (c.type === 'thinking' && c.thinking) {
         // Thinking that only shows up in the final message fills the empty streamed block.
@@ -1090,7 +1207,7 @@ class ClaudeProvider extends BaseProvider {
           this.event('block.end', { blockId: id });
         }
       } else if (c.type?.endsWith('_tool_result')) {
-        this.event('tool.end', { toolId: c.tool_use_id, output: stringify(c.content), isError: false });
+        this.event('tool.end', { toolId: c.tool_use_id, output: stringify(c.content), isError: false, parentToolId });
       }
     }
     if (msg.usage && !m.parent_tool_use_id) {
@@ -1120,16 +1237,29 @@ class ClaudeProvider extends BaseProvider {
     if (!Array.isArray(content)) return;
     for (const c of content) {
       if (c.type === 'tool_result') {
+        const output = stringify(c.content);
         this.event('tool.end', {
           toolId: c.tool_use_id,
-          output: stringify(c.content),
+          output,
           isError: !!c.is_error,
           structured: m.tool_use_result && typeof m.tool_use_result === 'object' ? trimStructured(m.tool_use_result) : undefined,
           parentToolId: m.parent_tool_use_id || null,
         });
-        const bgId = m.tool_use_result && typeof m.tool_use_result === 'object' ? m.tool_use_result.backgroundTaskId : null;
+        const agentResult = m.tool_use_result && typeof m.tool_use_result === 'object' ? m.tool_use_result : null;
+        const bgId = agentResult?.backgroundTaskId;
+        const agentCall = this.agentCalls.get(c.tool_use_id);
+        if (agentCall && (bgId || agentResult?.status === 'async_launched')) {
+          agentCall.backgrounded = true;
+          this.updateAgent(c.tool_use_id, bgId || agentResult.agentId, { model: agentResult?.resolvedModel });
+        } else if (agentCall && !agentCall.backgrounded) {
+          this.updateAgent(c.tool_use_id, agentResult?.agentId, {
+            ...(['completed', 'failed', 'stopped'].includes(agentCall.status) ? {} : { status: c.is_error ? 'failed' : 'completed' }),
+            durationMs: agentResult?.totalDurationMs, toolUses: agentResult?.totalToolUseCount, model: agentResult?.resolvedModel,
+            activity: { id: `result:${c.tool_use_id}`, label: 'Resultado', detail: output.slice(0, 4000) },
+          });
+        }
         if (bgId) {
-          const outputFile = parseOutputFile(stringify(c.content));
+          const outputFile = parseOutputFile(output);
           if (outputFile) {
             this.taskOutputs.set(bgId, outputFile);
             this.event('bg.update', { taskId: bgId, outputFile });
@@ -1246,7 +1376,7 @@ class ClaudeProvider extends BaseProvider {
     const uw = info.unifiedWindows || {};
     const names = { five_hour: 'Sessão (5 h)', seven_day: 'Semanal', seven_day_opus: 'Semanal (Opus)', seven_day_sonnet: 'Semanal (Sonnet)' };
     for (const [k, w] of Object.entries(uw)) {
-      windows.push({ id: k, label: names[k] || k, usedPercent: (w.utilization || 0) * 100, resetsAt: w.resetsAt ? w.resetsAt * 1000 : null, severity: w.status === 'allowed' ? 'normal' : w.status });
+      windows.push({ id: k, label: names[k] || k, usedPercent: (w.utilization || 0) * 100, resetsAt: w.resetsAt ? w.resetsAt * 1000 : null, windowMs: k === 'five_hour' ? 5 * 3600e3 : k.startsWith('seven_day') ? 7 * 86400e3 : null, severity: w.status === 'allowed' ? 'normal' : w.status });
     }
     this.event('limits', { windows, partial: true, status: info.status, overage: info.isUsingOverage });
     if (info.status && info.status !== 'allowed') {
@@ -1275,7 +1405,7 @@ function parseOutputFile(text) {
   return m ? m[1].trim() : null;
 }
 
-// task_progress has no documented shape: take the most descriptive text available.
+// Prefer the most descriptive text across supported CLI versions.
 function progressText(m) {
   const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   const text = [m.summary, m.description, m.message, m.status_detail, m.detail, m.progress].map(str).find(Boolean);

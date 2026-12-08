@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('api', {
   send: (id, text, attachments) => call('session:send', id, text, attachments),
   steer: (id, text, attachments, messageId) => call('session:steer', id, text, attachments, messageId),
   interrupt: (id) => call('session:interrupt', id),
+  stopWorker: (id) => call('agents:stop', id),
   respondPermission: (id, requestId, response) => call('session:permission', id, requestId, response),
   updateSession: (id, patch) => call('session:update', id, patch),
   saveSnapshot: (id, snapshot) => call('session:saveSnapshot', id, snapshot),

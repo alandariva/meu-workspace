@@ -12,7 +12,8 @@ import { cn } from '@/lib/utils';
 import { BUSY_STATES, fmtClock, fmtMs, fmtTokens, fmtUntil, fmtUsd, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
 import { useApp, useInspectorTab } from '@/store/app-store';
 import * as A from '@/store/actions';
-import type { InspectorTab, Providers, SessionState } from '@/store/types';
+import type { InspectorTab, LimitWindow, Providers, SessionState } from '@/store/types';
+import { forecastDetails, forecastLine, forecastWindow } from '@/lib/quota';
 import { splitUsage, type TokenSplit } from '@/lib/usage';
 import { useThrottledSession } from '@/features/session/use-throttled-session';
 import { StateDot } from '@/features/session/StateDot';
@@ -165,6 +166,7 @@ function LimitsSectionImpl({ s }: { s: SessionState; v: number }) {
             </div>
             <Meter pct={pct} color={color} className="my-1" />
             {w.resetsAt ? <div className="text-[11px] text-muted-foreground">{fmtUntil(w.resetsAt)}</div> : null}
+            <LimitForecast w={w} s={s} />
           </div>
         );
       })}
@@ -177,6 +179,21 @@ function LimitsSectionImpl({ s }: { s: SessionState; v: number }) {
   );
 }
 const LimitsSection = memo(LimitsSectionImpl);
+
+/** Pace and run-out estimate of one window (lib/quota.ts). */
+function LimitForecast({ w, s }: { w: LimitWindow; s: SessionState }) {
+  const now = Date.now();
+  const f = forecastWindow(w, s.limitHistory?.[w.id], now);
+  const line = forecastLine(f, now);
+  if (!f || !line) return null;
+  const tone = line.tone === 'err' ? 'text-err' : line.tone === 'warn' ? 'text-warn' : 'text-muted-foreground';
+  return (
+    <div className="mt-0.5 text-[11px]">
+      <div className={tone}>{line.text}</div>
+      {forecastDetails(f, now).slice(0, -1).map((d) => <div key={d} className="text-faint">{d}</div>)}
+    </div>
+  );
+}
 
 // ---- Alterações do turno ----------------------------------------------------------------
 function DiffSectionImpl({ diff }: { diff: string }) {

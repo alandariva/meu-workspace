@@ -265,6 +265,22 @@ Quando a pasta escolhida em "Nova sessão" está num repositório git, o diálog
 - **Apagar:** "Excluir sessão" mantém o worktree no disco. **"Excluir sessão e worktree…"** (menu da sessão) para o CLI e os terminais abertos na pasta, roda `git worktree remove` e apaga a pasta. A branch e os commits feitos nela continuam no repositório. Se houver arquivos não commitados, o app pede uma segunda confirmação antes de descartá-los.
 - O repositório precisa ter pelo menos um commit. Submódulos e arquivos fora do git (`.env`, `node_modules`) não são copiados para o worktree.
 
+## Delegação entre agentes
+
+Uma sessão do Claude ou do Codex pode pôr outros agentes para trabalhar: ela delega uma tarefa ao Claude, ao Codex ou ao Gemini, segue com o que estava fazendo e recebe o relatório quando ele termina. O app injeta nessas sessões o servidor MCP `agents` (`src/main/mcp/agents-mcp.js`), com as ferramentas já autorizadas; quem decide e acompanha tudo é o processo principal (`src/main/orchestrator.js`).
+
+- **Ferramentas:** `delegate` (agente, tarefa, título, modelo e esforço opcionais, pasta compartilhada ou worktree), `message` (fala com um agente delegado), `status` (lista ou detalhe de um deles, com o último relatório), `stop` e `models`. A ferramenta responde na hora; o relatório chega depois, sozinho, como uma mensagem que começa com `[agent <tarefa> · <agente> · <estado>]`. O agente não precisa ficar consultando.
+- **Modelos:** `models` devolve os modelos e os níveis de esforço que cada CLI oferece à sua conta. A lista vem do próprio CLI: a que cada sessão informa ao iniciar ou, se nenhuma sessão daquele CLI rodou ainda, uma consulta rápida que não cria conversa nem gasta tokens (`src/main/model-catalog.js`; a última lista fica em `agent-models.json`). `delegate` confere o modelo e o esforço pedidos contra essa lista e recusa na hora um nome que não existe, sugerindo os mais parecidos (`6.2-terra` → `gpt-6.1-terra`) e apontando `models` para a lista completa. Sem `model`, vale o padrão do CLI.
+- **Cada agente delegado é uma sessão normal:** aparece na barra lateral com um ícone de robô, logo abaixo da sessão que o criou, e pode ser aberto, acompanhado e parado como qualquer outra. Ele começa na mesma pasta e com o mesmo modo de permissão da sessão que delegou, e pede aprovações a você do mesmo jeito.
+- **Relatório:** é a última mensagem do agente no turno, sem ferramenta especial. Se a sessão que delegou estiver livre, o relatório abre um turno novo; se estiver trabalhando, entra no turno em andamento (Claude e Codex); senão espera o turno acabar. Relatórios que terminam juntos chegam numa mensagem só, e cada um é cortado em 6.000 caracteres (`status` traz o texto inteiro). No chat, essas mensagens não se parecem com as suas: ficam à esquerda, num cartão com o ícone de robô, o agente, o título da tarefa, o estado (Concluído, Falhou, Aguardando você…) e o relatório em Markdown (os longos começam recolhidos); **abrir a sessão** leva ao agente de origem. Na sessão do agente delegado, a tarefa e as mensagens de quem o criou aparecem do mesmo jeito, como "Do agente coordenador".
+- **Conversa continuada:** `message` para um agente que já terminou o retoma com todo o contexto da conversa dele, e gera outro relatório. O agente delegado só tem `message` para falar com quem o criou (por exemplo, uma pergunta sem a qual não consegue seguir); ele não pode delegar a outros.
+- **Painel Trabalho:** a seção **"Agentes delegados"** lista os agentes da sessão aberta, com agente, modelo, estado, tempo e a branch do worktree, além dos botões **Abrir** e **Parar**. Na sessão de um agente delegado, a seção mostra quem a criou. Parar pelo app avisa a sessão que delegou ("stopped by the user"); um `stop` pedido por ela não gera aviso.
+- **Bloqueios:** um agente que espera sua aprovação ou resposta há mais de 60 s gera um aviso para a sessão que delegou (uma vez por espera). Um turno recusado pelo limite da assinatura vira o estado "Limite de uso atingido", com o horário em que o limite volta.
+- **Limite e cota:** cada sessão pode ter até 3 agentes delegados trabalhando ao mesmo tempo; além disso, `delegate` é recusado com a lista dos que estão ativos. O número (1 a 8) e a própria delegação ficam em **Configurações → Agentes**. Cada agente delegado consome a cota da assinatura do provedor dele, como uma sessão aberta por você.
+- **Worktree:** com `workspace: "worktree"`, o agente trabalha numa cópia própria do repositório, na branch `agents/<título>-<tarefa>` (ver [Sessões em worktree do git](#sessões-em-worktree-do-git)). Serve para dois agentes editarem os mesmos arquivos em paralelo; o padrão é a pasta compartilhada.
+- **Fechar e abrir o app:** agentes que estavam trabalhando ficam "Interrompidos" e nenhum CLI é iniciado sozinho. Quando você abre a sessão que delegou, ela recebe numa mensagem só o aviso das interrupções e os relatórios que ainda não tinha recebido. O processo de um agente que terminou é encerrado 10 min depois do relatório entregue e volta com a próxima mensagem.
+- O Gemini pode ser delegado, mas não delega nem fala com quem o criou (ele não recebe servidores MCP no modo headless). Os subagentes nativos dos CLIs (seção "Subagentes" do painel) continuam como antes.
+
 ## Agentes de API
 
 Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
@@ -452,6 +468,8 @@ src/main/
   history/             sessões existentes no Claude Code (jsonl) e no Codex (app-server), só leitura
   mcp/workspace-ui-mcp.js  servidor MCP (stdio) com ask_user
   mcp/kb-mcp.js        servidor MCP (stdio) da base de conhecimento (repassa para POST /v1/kb na ponte)
+  mcp/agents-mcp.js    servidor MCP (stdio) da delegação entre agentes (repassa para POST /v1/agents na ponte)
+  orchestrator.js      delegação entre agentes: cria as sessões delegadas, entrega relatórios e mensagens, limites
   search/              busca em todas as conversas: text.js (o que é indexado, consulta, trechos),
                        index-db.js (SQLite FTS5), indexer.js (sessões do app, Claude Code e Codex),
                        worker.js (thread própria), host.js (processo principal, IPC)
@@ -504,6 +522,12 @@ test/
   terminal.test.js     terminais node-pty
   search*.test.*       busca: indexação (históricos sintéticos), consulta, thread, localizar o resultado
   kb.test.js           base de conhecimento: gravação, duplicatas, notas do usuário, tarefas, git e o MCP kb
+  session-deliver.test.js  mensagens do app às sessões (turno novo, steer, espera do fim do turno) e a fila por sessão
+  orchestrator.test.js delegação entre agentes com CLIs falsos e relógio falso: relatórios, limite, retomada, parada,
+                       espera pelo usuário, worktree, reinício do app, ociosidade
+  agents-mcp.test.js   servidor MCP agents: ferramentas por papel e ida e volta pela ponte
+  orchestration-e2e.test.js  delegação com os CLIs de verdade (fora do check; ver "Testes e depuração")
+  fake-provider.js     adaptador falso usado pelos testes acima
   fixtures/*.jsonl     tráfego real (anonimizado) do Claude e do Codex
 ```
 
@@ -566,5 +590,6 @@ npm run dev
 - `npm run check`: verificações (adaptadores com tráfego real gravado, ponte MCP, OpenUI Lang, projetos, histórico dos CLIs, terminal).
 - `npm run typecheck`: TypeScript da interface.
 - `npm run dev`: Vite com recarga automática + Electron.
+- `node test/orchestration-e2e.test.js [A|B|C]`: delegação entre agentes com o Claude Code e o Codex instalados e logados (gasta um pouco da cota: Claude Haiku e Codex com esforço baixo, prompts mínimos, numa pasta temporária). A: Claude delega ao Codex e recebe o relatório num turno novo; B: Codex delega ao Claude e recebe o relatório no turno em andamento; C: o mesmo com o Claude coordenando. Fica fora do `npm run check`.
 
 Para testes automatizados da interface: `electron . --profile=<pasta> --script=<arquivo.js> --quit-after-script` roda o script dentro da janela (com `window.__ws` e `window.__capture(png)` disponíveis) e imprime o resultado.

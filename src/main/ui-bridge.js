@@ -30,6 +30,9 @@ const MCP_SERVER_SCRIPT = path.join(__dirname, 'mcp', 'workspace-ui-mcp.js')
 // The kb MCP server (knowledge base) talks to the app through this same bridge (POST /v1/kb).
 const KB_MCP_SCRIPT = path.join(__dirname, 'mcp', 'kb-mcp.js')
   .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+// The agents MCP server (delegation between agents, orchestrator.js) uses it too (POST /v1/agents).
+const AGENTS_MCP_SCRIPT = path.join(__dirname, 'mcp', 'agents-mcp.js')
+  .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 
 const DEFAULTS = {
   minTimeoutMs: 5 * 1000,
@@ -105,13 +108,17 @@ class UiBridge extends EventEmitter {
     this.routes.set(pathname, handler);
   }
 
-  /** How a CLI should spawn the workspace_ui (or another bridge) MCP server for one session. Requires start(). */
-  mcpServerSpec(sessionId, script = MCP_SERVER_SCRIPT) {
+  /**
+   * How a CLI should spawn the workspace_ui (or another bridge) MCP server for one session.
+   * extraEnv: more variables for that server (they cannot replace the bridge's own). Requires start().
+   */
+  mcpServerSpec(sessionId, script = MCP_SERVER_SCRIPT, extraEnv = {}) {
     if (!this.url || !this.#token) throw new Error('UiBridge.start() must be called before mcpServerSpec()');
     return {
       command: process.execPath,
       args: [script],
       env: {
+        ...extraEnv,
         ELECTRON_RUN_AS_NODE: '1',
         MW_BRIDGE_URL: this.url,
         MW_BRIDGE_TOKEN: this.#token,
@@ -294,4 +301,4 @@ class UiBridge extends EventEmitter {
   }
 }
 
-module.exports = { UiBridge, MCP_SERVER_SCRIPT, KB_MCP_SCRIPT };
+module.exports = { UiBridge, MCP_SERVER_SCRIPT, KB_MCP_SCRIPT, AGENTS_MCP_SCRIPT };

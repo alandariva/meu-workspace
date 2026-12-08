@@ -49,7 +49,37 @@ export interface SessionMeta {
   // A git worktree made for this session: cwd is inside `path`; `from` is the folder the session
   // was asked in (it decides the project), `repo` the repository's main folder.
   worktree?: SessionWorktree;
+  /** A worker started by another agent (src/main/orchestrator.js): its link to the coordinator. */
+  delegation?: Delegation;
 }
+
+/**
+ * 'waiting': a permission or a question to the user is pending; 'interrupted': the app closed
+ * while it ran; 'limit': the turn was refused by the subscription limit.
+ */
+export type DelegationStatus = 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'limit';
+export interface Delegation {
+  /** The coordinator session (null: it was deleted). */
+  parentId: string | null;
+  /** First 8 characters of the worker's session id: what the agents call it. */
+  taskId: string;
+  status: DelegationStatus;
+  workspace: 'shared' | 'worktree';
+  createdAt: number;
+  updatedAt: number;
+  /** Turns asked by the coordinator (the task and each message). */
+  runs: number;
+  /** When the current (or last) run was asked for. */
+  startedAt?: number;
+  /** The worker's last report, in full. */
+  result?: { text: string; isError: boolean; at: number };
+  /** null: a report not handed to the coordinator yet. */
+  deliveredAt?: number | null;
+  note?: string;
+}
+
+/** The agent behind a message it sent to another agent (UserItem.from). */
+export interface AgentRef { sessionId: string | null; title: string; provider?: string | null }
 
 export interface SessionWorktree {
   path: string;
@@ -224,6 +254,44 @@ export interface BgTask {
   status: BgStatus; startedAt: number; endedAt?: number; summary?: string; progress?: string; outputFile?: string;
   stats?: { cpuPercent: number | null; rssKb: number | null; osPid: number | null };
 }
+export type SubagentStatus = 'pending' | 'running' | 'waiting' | 'completed' | 'failed' | 'stopped' | 'lost';
+export interface SubagentActivity {
+  id: string;
+  ts: number;
+  label: string;
+  detail?: string;
+  status?: 'running' | 'completed' | 'failed' | 'stopped';
+}
+export interface Subagent {
+  id: string;
+  toolId?: string;
+  parentId?: string;
+  name?: string;
+  description?: string;
+  prompt?: string;
+  model?: string;
+  effort?: string;
+  status: SubagentStatus;
+  startedAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  contextUsed?: number;
+  contextWindow?: number;
+  contextIsInput?: boolean;
+  totalTokens?: number;
+  observedTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+  reasoningTokens?: number;
+  toolUses?: number;
+  lastTool?: string;
+  progress?: string;
+  summary?: string;
+  observationError?: boolean;
+  activity: SubagentActivity[];
+}
 export type Part = TextPart | ThinkingPart | ToolPart;
 
 export interface SnapshotPatch {
@@ -252,7 +320,9 @@ export interface TurnStats {
 export interface Attachment { path: string; name: string; mime: string; size: number; isImage: boolean; thumb?: string }
 /** via: 'steer' = sent with Ctrl+Enter into a running turn; 'queue' = sent from the queue. */
 export interface UserItem {
-  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume';
+  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume' | 'agent';
+  /** origin 'agent': the agent that sent it (a worker's report, or the coordinator's message). */
+  from?: AgentRef;
   attachments?: Attachment[]; via?: 'steer' | 'queue';
   delivery?: 'sending' | 'waiting' | 'delivered' | 'new-turn' | 'unconfirmed';
   deliveredAt?: number;
@@ -298,7 +368,9 @@ export interface McpServer {
   version?: string | null;
   toolDetails?: McpTool[] | null;
 }
-export interface LimitWindow { id: string; label: string; usedPercent: number; resetsAt: number | null; severity?: string; active?: boolean }
+export interface LimitWindow { id: string; label: string; usedPercent: number; resetsAt: number | null; windowMs?: number | null; severity?: string; active?: boolean }
+/** One reading of a quota window, kept to estimate its pace (lib/quota.ts). */
+export interface LimitSample { ts: number; pct: number; resetsAt?: number | null }
 export interface Limits { plan?: string; windows: LimitWindow[]; status?: string; note?: string; credits?: any; extraUsage?: any; reached?: string | null; updatedAt?: number }
 export interface ContextInfo { total: number; max: number; percent?: number; model?: string; autocompactSource?: string; categories: { id?: string; name: string; tokens: number; kind?: string; deferred?: boolean }[]; details?: any; ts: number }
 export interface Usage { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; costUsd?: number | null; model?: string; contextUsed?: number; contextWindow?: number; modelUsage?: any; ts?: number; [k: string]: any }
@@ -329,6 +401,7 @@ export interface SessionState {
   logs: { ts: number; level: string; source?: string; text: string }[];
   suggestion: string | null;
   bgTasks: BgTask[];        // oldest first; finished ones are kept (capped) for reference
+  subagents: Subagent[];
   // Messages to send after the running turn, in order (one turn each); see store/queue.ts.
   queue: QueuedMessage[];
   toolMode: ToolModeState | null;
@@ -344,6 +417,8 @@ export interface SessionState {
   startup?: { phases: Record<string, number>; readyMs?: number; mcpWaitMs?: number; prepMs?: number; pendingAtStart?: string[] };
   // series for charts
   contextHistory: { ts: number; used: number; window?: number }[];
+  /** readings of each quota window (by window id), newest last */
+  limitHistory: Record<string, LimitSample[]>;
   turnHistory: { ts: number; durationMs?: number | null; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; costUsd?: number | null; perTurn?: boolean }[];
   turnAcc?: Usage | null;   // Codex: usage summed over the running turn's requests
   lastEventAt?: number;
@@ -431,5 +506,6 @@ export interface Settings {
   sessionProfiles?: SessionProfile[]; // "Nova sessão" profiles (lib/profiles.ts)
   messageStyle?: MessageStyle; // how the user's own messages look (lib/message-style.ts)
   keybindings?: Record<string, string[]>; // shortcuts changed by the user, by command id (lib/keybindings.ts)
+  orchestration?: { enabled?: boolean; maxWorkers?: number }; // delegation between agents (Configurações → Agentes)
   [k: string]: any;
 }

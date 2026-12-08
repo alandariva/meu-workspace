@@ -6,7 +6,7 @@
 // and while the mouse is over the tree (or its menu is open) nothing reorders under the pointer.
 // One shared context menu serves every row (rows record what was right-clicked).
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, Bot, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { groupSessions, homeOf, projectFor, recentSplit, relativeTo } from '@/lib/projects.js';
@@ -74,10 +74,12 @@ const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 foc
 interface SessionRowProps {
   id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
   dot: string | null; state: string; active: boolean; archived: boolean; attn: Attention | null; notes: number;
+  /** worker: started by another agent (meta.delegation); nested: shown right under that agent */
+  worker: boolean; nested: boolean;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, worker, nested, onMenu }: SessionRowProps) {
   const open = () => A.selectSession(id);
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
   const look = attn ? ATTN_LOOK[attn.kind] : null;
@@ -87,16 +89,19 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
+      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}${worker ? '\nDelegada por outro agente' : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
       onClick={open}
       onKeyDown={onKeyActivate(open)}
       onContextMenu={() => onMenu(id)}
-      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
+      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', nested && 'ml-3', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
     >
       {/* the active session (or one that wants the user) lights up its piece of the guide line */}
       {(active || look) && <span aria-hidden className={cn('absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full', look ? look.bar : 'bg-info')} />}
       <div className="min-w-0 flex-1">
-        <div className={cn('truncate text-[12.5px] leading-[1.4]', attn ? 'font-semibold text-foreground' : active ? 'text-foreground' : 'text-text-2')}>{title}</div>
+        <div className={cn('flex min-w-0 items-center gap-1 text-[12.5px] leading-[1.4]', attn ? 'font-semibold text-foreground' : active ? 'text-foreground' : 'text-text-2')}>
+          {worker && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Agente delegado" />}
+          <span className="min-w-0 truncate">{title}</span>
+        </div>
         <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[1.35] text-faint">
           <span className={cn('size-1.5 shrink-0 rounded-full', PROV_BG[provider] || 'bg-faint')} />
           <span className="shrink-0">{prov}</span>
@@ -113,6 +118,28 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
     </div>
   );
 });
+
+/**
+ * Agents delegated by another session go right under it, indented, when both are shown; the rest
+ * keep their order. Delegation is one level deep, so there is nothing to nest further.
+ */
+function nestWorkers(list: SessionMeta[]): { m: SessionMeta; nested: boolean }[] {
+  const shown = new Set(list.map((m) => m.id));
+  const under = new Map<string, SessionMeta[]>();
+  for (const m of list) {
+    const p = m.delegation?.parentId;
+    if (p && shown.has(p)) under.set(p, [...(under.get(p) || []), m]);
+  }
+  if (!under.size) return list.map((m) => ({ m, nested: false }));
+  const out: { m: SessionMeta; nested: boolean }[] = [];
+  for (const m of list) {
+    const p = m.delegation?.parentId;
+    if (p && shown.has(p)) continue;
+    out.push({ m, nested: false });
+    for (const w of under.get(m.id) || []) out.push({ m: w, nested: true });
+  }
+  return out;
+}
 
 /** Shared shape of a group header (project or "Sem projeto"). */
 function GroupHeader({
@@ -328,7 +355,7 @@ export function ProjectTree() {
     setTarget(t);
   };
 
-  const sessionRow = (m: SessionMeta, project: Project | null) => {
+  const sessionRow = (m: SessionMeta, project: Project | null, nested = false) => {
     const st = sessions.get(m.id);
     return (
       <SessionRow
@@ -347,6 +374,8 @@ export function ProjectTree() {
         archived={!!m.archivedAt}
         attn={attn[m.id] || null}
         notes={m.planningNotes?.length || 0}
+        worker={!!m.delegation}
+        nested={nested}
         onMenu={onSessionMenu}
       />
     );
@@ -361,7 +390,7 @@ export function ProjectTree() {
     const all = showAll.has(key);
     return (
       <>
-        {(all ? list : shown).map((m) => sessionRow(m, project))}
+        {nestWorkers(all ? list : shown).map(({ m, nested }) => sessionRow(m, project, nested))}
         {hidden.length > 0 && <MoreRow open={all} count={hidden.length} onClick={() => toggleAll(key)} />}
       </>
     );

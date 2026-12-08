@@ -1,7 +1,7 @@
 // Session state built from the normalized event stream (port of the original store.js).
 // Every event mutates the session state and bumps version numbers; components select those
 // numbers to know when to re-render.
-import type { AssistantItem, Attachment, OutputBurst, BgTask, Item, Part, SessionMeta, SessionState, TextPart, ThinkingPart, ToolPart, UiItem, UserItem, WsEvent } from './types';
+import type { AssistantItem, Attachment, OutputBurst, BgTask, Item, Part, SessionMeta, SessionState, Subagent, SubagentActivity, SubagentStatus, TextPart, ThinkingPart, ToolPart, UiItem, UserItem, WsEvent } from './types';
 
 const USAGE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const;
 
@@ -10,6 +10,10 @@ const LOG_CAP = 3000;
 const TL_CAP = 400;
 const SERIES_CAP = 600;
 const BG_DONE_CAP = 30;
+const SUBAGENT_DONE_CAP = 40;
+const SUBAGENT_ACTIVITY_CAP = 60;
+const SUBAGENT_DETAIL_CAP = 4000;
+export const isSubagentActive = (status: SubagentStatus) => status === 'pending' || status === 'running' || status === 'waiting';
 
 // Older versions wrote these diagnostics as chat notices in the session snapshot.
 const LEGACY_CLI_VERSION_NOTICE = /^(?:Codex CLI|Claude Code|Gemini CLI) (?:\S+ instalado, mas o app foi validado com \S+ \(\d{4}-\d{2}-\d{2}\)\. O protocolo e os comportamentos observados podem ter mudado\.|ainda não foi validado com este app\.)$/;
@@ -77,6 +81,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     logs: [],
     suggestion: null,
     bgTasks: [],
+    subagents: [],
     queue: [],
     toolMode: null,
     queuePaused: false,
@@ -86,6 +91,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     limitWait: null,
     limitResumes: 0,
     contextHistory: [],
+    limitHistory: {},
     turnHistory: [],
     version: 0,
     rawVersion: 0,
@@ -106,10 +112,13 @@ function restore(s: SessionState, snap: any) {
   s.diff = snap.diff || null;
   s.timeline = snap.timeline || [];
   s.contextHistory = snap.contextHistory || [];
+  s.limitHistory = snap.limitHistory && typeof snap.limitHistory === 'object' ? snap.limitHistory : {};
   s.turnHistory = snap.turnHistory || [];
   s.info = { ...s.info, ...(snap.info || {}) };
   // The CLI that ran them is gone: background tasks still marked running were lost.
   s.bgTasks = (snap.bgTasks || []).map((t: BgTask) => (t.status === 'running' ? { ...t, status: 'lost' } : t));
+  s.subagents = (snap.subagents || []).map((agent: Subagent) =>
+    isSubagentActive(agent.status) ? { ...agent, status: 'lost' } : agent);
   // Messages still queued when the app closed: kept, but they wait for the user to resume.
   s.queue = Array.isArray(snap.queue) ? snap.queue.filter((m: any) => m && typeof m.id === 'string') : [];
   s.queuePaused = s.queue.length > 0;
@@ -141,8 +150,10 @@ export function snapshotOf(s: SessionState) {
     diff: s.diff,
     timeline: s.timeline.slice(-TL_CAP),
     contextHistory: s.contextHistory.slice(-SERIES_CAP),
+    limitHistory: s.limitHistory,
     turnHistory: s.turnHistory.slice(-SERIES_CAP),
     bgTasks: s.bgTasks,
+    subagents: s.subagents,
     queue: s.queue,
     autoResume: s.autoResume,
     autoResumeText: s.autoResumeText,
@@ -162,6 +173,25 @@ export function itemSig(it: Item): number {
 function tl(s: SessionState, ev: { ts?: number }, icon: string, label: string, durationMs?: number) {
   s.timeline.push({ ts: ev.ts || Date.now(), icon, label, durationMs });
   if (s.timeline.length > TL_CAP * 2) s.timeline.splice(0, s.timeline.length - TL_CAP);
+}
+
+const LIMIT_SAMPLE_CAP = 240;
+const LIMIT_SAMPLE_GAP_MS = 60e3;
+
+/** Keeps the readings of each quota window: a new window (its reset moved) starts a fresh list. */
+function recordLimitSamples(s: SessionState, ts: number) {
+  const h = (s.limitHistory ||= {});
+  for (const w of s.limits?.windows || []) {
+    if (typeof w.usedPercent !== 'number' || Number.isNaN(w.usedPercent)) continue;
+    const arr = (h[w.id] ||= []);
+    const last = arr[arr.length - 1];
+    if (last && last.resetsAt && w.resetsAt && Math.abs(last.resetsAt - w.resetsAt) > 15 * 60e3) arr.length = 0;
+    const prev = arr[arr.length - 1];
+    // Readings close together with the same value only move the newest one forward.
+    if (prev && prev.pct === w.usedPercent && ts - prev.ts < LIMIT_SAMPLE_GAP_MS) { prev.ts = ts; continue; }
+    arr.push({ ts, pct: w.usedPercent, resetsAt: w.resetsAt });
+    if (arr.length > LIMIT_SAMPLE_CAP) arr.splice(0, arr.length - LIMIT_SAMPLE_CAP);
+  }
 }
 
 function pushSeries<T>(arr: T[], v: T) {
@@ -258,6 +288,54 @@ function applyBg(s: SessionState, ev: WsEvent) {
 }
 
 export const runningBg = (s: SessionState) => s.bgTasks.filter((t) => t.status === 'running');
+
+function applySubagent(s: SessionState, ev: WsEvent) {
+  const { activity, ...patch } = ev.agent as Partial<Subagent> & { activity?: Partial<SubagentActivity> & { delta?: string; at?: number } };
+  if (!patch.id) return;
+  const byId = s.subagents.find((agent) => agent.id === patch.id);
+  // Claude can report the tool call before providing the task's native ID.
+  const provisional = patch.toolId ? s.subagents.find((agent) => agent.id === patch.toolId && agent !== byId) : undefined;
+  let agent = byId || provisional;
+  if (byId && provisional) {
+    const merged = {
+      ...provisional, ...byId,
+      startedAt: Math.min(provisional.startedAt, byId.startedAt),
+      activity: [...new Map([...provisional.activity, ...byId.activity].map((entry) => [entry.id, entry])).values()]
+        .sort((a, b) => a.ts - b.ts).slice(-SUBAGENT_ACTIVITY_CAP),
+    };
+    s.subagents = s.subagents.filter((entry) => entry !== provisional).map((entry) => entry === byId ? merged : entry);
+    agent = merged;
+  }
+  if (!agent) {
+    agent = { id: patch.id, status: 'pending', startedAt: ev.ts, updatedAt: ev.ts, activity: [] };
+    s.subagents.push(agent);
+  }
+  Object.assign(agent, patch, { updatedAt: ev.ts });
+  if (patch.status) {
+    if (isSubagentActive(patch.status)) agent.endedAt = undefined;
+    else agent.endedAt = patch.endedAt ?? agent.endedAt ?? ev.ts;
+  }
+  if (activity?.id) {
+    let row = agent.activity.find((entry) => entry.id === activity.id);
+    if (row && activity.at != null) return; // a live event already filled this item
+    if (!row) {
+      row = { id: activity.id, ts: activity.at ?? ev.ts, label: activity.label || 'Mensagem' };
+      if (activity.at != null) agent.activity.unshift(row);
+      else agent.activity.push(row);
+      if (agent.activity.length > SUBAGENT_ACTIVITY_CAP) agent.activity.shift();
+    }
+    if (activity.label) row.label = activity.label;
+    if (activity.status) row.status = activity.status;
+    if (activity.detail != null) row.detail = activity.detail.slice(0, SUBAGENT_DETAIL_CAP);
+    if (activity.delta) row.detail = ((row.detail || '') + activity.delta).slice(-SUBAGENT_DETAIL_CAP);
+    row.ts = activity.at ?? ev.ts;
+  }
+  const ended = s.subagents.filter((entry) => !isSubagentActive(entry.status));
+  if (ended.length > SUBAGENT_DONE_CAP) {
+    const drop = new Set(ended.sort((a, b) => (b.endedAt || b.updatedAt) - (a.endedAt || a.updatedAt)).slice(SUBAGENT_DONE_CAP));
+    s.subagents = s.subagents.filter((entry) => !drop.has(entry));
+  }
+}
 
 function ensureAssistant(s: SessionState, ev: WsEvent): AssistantItem {
   if (s.current) return s.current;
@@ -483,15 +561,16 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       return;
     }
     case 'usage': {
+      if (ev.parentToolId && (ev.scope === 'request' || ev.scope === 'request-final')) return;
       if (ev.scope === 'request') {
         s.usage.request = { ...ev };
-        if (ev.contextUsed && !ev.parentToolId) {
+        if (ev.contextUsed) {
           s.contextLive = { used: ev.contextUsed, window: ev.contextWindow || s.contextLive?.window || s.context?.max, ts: ev.ts };
           pushSeries(s.contextHistory, { ts: ev.ts, used: ev.contextUsed, window: s.contextLive.window });
         }
       } else if (ev.scope === 'request-final') {
         if (s.usage.request) Object.assign(s.usage.request, { output: ev.output, reasoning: ev.reasoning, stopReason: ev.stopReason });
-        if (s.contextLive && !ev.parentToolId && s.usage.request) s.contextLive.used = (s.usage.request.input || 0) + (s.usage.request.cacheRead || 0) + (s.usage.request.cacheWrite || 0) + (ev.output || 0);
+        if (s.contextLive && s.usage.request) s.contextLive.used = (s.usage.request.input || 0) + (s.usage.request.cacheRead || 0) + (s.usage.request.cacheWrite || 0) + (ev.output || 0);
       } else if (ev.scope === 'turn') {
         s.usage.lastTurn = { ...ev, turnId: s.turn?.id };
         const ss = s.usage.session;
@@ -534,6 +613,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       } else {
         s.limits = { ...(s.limits || { windows: [] }), ...(ev as any), updatedAt: ev.ts };
       }
+      recordLimitSamples(s, ev.ts);
       return;
     }
     case 'permission':
@@ -596,16 +676,32 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       if (item?.via === 'steer' && item.delivery !== 'delivered') setUserDelivery(s, item, 'delivered', ev.ts);
       return;
     }
-    case 'user.external':
-      s.items.push({ type: 'user', id: nid('u'), text: ev.text, ts: ev.ts, v: 0, origin: ev.origin });
+    case 'user.external': {
+      const item: UserItem = { type: 'user', id: nid('u'), text: ev.text, ts: ev.ts, v: 0, origin: ev.origin };
+      if (ev.origin === 'agent' && ev.from) item.from = { sessionId: ev.from.sessionId ?? null, title: String(ev.from.title || ''), provider: ev.from.provider ?? null };
+      s.items.push(item);
       s.current = null;
-      tl(s, ev, '📡', `Mensagem ${ev.origin === 'remote' ? 'via Remote Control' : 'externa'}`);
+      tl(s, ev, ev.origin === 'agent' ? '🤝' : '📡', ev.origin === 'remote' ? 'Mensagem via Remote Control' : ev.origin === 'agent' ? `Mensagem do agente ${item.from?.title || ''}`.trim() : 'Mensagem externa');
+      return;
+    }
+    case 'delegation.update':
+      // The worker's link to its coordinator changed (orchestrator.js); the coordinator gets the
+      // same event and only re-reads the session list (actions.ts).
+      if (ev.workerId === s.meta.id) {
+        if (ev.delegation) s.meta.delegation = ev.delegation; else delete s.meta.delegation;
+      }
       return;
     case 'exit':
       s.awaitingTurn = false;
       markUnconfirmedDeliveries(s);
       if (s.turn) { s.turn = null; s.current = null; if (s.queue.length) s.queuePaused = true; }
       for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
+      for (const agent of s.subagents) {
+        if (isSubagentActive(agent.status)) { agent.status = 'lost'; agent.endedAt = ev.ts; }
+      }
+      return;
+    case 'subagent.update':
+      applySubagent(s, ev);
       return;
     case 'toolmode': {
       const prev = s.toolMode;
