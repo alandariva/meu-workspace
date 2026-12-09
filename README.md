@@ -503,6 +503,9 @@ test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
   api-provider.test.js agentes de API no pi contra servidores falsos da Anthropic e da OpenAI: eventos,
                        permissões, steering, retomada, reinícios, custo e chaves
+  api-delegation.test.js delegação em sessões de API pelo servidor MCP agents (pi-mcp), com ida e volta
+                       pelo orquestrador real
+  api-worker.test.js sessões de API como trabalhadoras delegadas (alvo `api`/`api:<agente>`, modelos, relatório)
   pi-fakes.js        servidores falsos e auxiliares compartilhados pelos testes de API (não é teste)
   api-repl.test.js Code Mode (codemode do pi) em sessões de API: híbrido, somente código, permissões
                        das chamadas do script e troca de modo
