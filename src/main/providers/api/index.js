@@ -1,76 +1,88 @@
 'use strict';
-// API agent: a session driven straight through a model API (OpenAI, Anthropic or Ollama) with
-// an API key, instead of an official CLI. The app runs the agent loop itself:
+// Agente de API: uma sessão conduzida pelo pi (@earendil-works/pi-coding-agent) com a chave de
+// API do agente, em vez de um CLI oficial. O loop do agente, as ferramentas (read, bash, edit,
+// write, grep, find, ls), o codemode e o cliente MCP são os do pi; este adaptador só:
 //
-//   user message → stream a model request → run the tool calls it asked for (asking permission
-//   per the session's mode) → send the results back → … until the model answers without tools.
+//   - inicia o processo hospedeiro (pi-host.mjs) com a configuração da sessão (pi-config.js);
+//   - conversa com ele pelo protocolo RPC do pi (JSONL: comandos, respostas e eventos);
+//   - traduz os eventos do pi nos eventos normalizados do app (../base.js), para que transcript,
+//     inspetor, eventos brutos e logs funcionem como nas sessões dos CLIs;
+//   - responde aos pedidos de permissão que a extensão do app (no hospedeiro) faz pelo
+//     subprotocolo de UI de extensões.
 //
-// It emits the same normalized events as the CLI adapters (see ../base.js), so the transcript,
-// inspector, raw-events drawer and logs work unchanged. The conversation, in the API's own
-// format, is saved to <userData>/api-conversations/<sessionId>.json so a session resumes after
-// the app restarts.
+// A conversa fica no formato do pi em <userData>/pi/sessions/<id da sessão>/ e é retomada quando o
+// processo reinicia (troca de modelo ou de modo de execução, reinício do app).
 
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { BaseProvider, toolKind, toolTitle } = require('../base');
-const { TOOL_DEFS, runTool, decide } = require('./tools');
-const { KINDS, listModels, ollamaContext, knownWindow, costFor } = require('./catalog');
-const { HttpError } = require('./http');
-const { createAnthropicAdapter } = require('./anthropic');
-const { createOpenAiAdapter } = require('./openai');
-const { writeFileAtomic } = require('../../atomic-write');
+const { BaseProvider, toolKind, toolTitle, killTree } = require('../base');
+const toolModes = require('../../tool-modes');
+const apiToolMode = require('../../tool-modes/api');
+const attach = require('../../attachments');
+const { KINDS, listModels, ollamaContext, knownWindow, priceFor } = require('./catalog');
+const { buildHostConfig, providerFor, thinkingFor } = require('./pi-config');
 
-const MAX_STEPS = 100;          // model requests per turn
-const RETRIES = 3;              // on 429 / 5xx / network errors before any output
-const RAW_MAX = 256 * 1024;
-const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504, 520, 522, 524, 529]);
-const PROJECT_FILES = ['AGENTS.md', 'CLAUDE.md'];
-
-const capRaw = (line) => (line.length > RAW_MAX ? `${line.slice(0, RAW_MAX)}… [linha truncada: ${line.length.toLocaleString('pt-BR')} caracteres]` : line);
+// The host runs as a separate process: in a packaged build it must be a real file.
+const HOST_SCRIPT = path.join(__dirname, 'pi-host.mjs').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+const PERMISSION_TITLE = 'mw:permission ';
+const START_TIMEOUT_MS = 60000;
+const COMMAND_TIMEOUT_MS = 30000;
+const MAX_INLINE_BYTES = 5 * 1024 * 1024;
 const estTokens = (chars) => Math.ceil(chars / 4);
+/** Whether an effort asks for reasoning (a model the app declares to pi is declared with it then). */
+const reasons = (effort) => { const l = thinkingFor(effort); return !!l && l !== 'off'; };
 
-// Copy of the messages for the raw log, with base64 payloads replaced by their size.
-function elide(value) {
-  if (Array.isArray(value)) return value.map(elide);
-  if (!value || typeof value !== 'object') return value;
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (k === 'data' && typeof v === 'string' && v.length > 512) out[k] = `[base64: ${v.length.toLocaleString('pt-BR')} caracteres]`;
-    else if (k === 'url' && typeof v === 'string' && v.startsWith('data:') && v.length > 512) out[k] = `${v.slice(0, v.indexOf(',') + 1)}[${v.length.toLocaleString('pt-BR')} caracteres]`;
-    else out[k] = elide(v);
-  }
-  return out;
+/** Text of a pi tool result (content blocks), images named instead of inlined. */
+function resultText(result) {
+  if (!result) return '';
+  if (typeof result === 'string') return result;
+  const content = Array.isArray(result.content) ? result.content : [];
+  const text = content.map((c) => (c && c.type === 'text' ? c.text : c && c.type === 'image' ? `[imagem ${c.mimeType || ''}]` : '')).filter(Boolean).join('\n');
+  if (text) return text;
+  if (typeof result.structuredContent === 'string') return result.structuredContent;
+  return '';
 }
 
-function sleep(ms, signal) {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason || new Error('aborted')); }, { once: true });
-  });
+const exitCodeOf = (result) => {
+  const s = result && (result.structuredContent || result.details);
+  const v = s && (s.exit_code ?? s.exitCode);
+  return Number.isInteger(v) ? v : undefined;
+};
+
+/** The first line of a codemode script, for its card title. */
+function scriptTitle(args) {
+  const code = typeof args === 'string' ? args : args && (args.code || args.script || args.source || '');
+  const line = String(code || '').split('\n').find((l) => l.trim() && !l.startsWith('// @options')) || '';
+  return `codemode: ${line.trim().slice(0, 100) || 'script (JavaScript)'}`;
 }
 
 class ApiProvider extends BaseProvider {
   /**
-   * meta: session metadata (provider 'api', agentId, model, effort, permissionMode, cwd…)
+   * meta: session metadata (provider 'api', agentId, model, effort, permissionMode, toolMode, cwd…)
    * options.agent: { id, name, kind, baseUrl, apiKey, model, systemPrompt } (key decrypted)
-   * options.conversationFile: where the API-format conversation is kept
+   * options.agentDir / options.sessionDir: pi's config folder (app-owned) and this session's folder
+   * options.uiServer / kbServer / agentsServer: the app's MCP servers for this session, or null
    */
   constructor(meta, options = {}) {
-    super(meta, options);
+    super(meta, { ...options, commandPath: options.commandPath || process.execPath });
     this.agent = options.agent || null;
-    this.convFile = options.conversationFile || null;
-    this.messages = [];
-    this.adapter = null;
+    this.cmdSeq = 0;
+    this.commands = new Map();   // command id -> { resolve, reject, timer }
+    this.permissions = new Map(); // app requestId -> { uiId, toolName }
+    this.permSeq = 0;
     this.turnSeq = 0;
     this.blockSeq = 0;
-    this.permSeq = 0;
-    this.pending = new Map();   // permission requestId -> { resolve, call }
-    this.allowed = new Set();   // tools the user allowed for the rest of the session
+    this.turn = null;
     this.models = [];
-    this.windows = new Map();   // model -> context window
-    this.abort = null;
-    this.lastContext = null;
+    this.windows = new Map();
+    this.relaunchWanted = false;
+    this.piVersion = null;
+    this.quietExits = 0;         // processes stopped on purpose: their 'exit' is not news
+  }
+
+  event(kind, payload) {
+    if (kind === 'exit' && this.quietExits > 0) { this.quietExits--; return; }
+    super.event(kind, payload);
   }
 
   get kind() { return this.agent?.kind; }
@@ -79,18 +91,35 @@ class ApiProvider extends BaseProvider {
     return (this.meta.model && this.meta.model !== 'default' ? this.meta.model : this.agent?.model) || '';
   }
 
+  requestedToolMode() { return toolModes.isMode(this.meta.toolMode) ? this.meta.toolMode : 'auto'; }
+  effectiveToolMode() { return apiToolMode.effectiveFor(this.requestedToolMode()); }
+
+  emitToolMode() {
+    const requested = this.requestedToolMode();
+    const model = this.model() || null;
+    const caps = apiToolMode.capabilities(model, requested);
+    this.event('toolmode', toolModes.state('api', {
+      requested, model, modelLabel: caps.modelLabel, supported: caps.supported,
+      predicted: caps.predicted, predictedReason: caps.predictedReason,
+      effective: this.effectiveToolMode(), effectiveSource: 'pi (ferramentas ativas definidas pelo app ao iniciar o processo)',
+      overriddenBy: caps.overriddenBy, notes: caps.notes, locked: null,
+      grouping: 'exact',
+      groupingNote: 'As chamadas que um script do codemode faz chegam do pi com o id do script (parentToolCallId) e aparecem como filhas dele.',
+      mechanism: apiToolMode.MECHANISM, cliVersion: this.piVersion,
+    }));
+  }
+
+  // ---- lifecycle ---------------------------------------------------------------------------
   async start() {
     const a = this.agent;
     if (!a) throw new Error('Agente de API não encontrado. Ele pode ter sido removido: crie outra sessão com um agente existente.');
     if (!KINDS[a.kind]) throw new Error(`Tipo de API desconhecido: ${a.kind}`);
     if (KINDS[a.kind].needsKey && !a.apiKey && !a.baseUrl) throw new Error(`O agente "${a.name}" não tem chave de API. Edite o agente e informe a chave.`);
-    this.adapter = a.kind === 'anthropic' ? createAnthropicAdapter(a) : createOpenAiAdapter(a);
-    this.load();
+    if (!this.model()) throw new Error(`Nenhum modelo definido. Escolha um modelo no seletor da sessão ou edite o agente "${a.name}".`);
     this.meta.nativeId = this.meta.id;
     this.event('info', {
-      nativeId: this.meta.id, model: this.model() || null, cwd: this.meta.cwd,
-      version: `${KINDS[a.kind].label} API`, permissionMode: this.meta.permissionMode,
-      tools: TOOL_DEFS.map((t) => t.name), account: a.name,
+      nativeId: this.meta.id, model: this.model(), cwd: this.meta.cwd,
+      version: 'pi', permissionMode: this.meta.permissionMode, account: a.name,
       apiAgent: { id: a.id, name: a.name, kind: a.kind, baseUrl: a.baseUrl || KINDS[a.kind].defaultBaseUrl },
       models: [{ id: 'default', label: a.model ? `Padrão do agente (${a.model})` : 'Padrão do agente' }],
     });
@@ -98,34 +127,495 @@ class ApiProvider extends BaseProvider {
       windows: [],
       note: a.kind === 'ollama'
         ? 'Modelo local (Ollama): sem limites de plano nem custo por token.'
-        : 'Agente via API: cobrança por token na sua conta da API, sem janelas de uso de assinatura. O custo exibido é uma estimativa pela tabela de preços conhecida.',
+        : 'Agente via API (pi): cobrança por token na sua conta da API, sem janelas de uso de assinatura. O custo é o que o pi calcula pela tabela de preços do modelo.',
     });
-    if (this.messages.length) this.log('info', `conversa retomada: ${this.messages.length} mensagens salvas`, 'api');
+    this.emitToolMode();
+    await this.launch();
     this.status('ready', `Pronto · ${a.name}`);
     this.loadModels().catch(() => {});
   }
 
-  // ---- persistence ----------------------------------------------------------------------
-  load() {
-    if (!this.convFile) return;
-    try {
-      const data = JSON.parse(fs.readFileSync(this.convFile, 'utf8'));
-      const sameFormat = (data.kind === 'anthropic') === (this.kind === 'anthropic');
-      if (Array.isArray(data.messages) && sameFormat) this.messages = data.messages;
-      else if (Array.isArray(data.messages) && data.messages.length) {
-        this.event('notice', { level: 'warn', text: 'O tipo de API do agente mudou: o histórico salvo não é compatível e o modelo começa sem ele (o transcript continua visível).' });
+  /** What the app knows of the current model, for declaring it when pi's catalog does not. */
+  async modelInfo(model) {
+    let contextWindow = this.windows.get(model) || knownWindow(model) || null;
+    if (!contextWindow && this.kind === 'ollama') {
+      try { contextWindow = (await ollamaContext(this.agent, model))?.max || null; } catch { contextWindow = null; }
+    }
+    const level = thinkingFor(this.meta.effort);
+    return { contextWindow, reasoning: !!level && level !== 'off', cost: priceFor(this.kind, model) };
+  }
+
+  async launch() {
+    const model = this.model();
+    const { env } = buildHostConfig({
+      agent: this.agent, meta: this.meta, modelId: model, toolMode: this.effectiveToolMode(),
+      agentDir: this.options.agentDir, sessionDir: this.options.sessionDir,
+      legacyConversationFile: this.options.legacyConversationFile,
+      modelInfo: await this.modelInfo(model),
+      uiServer: this.options.uiServer, kbServer: this.options.kbServer, agentsServer: this.options.agentsServer,
+      mcpStartupWaitMs: this.options.mcpStartupWaitMs,
+    });
+    this.status('starting', 'Iniciando o pi…');
+    const proc = this.spawnProcess([HOST_SCRIPT], {
+      env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+      ipc: true,
+      onLine: (msg) => { if (this.proc === proc) this.onMessage(msg); },
+      onExit: (code, signal) => this.onExit(proc, code, signal),
+    });
+    this.proc = proc;
+    this.relaunchWanted = false;
+    // Send credentials over the private bootstrap channel, outside the logged JSONL protocol.
+    await new Promise((resolve, reject) => {
+      proc.send({ apiKey: this.agent.apiKey || '' }, (error) => error ? reject(error) : resolve());
+    });
+    const state = await this.command({ type: 'get_state' }, START_TIMEOUT_MS);
+    this.sessionState = state || {};
+    const m = state && state.model;
+    if (m && m.contextWindow) this.windows.set(m.id, m.contextWindow);
+    // A model with no price (declared by the app without one): pi counts zero; the app shows unknown.
+    const c = m && m.cost;
+    this.priceUnknown = !!c && !c.input && !c.output && this.kind !== 'ollama';
+    this.event('info', {
+      model: m ? m.id : model,
+      ...(m ? { modelLabel: m.name } : {}),
+    });
+    return state;
+  }
+
+  stopProcess() {
+    const proc = this.proc;
+    this.proc = null;
+    for (const [, c] of this.commands) { clearTimeout(c.timer); c.reject(new Error('O processo do pi foi encerrado.')); }
+    this.commands.clear();
+    if (!proc) return;
+    proc.stopping = true;
+    if (proc.exitCode === null && !proc.signalCode) this.quietExits++;
+    try { proc.stdin && proc.stdin.end(); } catch { /* gone */ }
+    // An orderly shutdown takes a moment; past that, end the whole tree (bash, MCP servers).
+    setTimeout(() => killTree(proc), 1500).unref?.();
+  }
+
+  onExit(proc, code, signal) {
+    if (proc.stopping || this.disposed) return;
+    if (this.proc === proc) this.proc = null;
+    for (const [, c] of this.commands) { clearTimeout(c.timer); c.reject(new Error(`O processo do pi encerrou (código ${code ?? signal}).`)); }
+    this.commands.clear();
+    const text = `O processo do pi encerrou inesperadamente (código ${code ?? signal}). A próxima mensagem o inicia de novo e retoma a conversa.`;
+    if (this.turn) this.endTurn({ error: text });
+    else this.event('notice', { level: 'error', text });
+    this.status('ready', 'Pronto (o pi será reiniciado)');
+  }
+
+  async ensureProcess() {
+    if (this.proc) return;
+    await this.launch();
+  }
+
+  // ---- protocol ----------------------------------------------------------------------------
+  command(obj, timeoutMs = COMMAND_TIMEOUT_MS) {
+    const id = `c${++this.cmdSeq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.commands.delete(id);
+        reject(new Error(`O pi não respondeu a ${obj.type} em ${Math.round(timeoutMs / 1000)} s.`));
+      }, timeoutMs);
+      this.commands.set(id, { resolve, reject, timer });
+      try {
+        // Images are logged by size, not their base64.
+        const shown = obj.images ? { ...obj, id, images: obj.images.map((i) => ({ ...i, data: `[base64: ${i.data.length} caracteres]` })) } : null;
+        this.writeLine(this.proc, { ...obj, id }, shown);
+      } catch (e) {
+        clearTimeout(timer);
+        this.commands.delete(id);
+        reject(e);
       }
-    } catch { /* no saved conversation yet */ }
+    });
   }
 
-  save() {
-    if (!this.convFile) return;
+  onMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'response') {
+      const c = msg.id ? this.commands.get(msg.id) : null;
+      if (!c) return;
+      this.commands.delete(msg.id);
+      clearTimeout(c.timer);
+      if (msg.success) c.resolve(msg.data);
+      else c.reject(new Error(msg.error || `${msg.command} falhou`));
+      return;
+    }
+    if (msg.type === 'extension_ui_request') { this.onUiRequest(msg); return; }
+    this.onSessionEvent(msg);
+  }
+
+  onUiRequest(r) {
+    if (r.method === 'setStatus' && r.statusKey === 'mw') {
+      let data = {};
+      try { data = JSON.parse(r.statusText || '{}'); } catch { return; }
+      if (data.version && data.version !== this.piVersion) {
+        this.piVersion = data.version;
+        this.event('info', { version: `pi ${data.version}` });
+        this.emitToolMode();
+      }
+      this.event('info', {
+        ...(Array.isArray(data.tools) ? { tools: data.tools } : {}),
+        ...(Array.isArray(data.mcpServers) ? { mcpServers: data.mcpServers.map((s) => ({ name: s.name, status: s.status || 'registered' })) } : {}),
+      });
+      return;
+    }
+    if (r.method === 'select' && typeof r.title === 'string' && r.title.startsWith(PERMISSION_TITLE)) {
+      let ask = {};
+      try { ask = JSON.parse(r.title.slice(PERMISSION_TITLE.length)); } catch { /* shown as is */ }
+      const requestId = `perm-${this.turn ? this.turn.id : 'x'}-${++this.permSeq}`;
+      this.permissions.set(requestId, { uiId: r.id, toolName: ask.toolName });
+      this.event('permission', {
+        requestId, permKind: ask.kind === 'command' ? 'command' : 'tool', toolName: ask.toolName, toolId: ask.toolCallId,
+        title: toolTitle(ask.toolName, ask.input), input: ask.input || {}, reason: ask.reason || '',
+        options: [
+          { id: 'allow', label: 'Permitir', style: 'primary' },
+          { id: 'always', label: `Sempre permitir ${ask.toolName} nesta sessão`, style: 'secondary' },
+          { id: 'deny', label: 'Negar', style: 'danger' },
+        ],
+      });
+      this.status('waiting', `Aguardando sua aprovação: ${ask.toolName}`);
+      return;
+    }
+    if (r.method === 'notify') {
+      const level = r.notifyType === 'error' ? 'error' : r.notifyType === 'warning' ? 'warn' : 'info';
+      this.event('notice', { level, text: String(r.message || '') });
+      return;
+    }
+    // Other dialogs: no extension of this session asks them; answer so nothing waits forever.
+    if (['select', 'confirm', 'input', 'editor'].includes(r.method)) {
+      this.log('warn', `pedido de UI não suportado (${r.method}: ${r.title || ''}): cancelado`, 'pi');
+      this.reply({ type: 'extension_ui_response', id: r.id, cancelled: true });
+    }
+  }
+
+  reply(obj) {
+    try { this.writeLine(this.proc, obj); } catch (e) { this.log('warn', `não foi possível responder ao pi: ${e.message}`, 'pi'); }
+  }
+
+  // ---- turn --------------------------------------------------------------------------------
+  beginTurn() {
+    if (this.turn) return this.turn;
+    const id = `a${++this.turnSeq}`;
+    this.turn = {
+      id, t0: Date.now(), apiMs: 0, ttftMs: null, requests: 0, reqStart: null,
+      total: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      cost: 0, costKnown: true, stopReason: null, error: null, model: this.model(), lastContext: null,
+      blocks: new Map(), // contentIndex -> { kind, id }
+      partial: new Map(), // toolCallId -> accumulated arguments JSON
+      outputs: new Map(), // toolCallId -> last partial output text
+    };
+    this.busy = true;
+    this.event('turn.start', { turnId: id });
+    this.status('running', `Aguardando ${this.model()}…`);
+    return this.turn;
+  }
+
+  closeBlocks() {
+    const t = this.turn;
+    if (!t) return;
+    for (const b of t.blocks.values()) if (b.kind !== 'tool' && !b.closed) { b.closed = true; this.event('block.end', { blockId: b.id }); }
+    t.blocks.clear();
+  }
+
+  endTurn({ aborted = false, error = null } = {}) {
+    const t = this.turn;
+    if (!t) return;
+    this.closeBlocks();
+    this.cancelPermissions();
+    if (error) t.error = error;
+    if (t.error && !aborted) this.event('notice', { level: 'error', text: this.explainError(t.error) });
+    const costUsd = t.costKnown ? t.cost : null;
+    this.event('usage', {
+      scope: 'turn', ...t.total, costUsd, model: t.model,
+      contextUsed: t.lastContext?.used, contextWindow: t.lastContext?.window || undefined,
+    });
+    const limit = t.error && /\b429\b|rate.?limit|quota|insufficient|credit/i.test(t.error);
+    this.event('turn.end', {
+      turnId: t.id, durationMs: Date.now() - t.t0, apiMs: t.apiMs, ttftMs: t.ttftMs, costUsd, numTurns: t.requests,
+      stopReason: aborted ? 'interrupted' : t.stopReason, isError: !!t.error && !aborted, error: aborted ? null : t.error,
+      ...(limit && !aborted ? { limitReached: { resetsAt: null, kind: 'api', text: String(t.error).slice(0, 300) } } : {}),
+    });
+    this.turn = null;
+    this.busy = false;
+    this.status('ready', 'Pronto');
+    this.refreshContext().catch(() => {});
+    if (this.relaunchWanted && !this.disposed) this.relaunch().catch((e) => this.log('warn', `reinício do pi: ${e.message}`, 'pi'));
+  }
+
+  explainError(text) {
+    const s = String(text || '');
+    const name = this.agent?.name || '';
+    if (/\b(401|403)\b|invalid.{0,20}(api.?key|x-api-key)|authentication|unauthori[sz]ed/i.test(s)) return `A API recusou a chave do agente "${name}". Confira a chave em Agentes de API. ${s}`;
+    if (/\b404\b|not.?found/i.test(s)) return `Endpoint ou modelo não encontrado. Confira a URL e o modelo "${this.model()}". ${s}`;
+    if (/\b429\b|rate.?limit|quota|insufficient/i.test(s)) return `Limite de requisições ou de créditos da API atingido. ${s}`;
+    if (this.kind === 'ollama' && /ECONNREFUSED|fetch failed|connect/i.test(s)) return `${s}. O Ollama está rodando? (ollama serve)`;
+    return s.startsWith('O processo do pi') ? s : `Erro da API: ${s}`;
+  }
+
+  onSessionEvent(ev) {
+    const t = this.turn;
+    switch (ev.type) {
+      case 'agent_start':
+        this.beginTurn();
+        return;
+      case 'turn_start':
+        if (t) this.status('running', t.requests ? 'Enviando os resultados ao modelo…' : `Aguardando ${this.model()}…`);
+        return;
+      case 'message_start':
+        if (t && ev.message && ev.message.role === 'assistant') { t.reqStart = Date.now(); t.blocks.clear(); }
+        return;
+      case 'message_update':
+        if (t) this.onAssistantDelta(t, ev.assistantMessageEvent || {});
+        return;
+      case 'message_end':
+        if (t && ev.message && ev.message.role === 'assistant') this.onAssistantEnd(t, ev.message);
+        return;
+      case 'tool_execution_start': {
+        const program = ev.toolName === 'codemode';
+        this.event('tool.start', {
+          toolId: ev.toolCallId, name: ev.toolName, input: ev.args ?? {},
+          title: program ? scriptTitle(ev.args) : toolTitle(ev.toolName, ev.args),
+          category: program ? 'program' : toolKind(ev.toolName),
+          ...(ev.parentToolCallId ? { parentToolId: ev.parentToolCallId } : {}),
+        });
+        this.status('tool', `Executando ${program ? 'codemode' : toolTitle(ev.toolName, ev.args)}`);
+        return;
+      }
+      case 'tool_execution_update': {
+        if (!t) return;
+        const text = resultText(ev.partialResult);
+        const prev = t.outputs.get(ev.toolCallId) || '';
+        if (text && text.startsWith(prev) && text.length > prev.length) this.event('tool.output', { toolId: ev.toolCallId, delta: text.slice(prev.length) });
+        t.outputs.set(ev.toolCallId, text);
+        return;
+      }
+      case 'tool_execution_end': {
+        const exitCode = exitCodeOf(ev.result);
+        this.event('tool.end', {
+          toolId: ev.toolCallId, output: resultText(ev.result), isError: !!ev.isError,
+          ...(ev.durationMs != null ? { durationMs: ev.durationMs } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+        });
+        if (t) { t.outputs.delete(ev.toolCallId); this.status('running', 'Enviando os resultados ao modelo…'); }
+        return;
+      }
+      case 'auto_retry_start':
+        this.event('notice', { level: 'warn', text: `${ev.errorMessage || 'Falha temporária da API'} — tentando de novo em ${Math.round((ev.delayMs || 0) / 1000)} s (${ev.attempt}/${ev.maxAttempts})` });
+        this.status('running', 'Nova tentativa…');
+        return;
+      case 'auto_retry_end':
+        if (!ev.success && ev.finalError && t) t.error = ev.finalError;
+        return;
+      case 'compaction_start':
+        this.event('notice', { level: 'info', text: ev.reason === 'manual' ? 'Compactando o contexto…' : 'O contexto está quase cheio: o pi está compactando a conversa…' });
+        this.status('running', 'Compactando o contexto…');
+        return;
+      case 'compaction_end':
+        if (ev.result) this.event('notice', { level: 'info', text: `Contexto compactado: ${(ev.result.tokensBefore || 0).toLocaleString('pt-BR')} → ~${(ev.result.estimatedTokensAfter || 0).toLocaleString('pt-BR')} tokens.` });
+        else if (ev.errorMessage) this.event('notice', { level: 'warn', text: `A compactação falhou: ${ev.errorMessage}` });
+        return;
+      case 'agent_settled':
+        if (t) this.endTurn({ aborted: !!ev.aborted });
+        return;
+      case 'extension_error':
+        this.log('error', `extensão ${ev.extensionPath || ''} (${ev.event || ''}): ${ev.error || ''}`, 'pi');
+        return;
+      default:
+    }
+  }
+
+  onAssistantDelta(t, a) {
+    const firstToken = () => { if (t.ttftMs == null) t.ttftMs = Date.now() - t.t0; };
+    const block = (kind) => {
+      const b = { kind, id: `${t.id}:b${++this.blockSeq}`, chars: 0 };
+      t.blocks.set(a.contentIndex, b);
+      this.event('block.start', { blockId: b.id, blockType: kind });
+      this.status(kind === 'thinking' ? 'thinking' : 'writing', kind === 'thinking' ? 'Pensando…' : 'Escrevendo resposta…');
+      return b;
+    };
+    switch (a.type) {
+      case 'text_start': block('text'); return;
+      case 'thinking_start': block('thinking'); return;
+      case 'text_delta':
+      case 'thinking_delta': {
+        const b = t.blocks.get(a.contentIndex) || block(a.type === 'text_delta' ? 'text' : 'thinking');
+        if (!a.delta) return;
+        firstToken();
+        b.chars += a.delta.length;
+        this.event('block.delta', { blockId: b.id, text: a.delta, ...(b.kind === 'thinking' ? { estTokens: estTokens(b.chars) } : {}) });
+        return;
+      }
+      case 'text_end':
+      case 'thinking_end': {
+        const b = t.blocks.get(a.contentIndex);
+        if (b && !b.closed) { b.closed = true; this.event('block.end', { blockId: b.id }); }
+        return;
+      }
+      case 'toolcall_start': {
+        firstToken();
+        t.blocks.set(a.contentIndex, { kind: 'tool', id: a.id });
+        t.partial.set(a.id, '');
+        const program = a.toolName === 'codemode';
+        this.event('tool.start', {
+          toolId: a.id, name: a.toolName, input: {}, title: program ? 'codemode · script (JavaScript)' : a.toolName,
+          category: program ? 'program' : toolKind(a.toolName),
+        });
+        this.status('tool', `Preparando ${a.toolName}…`);
+        return;
+      }
+      case 'toolcall_delta': {
+        const b = t.blocks.get(a.contentIndex);
+        if (!b || b.kind !== 'tool' || !a.delta) return;
+        const partial = (t.partial.get(b.id) || '') + a.delta;
+        t.partial.set(b.id, partial);
+        this.event('tool.input', { toolId: b.id, partial });
+        return;
+      }
+      default:
+    }
+  }
+
+  onAssistantEnd(t, m) {
+    this.closeBlocks();
+    if (t.reqStart) { t.apiMs += Date.now() - t.reqStart; t.reqStart = null; }
+    t.requests++;
+    if (m.model) t.model = m.model;
+    const u = m.usage || {};
+    const usage = { input: u.input || 0, output: u.output || 0, cacheRead: u.cacheRead || 0, cacheWrite: u.cacheWrite || 0, reasoning: 0 };
+    for (const k of Object.keys(t.total)) t.total[k] += usage[k] || 0;
+    const reqCost = !this.priceUnknown && u.cost && typeof u.cost.total === 'number' ? u.cost.total : null;
+    if (reqCost == null) t.costKnown = false; else t.cost += reqCost;
+    const window = this.windows.get(t.model) || this.windows.get(this.model()) || null;
+    const contextUsed = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+    t.lastContext = { used: contextUsed, window };
+    this.event('usage', { scope: 'request', ...usage, contextUsed, contextWindow: window || undefined, costUsd: reqCost, model: t.model });
+    t.stopReason = m.stopReason || t.stopReason;
+    t.error = m.stopReason === 'error' ? m.errorMessage || 'Falha na resposta da API.' : null;
+    if (m.stopReason === 'length') this.event('notice', { level: 'warn', text: 'A resposta foi cortada no limite de tokens de saída.' });
+  }
+
+  async refreshContext() {
+    if (!this.proc) return;
+    const stats = await this.command({ type: 'get_session_stats' });
+    const c = stats && stats.contextUsage;
+    if (!c || !c.contextWindow) return;
+    if (this.model()) this.windows.set(this.model(), c.contextWindow);
+    if (c.tokens == null) return;
+    this.event('context', {
+      total: c.tokens, max: c.contextWindow, percent: Math.round((c.tokens / c.contextWindow) * 1000) / 10, model: this.model(),
+      categories: [
+        { name: 'Conversa (sistema, ferramentas e mensagens)', tokens: c.tokens, kind: 'used' },
+        { name: 'Espaço livre', tokens: Math.max(0, c.contextWindow - c.tokens), kind: 'free' },
+      ],
+      details: { source: 'pi', note: 'Estimativa do pi (a mesma que decide a compactação automática).', sessionCostUsd: stats.cost },
+    });
+  }
+
+  // ---- input -------------------------------------------------------------------------------
+  /** pi prompt fields for a message: images inline, other files listed by path. */
+  promptOf(text, attachments = []) {
+    const images = [];
+    const listed = [];
+    for (const f of attachments || []) {
+      if (attach.INLINE_IMAGE.has(f.mime) && f.size <= MAX_INLINE_BYTES) {
+        try { images.push({ type: 'image', data: fs.readFileSync(f.path).toString('base64'), mimeType: f.mime }); continue; } catch { /* listed instead */ }
+      }
+      listed.push(f);
+    }
+    const message = attach.joinText(text || '', attach.pathsBlock(listed)) || '(anexos)';
+    return { message, ...(images.length ? { images } : {}) };
+  }
+
+  async send(text, attachments = []) {
+    if (this.busy) throw new Error('Já existe um turno em andamento.');
+    await this.ensureProcess();
+    this.beginTurn();
     try {
-      writeFileAtomic(this.convFile, JSON.stringify({ version: 1, kind: this.kind, agentId: this.agent.id, messages: this.messages }));
-    } catch (e) { this.log('warn', `não foi possível salvar a conversa: ${e.message}`, 'api'); }
+      const r = await this.command({ type: 'prompt', ...this.promptOf(text, attachments) });
+      if (r && r.disposition === 'handled') this.endTurn();
+    } catch (e) {
+      this.endTurn({ error: e.message });
+    }
   }
 
-  // ---- models and context window ----------------------------------------------------------
+  /** Delivers a message to the running turn (pi's steering queue), or starts one when idle. */
+  async steer(text, attachments = []) {
+    if (!this.busy || !this.proc) { await this.send(text, attachments); return { mode: 'started' }; }
+    await this.command({ type: 'steer', ...this.promptOf(text, attachments) });
+    return { mode: 'steered' };
+  }
+
+  cancelPermissions() {
+    for (const [requestId, p] of this.permissions) {
+      this.reply({ type: 'extension_ui_response', id: p.uiId, cancelled: true });
+      this.event('permission.resolved', { requestId, cancelled: true });
+    }
+    this.permissions.clear();
+  }
+
+  async respondPermission(requestId, response = {}) {
+    const p = this.permissions.get(requestId);
+    if (!p) return;
+    this.permissions.delete(requestId);
+    const value = response.decision === 'always' ? 'always' : response.decision === 'allow' ? 'allow' : 'deny';
+    this.reply({ type: 'extension_ui_response', id: p.uiId, value });
+    this.event('permission.resolved', { requestId, decision: response.decision });
+    if (this.turn) this.status('tool', `Executando ${p.toolName}`);
+  }
+
+  async interrupt() {
+    if (!this.turn || !this.proc) return;
+    this.cancelPermissions();
+    this.event('notice', { level: 'warn', text: 'Turno interrompido.' });
+    try { await this.command({ type: 'abort' }, 15000); } catch (e) { this.log('warn', `abort: ${e.message}`, 'pi'); }
+  }
+
+  /** Restarts the pi process so a new model or tool mode takes effect; the conversation resumes. */
+  async relaunch() {
+    this.relaunchWanted = false;
+    this.stopProcess();
+    await this.launch();
+    this.status('ready', 'Pronto');
+  }
+
+  async update(patch) {
+    const prevModel = this.model();
+    const prevMode = this.effectiveToolMode();
+    const prevEffort = this.meta.effort;
+    Object.assign(this.meta, patch);
+    if (patch.permissionMode !== undefined) {
+      this.event('info', { permissionMode: patch.permissionMode });
+      if (this.proc) {
+        try { await this.command({ type: 'prompt', message: `/mw-config ${JSON.stringify({ permissionMode: patch.permissionMode })}` }); }
+        catch (e) { this.log('warn', `modo de permissão: ${e.message}`, 'pi'); }
+      }
+    }
+    if (patch.effort !== undefined && this.proc) {
+      const level = thinkingFor(patch.effort);
+      if (level) {
+        try { await this.command({ type: 'set_thinking_level', level }); } catch (e) { this.log('warn', `esforço: ${e.message}`, 'pi'); }
+      }
+    }
+    const modelChanged = this.model() !== prevModel;
+    const modeChanged = patch.toolMode !== undefined && this.effectiveToolMode() !== prevMode;
+    // A model the app declares (own URL) carries the reasoning flag fixed at start: turning
+    // reasoning on or off for it takes a restart; between levels, set_thinking_level is enough.
+    const reasoningChanged = patch.effort !== undefined && reasons(prevEffort) !== reasons(this.meta.effort)
+      && !!this.agent && providerFor(this.agent, this.model()).id === 'mw-api';
+    if (patch.toolMode !== undefined) this.emitToolMode();
+    if (modelChanged) this.event('info', { model: this.model() });
+    if ((modelChanged || modeChanged || reasoningChanged) && this.proc) {
+      // pi fixes the provider definition and the codemode setup when the process starts.
+      this.relaunchWanted = true;
+      if (!this.busy) await this.relaunch();
+      else this.event('notice', { level: 'info', text: 'A mudança vale a partir do próximo turno (o pi reinicia ao fim deste e retoma a conversa).' });
+    }
+  }
+
+  // ---- models ------------------------------------------------------------------------------
   async loadModels() {
     try {
       this.models = await listModels(this.agent);
@@ -141,345 +631,18 @@ class ApiProvider extends BaseProvider {
     } catch (e) {
       this.log('warn', `não foi possível listar os modelos: ${e.message}`, 'api');
     }
-    await this.resolveWindow();
-  }
-
-  async resolveWindow() {
-    const model = this.model();
-    if (!model) return null;
-    if (this.windows.has(model)) return this.windows.get(model);
-    let w = null;
-    if (this.kind === 'ollama') {
-      const c = await ollamaContext(this.agent, model);
-      w = c?.max || null;
-    }
-    w = w || knownWindow(model);
-    if (w) this.windows.set(model, w);
-    return w;
-  }
-
-  // ---- prompt ---------------------------------------------------------------------------
-  systemPrompt() {
-    const a = this.agent;
-    const cwd = this.meta.cwd || process.cwd();
-    const isWin = process.platform === 'win32';
-    const lines = [
-      `You are "${a.name}", an AI coding agent running inside Meu Workspace, a desktop IDE. You help the user with software tasks in their project folder, using the tools provided to read, search and edit files and to run commands.`,
-      '',
-      '# Environment',
-      `- Working directory: ${cwd}`,
-      `- Platform: ${isWin ? 'Windows' : process.platform} (${os.release()}); the Bash tool runs ${isWin ? 'PowerShell' : 'a POSIX shell'}.`,
-      `- Today's date: ${new Date().toISOString().slice(0, 10)}`,
-      '',
-      '# How to work',
-      '- Look before you change: read the relevant files (Read, Grep, Glob, LS) before editing them.',
-      '- Prefer Edit for changes to existing files; use Write for new files or full rewrites. Relative paths are resolved from the working directory.',
-      '- Run commands with Bash when useful (tests, builds, git). Do not run destructive commands unless the user asked for them.',
-      '- The user sees every tool call and its output, and may deny a call: if that happens, adjust instead of retrying the same call.',
-      '- Be concise. Reply in the language the user writes in (usually Brazilian Portuguese).',
-    ];
-    if (this.meta.permissionMode === 'plan') {
-      lines.push('', '# Plan mode', 'Plan mode is on: only read-only tools are allowed. Investigate, then present a step-by-step plan for the user to approve; do not modify files or run commands.');
-    }
-    if (a.systemPrompt && a.systemPrompt.trim()) lines.push('', '# Agent instructions', a.systemPrompt.trim());
-    for (const name of PROJECT_FILES) {
-      try {
-        const text = fs.readFileSync(path.join(cwd, name), 'utf8');
-        if (text.trim()) {
-          lines.push('', `# Project instructions (${name})`, text.length > 20000 ? `${text.slice(0, 20000)}\n… [truncado]` : text);
-          break;
-        }
-      } catch { /* not present */ }
-    }
-    return lines.join('\n');
-  }
-
-  // ---- turn -----------------------------------------------------------------------------
-  async send(text, attachments = []) {
-    if (this.busy) throw new Error('Já existe um turno em andamento.');
-    if (!this.adapter) throw new Error('Sessão não iniciada.');
-    if (!this.model()) throw new Error(`Nenhum modelo definido. Escolha um modelo no seletor da sessão ou edite o agente "${this.agent.name}".`);
-    const { message } = this.adapter.userMessage(text || '', attachments || []);
-    this.messages.push(message);
-    this.save();
-    this.busy = true;
-    this.runTurn().catch((e) => this.log('error', `falha no turno: ${e.stack || e}`, 'api'));
-  }
-
-  async runTurn() {
-    const turnId = `a${++this.turnSeq}`;
-    this.turnId = turnId;
-    const t0 = Date.now();
-    const abort = new AbortController();
-    this.abort = abort;
-    this.event('turn.start', { turnId });
-    const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-    let cost = 0;
-    let costKnown = true;
-    let apiMs = 0;
-    let ttftMs = null;
-    let requests = 0;
-    let approximate = false;
-    let stopReason = null;
-    let error = null;
-    let model = this.model();
-    try {
-      for (let step = 0; ; step++) {
-        if (step >= MAX_STEPS) {
-          this.event('notice', { level: 'warn', text: `O agente parou após ${MAX_STEPS} chamadas ao modelo neste turno. Mande "continue" para seguir.` });
-          stopReason = 'max_steps';
-          break;
-        }
-        this.status('running', step ? 'Enviando os resultados ao modelo…' : `Aguardando ${model}…`);
-        const reqStart = Date.now();
-        const res = await this.requestWithRetry(model, abort.signal, () => { if (ttftMs == null) ttftMs = Date.now() - t0; });
-        apiMs += Date.now() - reqStart;
-        requests++;
-        if (res.model) model = res.model;
-        const window = this.windows.get(this.model()) || (await this.resolveWindow());
-        // Usage: as reported, else estimated from the conversation size.
-        const usage = res.usage || {
-          input: estTokens(this.systemPrompt().length + JSON.stringify(TOOL_DEFS).length + this.messages.reduce((n, m) => n + this.adapter.sizeOf(m), 0)),
-          output: res.estimated?.output || 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, approximate: true,
-        };
-        for (const k of Object.keys(total)) total[k] += usage[k] || 0;
-        if (usage.approximate) approximate = true;
-        const reqCost = costFor(this.kind, model, usage);
-        if (reqCost == null) costKnown = false; else cost += reqCost;
-        const contextUsed = (usage.input || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0) + (usage.output || 0);
-        this.lastContext = { used: contextUsed, window };
-        this.event('usage', { scope: 'request', ...usage, contextUsed, contextWindow: window || undefined, costUsd: reqCost, model });
-        this.emitContext(contextUsed, window, model);
-
-        this.messages.push(res.message);
-        this.save();
-        stopReason = res.stopReason;
-        if (res.stopReason === 'refusal') {
-          const cat = res.stopDetails?.category ? ` (${res.stopDetails.category})` : '';
-          this.event('notice', { level: 'warn', text: `O modelo recusou a solicitação${cat}.${res.stopDetails?.explanation ? ' ' + res.stopDetails.explanation : ''}` });
-        }
-        if (res.stopReason === 'max_tokens' || res.stopReason === 'length') {
-          this.event('notice', { level: 'warn', text: 'A resposta foi cortada no limite de tokens de saída.' });
-        }
-        if (!res.toolCalls.length) break;
-
-        const results = [];
-        for (const call of res.toolCalls) {
-          if (abort.signal.aborted) {
-            results.push({ id: call.id, output: 'Não executado: o usuário interrompeu o turno.', isError: true });
-            this.event('tool.end', { toolId: call.id, output: 'Interrompido', isError: true });
-            continue;
-          }
-          results.push(await this.runCall(call, abort.signal, res.stopReason));
-        }
-        this.messages.push(...this.adapter.toolResultsMessages(results));
-        this.save();
-        if (abort.signal.aborted) { stopReason = 'interrupted'; break; }
-      }
-    } catch (e) {
-      this.closeBlock();
-      if (abort.signal.aborted) {
-        stopReason = 'interrupted';
-        // Keep what the model had written, so it knows what it already said.
-        if (this.partialText) {
-          this.messages.push(this.kind === 'anthropic'
-            ? { role: 'assistant', content: [{ type: 'text', text: this.partialText }] }
-            : { role: 'assistant', content: this.partialText });
-          this.save();
-        }
-      } else {
-        error = e.message || String(e);
-        this.event('notice', { level: 'error', text: this.explainError(e) });
-        this.log('error', e.stack || String(e), 'api');
-      }
-    } finally {
-      this.closeBlock();
-      for (const [requestId, p] of this.pending) { p.resolve({ decision: 'deny', interrupted: true }); this.event('permission.resolved', { requestId, cancelled: true }); }
-      this.pending.clear();
-      const costUsd = costKnown ? cost : null;
-      this.event('usage', {
-        scope: 'turn', ...total, costUsd, model,
-        contextUsed: this.lastContext?.used, contextWindow: this.lastContext?.window || undefined,
-        approximate: approximate || undefined,
-      });
-      this.event('turn.end', {
-        turnId, durationMs: Date.now() - t0, apiMs, ttftMs, costUsd, numTurns: requests,
-        stopReason, isError: !!error, error,
-      });
-      this.abort = null;
-      this.busy = false;
-      this.status('ready', 'Pronto');
-    }
-  }
-
-  explainError(e) {
-    if (e instanceof HttpError) {
-      if (e.status === 401 || e.status === 403) return `A API recusou a chave do agente "${this.agent.name}" (${e.status}). Confira a chave em Agentes de API. ${e.message}`;
-      if (e.status === 404) return `Endpoint ou modelo não encontrado (404). Confira a URL e o modelo "${this.model()}". ${e.message}`;
-      if (e.status === 429) return `Limite de requisições ou de créditos da API atingido (429). ${e.message}`;
-      return `Erro da API: ${e.message}`;
-    }
-    if (e.network && this.kind === 'ollama') return `${e.message}. O Ollama está rodando? (ollama serve)`;
-    return `Erro: ${e.message || e}`;
-  }
-
-  async requestWithRetry(model, signal, onFirstToken) {
-    const system = this.systemPrompt();
-    for (let attempt = 0; ; attempt++) {
-      let output = false;
-      this.partialText = '';
-      const cb = {
-        blockStart: (kind, extra = {}) => {
-          output = true;
-          this.closeBlock();
-          const blockId = `${this.turnId}:b${++this.blockSeq}`;
-          this.block = { id: blockId, kind, chars: 0 };
-          this.event('block.start', { blockId, blockType: kind, ...extra });
-          this.status(kind === 'thinking' ? 'thinking' : 'writing', kind === 'thinking' ? 'Pensando…' : 'Escrevendo resposta…');
-        },
-        blockDelta: (text) => {
-          if (!this.block || !text) return;
-          onFirstToken();
-          this.block.chars += text.length;
-          if (this.block.kind === 'text') this.partialText += text;
-          this.event('block.delta', { blockId: this.block.id, text, ...(this.block.kind === 'thinking' ? { estTokens: estTokens(this.block.chars) } : {}) });
-        },
-        blockEnd: () => this.closeBlock(),
-        toolStart: (toolId, name) => {
-          output = true;
-          this.closeBlock();
-          onFirstToken();
-          this.event('tool.start', { toolId, name, input: {}, title: name, category: toolKind(name) });
-          this.status('tool', `Preparando ${name}…`);
-        },
-        toolInput: (toolId, partial) => this.event('tool.input', { toolId, partial }),
-        notice: (level, text) => this.event('notice', { level, text }),
-      };
-      try {
-        return await this.adapter.request({
-          model, effort: this.meta.effort, system, messages: this.messages, shownMessages: elide(this.messages),
-          tools: TOOL_DEFS, signal, cb,
-          onRaw: (dir, line) => this.raw(dir, capRaw(line)),
-        });
-      } catch (e) {
-        if (signal.aborted) throw e;
-        const retryable = (e instanceof HttpError && RETRYABLE.has(e.status)) || e.network;
-        if (!retryable || output || attempt >= RETRIES) throw e;
-        const wait = 2000 * 2 ** attempt;
-        this.event('notice', { level: 'warn', text: `${e.message} — tentando de novo em ${wait / 1000} s (${attempt + 1}/${RETRIES})` });
-        this.status('running', `Nova tentativa em ${wait / 1000} s…`);
-        await sleep(wait, signal);
-      }
-    }
-  }
-
-  closeBlock() {
-    if (!this.block) return;
-    this.event('block.end', { blockId: this.block.id });
-    this.block = null;
-  }
-
-  emitContext(used, window, model) {
-    if (!window) return;
-    const sys = estTokens(this.systemPrompt().length);
-    const tools = estTokens(JSON.stringify(TOOL_DEFS).length);
-    const msgs = Math.max(0, used - sys - tools);
-    this.event('context', {
-      total: used, max: window, percent: Math.round((used / window) * 1000) / 10, model,
-      categories: [
-        { name: 'Prompt do sistema (estimado)', tokens: sys, kind: 'used' },
-        { name: 'Ferramentas (estimado)', tokens: tools, kind: 'used' },
-        { name: 'Mensagens', tokens: msgs, kind: 'used' },
-        { name: 'Espaço livre', tokens: Math.max(0, window - used), kind: 'free' },
-      ],
-      details: { source: 'api', note: 'Total informado pela API; a divisão entre sistema e ferramentas é estimada (~4 caracteres por token).' },
-    });
-  }
-
-  async runCall(call, signal, stopReason) {
-    const started = Date.now();
-    const title = toolTitle(call.name, call.input);
-    this.event('tool.start', { toolId: call.id, name: call.name, input: call.input, title, category: toolKind(call.name) });
-    const end = (output, isError, extra = {}) => {
-      this.event('tool.end', { toolId: call.id, output, isError, durationMs: Date.now() - started, ...extra });
-      return { id: call.id, output, isError };
-    };
-    if (call.invalid) {
-      const cut = stopReason === 'max_tokens' || stopReason === 'length' ? ' (a resposta foi cortada no limite de tokens)' : '';
-      return end(`${call.invalid}${cut}. Envie a chamada de novo com JSON válido.`, true);
-    }
-    const d = decide(call.name, call.input, { permissionMode: this.meta.permissionMode, cwd: this.meta.cwd, allowed: this.allowed });
-    if (d.decision === 'deny') return end(`Negado: ${d.reason}`, true);
-    if (d.decision === 'ask') {
-      const resp = await this.askPermission(call, title, d.reason);
-      if (resp.decision !== 'allow' && resp.decision !== 'always') {
-        if (resp.interrupted) return end('Não executado: o usuário interrompeu o turno.', true);
-        return end(`O usuário negou esta ação.${resp.message ? ' Motivo: ' + resp.message : ''} Não tente de novo da mesma forma; pergunte ou siga outro caminho.`, true);
-      }
-    }
-    this.status('tool', `Executando ${title}`);
-    const r = await runTool(call.name, call.input, {
-      cwd: this.meta.cwd, signal,
-      onOutput: (delta) => this.event('tool.output', { toolId: call.id, delta }),
-    });
-    return end(r.output, r.isError, r.exitCode !== undefined ? { exitCode: r.exitCode } : {});
-  }
-
-  askPermission(call, title, reason) {
-    const requestId = `perm-${this.turnId}-${++this.permSeq}`;
-    const def = TOOL_DEFS.find((t) => t.name === call.name);
-    this.event('permission', {
-      requestId, permKind: def?.access === 'exec' ? 'command' : 'tool', toolName: call.name, toolId: call.id,
-      title, input: call.input, reason: reason || '',
-      options: [
-        { id: 'allow', label: 'Permitir', style: 'primary' },
-        { id: 'always', label: `Sempre permitir ${call.name} nesta sessão`, style: 'secondary' },
-        { id: 'deny', label: 'Negar', style: 'danger' },
-      ],
-    });
-    this.status('waiting', `Aguardando sua aprovação: ${call.name}`);
-    return new Promise((resolve) => this.pending.set(requestId, { resolve, call }));
-  }
-
-  async respondPermission(requestId, response = {}) {
-    const p = this.pending.get(requestId);
-    if (!p) return;
-    this.pending.delete(requestId);
-    if (response.decision === 'always') this.allowed.add(p.call.name);
-    this.event('permission.resolved', { requestId, decision: response.decision });
-    p.resolve(response);
-  }
-
-  async interrupt() {
-    if (!this.abort) return;
-    this.abort.abort(new Error('Interrompido pelo usuário'));
-    for (const [requestId, p] of this.pending) { p.resolve({ decision: 'deny', interrupted: true }); this.event('permission.resolved', { requestId, cancelled: true }); }
-    this.pending.clear();
-    this.event('notice', { level: 'warn', text: 'Turno interrompido.' });
-  }
-
-  async update(patch) {
-    const prevModel = this.model();
-    Object.assign(this.meta, patch);
-    if (patch.permissionMode !== undefined) this.event('info', { permissionMode: patch.permissionMode });
-    if (this.model() !== prevModel) {
-      this.event('info', { model: this.model() });
-      const w = await this.resolveWindow();
-      if (w && this.lastContext) this.emitContext(this.lastContext.used, w, this.model());
-    }
   }
 
   async refresh() {
     await this.loadModels();
-    if (this.lastContext) this.emitContext(this.lastContext.used, this.windows.get(this.model()) || this.lastContext.window, this.model());
+    await this.refreshContext().catch(() => {});
   }
 
   async dispose() {
     this.disposed = true;
-    if (this.abort) this.abort.abort(new Error('Sessão encerrada'));
-    for (const [, p] of this.pending) p.resolve({ decision: 'deny', interrupted: true });
-    this.pending.clear();
+    if (this.turn) { this.cancelPermissions(); this.turn = null; this.busy = false; }
+    this.stopProcess();
   }
 }
 
-module.exports = { ApiProvider, elide };
+module.exports = { ApiProvider, resultText, scriptTitle, HOST_SCRIPT };

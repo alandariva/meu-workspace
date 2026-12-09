@@ -23,6 +23,8 @@ const { checkVersion } = require('../validated-versions');
 const adapters = {
   codex: require('./codex'),
   claude: require('./claude'),
+  // API sessions run their loop in this app, so their modes are implemented here, not by a CLI.
+  api: require('./api'),
 };
 
 /** The adapter of a provider, or null when the provider has no tool execution modes. */
@@ -46,7 +48,8 @@ function state(provider, facts) {
     overriddenBy = overriddenBy || 'model';
   } else if (target && effective && effective !== target && !overriddenBy) {
     overriddenBy = 'cli';
-    notes.unshift(`Pedido: ${label(target)}; o ${provider === 'codex' ? 'Codex' : 'Claude Code'} executou em ${label(effective)}.`);
+    const who = provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude Code' : 'loop do app';
+    notes.unshift(`Pedido: ${label(target)}; o ${who} executou em ${label(effective)}.`);
   }
   // Every behaviour above was observed on one CLI version (src/main/validated-versions.js).
   const validation = facts.cliVersion ? checkVersion(provider, facts.cliVersion) : null;

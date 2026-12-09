@@ -17,7 +17,7 @@ export const TOOL_MODE_HINT: Record<ToolModeId, string> = {
 export const QUOTA_LABEL: Record<string, string> = {
   five_hour: 'janela de 5 h', seven_day: 'semanal', primary: 'janela primária', secondary: 'janela secundária',
 };
-export const TOOL_MODE_PROVIDERS = new Set(['claude', 'codex']);
+export const TOOL_MODE_PROVIDERS = new Set(['claude', 'codex', 'api']);
 
 export interface ModeRow extends ToolModeBucket {
   provider: string;

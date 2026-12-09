@@ -10,6 +10,7 @@ const PERMISSIONS: readonly string[] = ['ask', 'acceptEdits', 'plan', 'auto', 'b
 export function toolModesFor(provider: ProviderId): ToolModeId[] {
   if (provider === 'claude') return ['auto', 'direct', 'code_only']; // Claude Code has no hybrid
   if (provider === 'codex') return ['auto', 'direct', 'hybrid', 'code_only'];
+  if (provider === 'api') return ['auto', 'direct', 'hybrid', 'code_only']; // Eval REPL (read-only)
   return [];
 }
 

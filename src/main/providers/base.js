@@ -153,7 +153,7 @@ class BaseProvider extends EventEmitter {
     this.event('raw', { dir, line });
   }
 
-  spawnProcess(args, { onLine, onExit, showIncoming, env = {}, stdin = 'pipe' } = {}) {
+  spawnProcess(args, { onLine, onExit, showIncoming, env = {}, stdin = 'pipe', ipc = false } = {}) {
     const spec = resolveSpawn(this.options.commandPath);
     if (!spec) throw new Error(`CLI do ${this.meta.provider} não encontrado. Configure o caminho em Configurações.`);
     const fullArgs = [...spec.prefixArgs, ...args];
@@ -169,7 +169,7 @@ class BaseProvider extends EventEmitter {
       env: cleanEnv(env),
       shell: !!spec.shell,
       windowsHide: true,
-      stdio: [stdin, 'pipe', 'pipe'],
+      stdio: [stdin, 'pipe', 'pipe', ...(ipc ? ['ipc'] : [])],
     });
     const out = new LineSplitter();
     const err = new LineSplitter();

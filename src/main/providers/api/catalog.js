@@ -107,15 +107,25 @@ const PRICES = [
   ['o4-mini', 1.1, 4.4, 0.275, 0], ['o3-mini', 1.1, 4.4, 0.55, 0], ['o3', 2, 8, 0.5, 0], ['o1', 15, 60, 7.5, 0],
 ];
 
-/** Estimated USD for one usage record, or null when the model's price is unknown. */
-function costFor(kind, model, u) {
-  if (kind === 'ollama') return 0;
+/**
+ * USD per million tokens { input, output, cacheRead, cacheWrite } of a model (the shape of pi's
+ * model cost), or null when the price is unknown. Local models (Ollama) cost nothing.
+ */
+function priceFor(kind, model) {
+  if (kind === 'ollama') return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const m = String(model || '').toLowerCase().replace(/^.*\//, ''); // "openai/gpt-4o" (OpenRouter) → "gpt-4o"
   let best = null;
   for (const row of PRICES) if (m.startsWith(row[0]) && (!best || row[0].length > best[0].length)) best = row;
   if (!best) return null;
-  const [, inP, outP, readP, writeP] = best;
-  return ((u.input || 0) * inP + (u.output || 0) * outP + (u.cacheRead || 0) * readP + (u.cacheWrite || 0) * writeP) / 1e6;
+  const [, input, output, cacheRead, cacheWrite] = best;
+  return { input, output, cacheRead, cacheWrite };
 }
 
-module.exports = { KINDS, ANTHROPIC_VERSION, baseUrlOf, ollamaRoot, authHeaders, listModels, ollamaContext, knownWindow, costFor };
+/** Estimated USD for one usage record, or null when the model's price is unknown. */
+function costFor(kind, model, u) {
+  const p = priceFor(kind, model);
+  if (!p) return null;
+  return ((u.input || 0) * p.input + (u.output || 0) * p.output + (u.cacheRead || 0) * p.cacheRead + (u.cacheWrite || 0) * p.cacheWrite) / 1e6;
+}
+
+module.exports = { KINDS, ANTHROPIC_VERSION, baseUrlOf, ollamaRoot, authHeaders, listModels, ollamaContext, knownWindow, priceFor, costFor };

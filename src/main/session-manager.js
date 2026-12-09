@@ -24,7 +24,7 @@ const toolModes = require('./tool-modes');
 const { contains, remapPath } = require('./projects');
 const { ownedConversation } = require('./cli-relocate');
 const toolModeStats = require('./tool-modes/stats');
-const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude') };
+const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude'), api: require('./tool-modes/api') };
 
 // 'api': sessions of an API agent (OpenAI / Anthropic / Ollama with a key), see api-agents.js.
 const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
@@ -34,7 +34,9 @@ class SessionManager {
     this.userData = userData;
     this.dir = path.join(userData, 'sessions');
     this.logDir = path.join(userData, 'logs');
-    this.apiDir = path.join(userData, 'api-conversations'); // API agents' conversations (API format)
+    this.apiDir = path.join(userData, 'api-conversations'); // legacy API conversations, migrated by pi on first open
+    // API agents run on pi: its config folder (app-owned, not ~/.pi) and one folder per session.
+    this.piDir = path.join(userData, 'pi');
     this.apiAgents = apiAgents || null;
     fs.mkdirSync(this.dir, { recursive: true });
     fs.mkdirSync(this.logDir, { recursive: true });
@@ -84,6 +86,8 @@ class SessionManager {
   file(id) { return path.join(this.dir, `${id}.json`); }
   logFile(id) { return path.join(this.logDir, `${id}.jsonl`); }
   apiConversationFile(id) { return path.join(this.apiDir, `${id}.json`); }
+  /** pi's folder for one API session: its conversation (JSONL) and models.json. */
+  apiSessionDir(id) { return path.join(this.piDir, 'sessions', id); }
 
   // Only a missing file counts as empty. A file that cannot be read or parsed throws, so
   // that no write ever replaces a conversation with nothing.
@@ -216,8 +220,14 @@ class SessionManager {
         let agentsServer = null;
         try { agentsServer = await this.agentsServerSpec(id); } catch { agentsServer = null; }
         const settings = this.getSettings() || {};
+        // API sessions run on pi (providers/api): the same MCP servers as the CLIs, connected by pi.
         const extra = meta.provider === 'api'
-          ? { agent: this.apiAgents ? this.apiAgents.resolve(meta.agentId) : null, conversationFile: this.apiConversationFile(id) }
+          ? {
+            agent: this.apiAgents ? this.apiAgents.resolve(meta.agentId) : null,
+            agentDir: path.join(this.piDir, 'agent'), sessionDir: this.apiSessionDir(id),
+            legacyConversationFile: this.apiConversationFile(id),
+            uiServer, kbServer, agentsServer,
+          }
           : { commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, agentsServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
         provider = new Cls({ ...meta }, extra);
         provider.on('event', (ev) => this.onProviderEvent(id, provider, ev));
@@ -652,6 +662,7 @@ class SessionManager {
     } finally { this.closing.delete(id); }
     this.observe(id, { kind: 'session.removed', ts: Date.now(), meta });
     try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
+    try { fs.rmSync(this.apiSessionDir(id), { recursive: true, force: true }); } catch { /* not an API session */ }
     if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images
     const s = this.logStreams.get(id);
     if (s) { s.end(); this.logStreams.delete(id); }

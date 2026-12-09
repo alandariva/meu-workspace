@@ -484,9 +484,10 @@ async function sendTo(s: SessionState, text: string, attachments: Attachment[] =
 
 /**
  * Providers that can redirect a running turn natively (Codex: turn/steer; Claude: a user message
- * on stdin, which the CLI delivers with the next tool result).
+ * on stdin, which the CLI delivers with the next tool result; API agents: pi's steering queue,
+ * delivered after the tool calls in progress).
  */
-export const STEER_PROVIDERS = new Set<ProviderId>(['codex', 'claude']);
+export const STEER_PROVIDERS = new Set<ProviderId>(['codex', 'claude', 'api']);
 export const canSteer = (s: SessionState) => STEER_PROVIDERS.has(s.meta.provider);
 
 /**

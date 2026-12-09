@@ -130,7 +130,7 @@ export function PickField({ label, value, onChange, options, title }: {
   );
 }
 
-/** Only for providers with tool execution modes (Claude Code, Codex). */
+/** Only for providers with tool execution modes (Claude Code, Codex, API agents). */
 export function ToolModeField({ provider, value, onChange }: { provider: ProviderId; value: ToolModeId; onChange: (m: ToolModeId) => void }) {
   const modes = toolModesFor(provider);
   if (!modes.length) return null;
