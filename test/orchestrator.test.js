@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { SessionManager } = require('../src/main/session-manager');
-const { Orchestrator, closest } = require('../src/main/orchestrator');
+const { Orchestrator, closest, RESUME_TEXT, MAX_AUTO_RESUMES } = require('../src/main/orchestrator');
 const { ModelCatalog } = require('../src/main/model-catalog');
 const gitWorktree = require('../src/main/git-worktree');
 const { FakeProvider, FakeNoSteer, tick } = require('./fake-provider');
@@ -248,7 +248,7 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
   await test('bad arguments and unknown agents or tasks are refused', async () => {
     const env = setup({ agents: ['claude', 'codex'] });
     const parent = env.coordinator();
-    assert.match((await env.call(parent.id, 'delegate', { agent: 'gemini', prompt: 'x' })).text, /agent "gemini" is not available\. Installed: claude, codex/);
+    assert.match((await env.call(parent.id, 'delegate', { agent: 'gemini', prompt: 'x' })).text, /agent "gemini" is not available\. Available: claude, codex/);
     assert.match((await env.call(parent.id, 'delegate', { agent: 'claude', prompt: '  ' })).text, /prompt is required/);
     assert.match((await env.call(parent.id, 'delegate', { agent: 'claude', prompt: 'x', model: 'a b; rm' })).text, /invalid model/);
     assert.match((await env.call(parent.id, 'message', { to: 'nada', text: 'x' })).text, /unknown task "nada"\. You have no workers/);
@@ -420,6 +420,158 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
     assert.strictEqual(worker.delegation.status, 'limit');
     await env.clock.advance(1500);
     assert.match(texts(parent.id)[0], /· codex · usage limit reached, resets 2026-12-08 15:30\] L\nThe turn was refused by the usage limit/);
+    await env.sm.disposeAll();
+  });
+
+  await test('a worker stopped by the usage limit resumes on its own after the reset, and the coordinator is told so', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'L' });
+    const resetsAt = env.clock.now() + 2 * 60 * 60 * 1000;
+    FakeProvider.of(worker.id).endTurn('metade feita', { isError: true, error: 'limit', limitReached: { resetsAt } });
+    assert.strictEqual(worker.delegation.status, 'limit');
+    assert.strictEqual(worker.delegation.resumeAt, resetsAt + 60 * 1000);
+    await env.clock.advance(1500);
+    const report = texts(parent.id)[0];
+    assert.match(report, /Last message:\nmetade feita/);
+    assert.match(report, new RegExp(`It resumes on its own at .* To cancel that, call stop with task="${worker.delegation.taskId}"`));
+    const st = await env.call(parent.id, 'status', {});
+    assert.match(st.text, /limit \(resumes on its own at /);
+    await env.clock.advance(2 * 60 * 60 * 1000);
+    assert.strictEqual(worker.delegation.status, 'limit'); // not before the grace
+    assert.ok(!env.sm.providers.has(worker.id)); // its idle process was closed meanwhile
+    await env.clock.advance(60 * 1000);
+    assert.strictEqual(texts(worker.id).pop(), RESUME_TEXT); // a new process, with the session resumed
+    assert.strictEqual(worker.delegation.status, 'running');
+    assert.strictEqual(worker.delegation.runs, 2);
+    assert.strictEqual(worker.delegation.resumeAt, undefined);
+    assert.strictEqual(worker.delegation.autoResumes, 1);
+    FakeProvider.of(worker.id).endTurn('tudo feito');
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), /· codex · completed\] L\ntudo feito/);
+    assert.strictEqual(worker.delegation.autoResumes, undefined);
+    await env.sm.disposeAll();
+  });
+
+  await test('stop cancels the automatic resume; without a reset time there is none', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'L' });
+    FakeProvider.of(worker.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 1000 } });
+    const r = await env.call(parent.id, 'stop', { task: worker.delegation.taskId });
+    assert.match(r.text, /Canceled the automatic resume/);
+    assert.strictEqual(worker.delegation.resumeAt, undefined);
+    const sent = texts(worker.id).length;
+    await env.clock.advance(10 * 60 * 1000);
+    assert.strictEqual(texts(worker.id).length, sent);
+    assert.strictEqual(worker.delegation.status, 'limit');
+    // The coordinator can still resume it by hand.
+    const m = await env.call(parent.id, 'message', { to: worker.delegation.taskId, text: 'continue' });
+    assert.match(m.text, /resumes with its whole context/);
+    assert.strictEqual(worker.delegation.status, 'running');
+
+    const other = await delegate(env, parent, { title: 'M' });
+    FakeProvider.of(other.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: null } });
+    assert.strictEqual(other.delegation.resumeAt, undefined);
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), /M\nThe turn was refused[\s\S]*The reset time is unknown, so it is not resumed on its own/);
+    await env.sm.disposeAll();
+  });
+
+  await test('the user canceling the resume in the app tells the coordinator', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'L' });
+    FakeProvider.of(worker.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 1000 } });
+    await env.clock.advance(1500);
+    assert.strictEqual(await env.orch.userStop(worker.id), true);
+    assert.strictEqual(worker.delegation.resumeAt, undefined);
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), /stopped by the user\] L\nThe user canceled the automatic resume/);
+    assert.strictEqual(await env.orch.userStop(worker.id), false);
+    await env.sm.disposeAll();
+  });
+
+  await test('the user continuing a limited worker in its own chat cancels the automatic resume', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'L' });
+    FakeProvider.of(worker.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 1000 } });
+    await env.clock.advance(1500);
+    await env.sm.send(worker.id, 'continua');
+    await env.clock.advance(0);
+    assert.strictEqual(worker.delegation.resumeAt, undefined);
+    FakeProvider.of(worker.id).endTurn('ok');
+    await env.clock.advance(10 * 60 * 1000);
+    assert.ok(!texts(worker.id).includes(RESUME_TEXT));
+    await env.sm.disposeAll();
+  });
+
+  await test('a coordinator out of quota: reports are held as pending and join its next turn', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const a = await delegate(env, parent, { title: 'A' });
+    const b = await delegate(env, parent, { title: 'B' });
+    FakeProvider.of(a.id).endTurn('resultado A');
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id)[0], /completed\] A\nresultado A/);
+    // The turn the report opened is refused by the coordinator's own limit.
+    FakeProvider.of(parent.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 3600e3 } });
+    await env.clock.advance(0);
+    assert.strictEqual(a.delegation.deliveredAt, null);
+    // A report that ends meanwhile is not sent (it would be refused too).
+    FakeProvider.of(b.id).endTurn('resultado B');
+    await env.clock.advance(1500);
+    assert.strictEqual(texts(parent.id).length, 1);
+    assert.strictEqual(b.delegation.deliveredAt, null);
+    // Its next turn (the user's here; or its automatic resume) brings both.
+    await env.sm.send(parent.id, 'e aí?');
+    await env.clock.advance(1500);
+    const got = texts(parent.id);
+    assert.strictEqual(got[1], 'e aí?');
+    assert.strictEqual(got.length, 3);
+    assert.match(got[2], /completed\] A\nresultado A/);
+    assert.match(got[2], /completed\] B\nresultado B/);
+    assert.ok(a.delegation.deliveredAt > 0 && b.delegation.deliveredAt > 0);
+    await env.sm.disposeAll();
+  });
+
+  await test('after MAX_AUTO_RESUMES limits in a row the worker is not resumed on its own again', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'L' });
+    for (let i = 0; i < MAX_AUTO_RESUMES; i++) {
+      FakeProvider.of(worker.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 1000 } });
+      assert.ok(worker.delegation.resumeAt, `resume ${i + 1}`);
+      await env.clock.advance(2 * 60 * 1000);
+      assert.strictEqual(worker.delegation.status, 'running');
+    }
+    FakeProvider.of(worker.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: env.clock.now() + 1000 } });
+    assert.strictEqual(worker.delegation.resumeAt, undefined);
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), new RegExp(`resumed on its own ${MAX_AUTO_RESUMES} times`));
+    await env.sm.disposeAll();
+  });
+
+  await test('an automatic resume survives a restart and runs a little after startup', async () => {
+    FakeProvider.reset();
+    const first = setup({ userData: fs.mkdtempSync(path.join(tmp, 'u-')) });
+    const parent = first.coordinator();
+    const a = await delegate(first, parent, { title: 'A' });
+    FakeProvider.of(a.id).endTurn(null, { isError: true, error: 'limit', limitReached: { resetsAt: first.clock.now() + 1000 } });
+    await first.clock.advance(1500);
+    first.orch.dispose();
+    await first.sm.disposeAll();
+    await tick(50);
+    FakeProvider.reset();
+    const env = setup({ userData: first.dir });
+    env.orch.reconcile();
+    const a2 = env.sm.metas.get(a.id);
+    assert.ok(a2.delegation.resumeAt);
+    assert.strictEqual(FakeProvider.instances.length, 0);
+    await env.clock.advance(2 * 60 * 1000);
+    assert.strictEqual(a2.delegation.status, 'running');
+    assert.strictEqual(texts(a.id).pop(), RESUME_TEXT);
     await env.sm.disposeAll();
   });
 

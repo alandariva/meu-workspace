@@ -1,7 +1,9 @@
 'use strict';
-// Delegation between agents. A coordinator (a Claude or Codex session) starts workers (sessions of
-// any installed CLI) through the agents MCP server (src/main/mcp/agents-mcp.js, POST /v1/agents on
-// the UI bridge), talks to them, and gets their reports without polling:
+// Delegation between agents. A coordinator (a Claude, Codex or API session) starts workers —
+// sessions of any installed CLI, or of a configured API agent (`api`, or `api:<agentId>` for a
+// specific one) — through the agents MCP server (src/main/mcp/agents-mcp.js, POST /v1/agents on
+// the UI bridge; API sessions run on pi, which connects it like the CLIs do), talks to them, and
+// gets their reports without polling:
 //
 //   delegate -> a new session (SessionManager.create) with meta.delegation, its first prompt sent
 //               in the background; the tool answers at once with the task id
@@ -10,6 +12,10 @@
 //               (idle: a new turn; busy: steer; else when its turn ends)
 //   message  -> coordinator to worker (resumes a finished one, D7) or worker to coordinator
 //   status / stop
+//   coordinator out of quota -> reports handed over in a refused turn are pending again and nothing
+//               is sent until its next turn starts (the user's, or its own automatic resume)
+//   usage limit -> the worker ends as 'limit' and, when the reset time is known, resumes on its
+//               own after it (delegation.resumeAt); stop cancels that, message resumes at once
 //
 // The only durable state is meta.delegation of each worker (persisted with the session): the link
 // to the coordinator, the status and the last report with whether it was delivered. Everything
@@ -19,10 +25,12 @@
 const crypto = require('crypto');
 const { AGENTS_MCP_SCRIPT } = require('./ui-bridge');
 const { ALL_TOOLS } = require('./mcp/agents-mcp');
+const { KINDS } = require('./providers/api/catalog'); // which API agent kinds need a key
 
 const ACTIVE = new Set(['starting', 'running', 'waiting']);
-// CLIs whose sessions can run the agents MCP server (as coordinators, or as workers to reach theirs).
-const MCP_CLIS = new Set(['claude', 'codex']);
+// Providers whose sessions can run the agents MCP server (as coordinators, or as workers to reach
+// theirs). 'api' is pi (providers/api), which connects MCP servers like the CLIs.
+const MCP_CLIS = new Set(['claude', 'codex', 'api']);
 const CLIS = ['claude', 'codex', 'gemini'];
 const REPORT_CAP = 6000;
 const MAX_WORKERS = 8;
@@ -31,7 +39,14 @@ const DEFAULTS = {
   batchMs: 1500,              // reports to one coordinator within this window go as one message
   waitNoticeMs: 60 * 1000,    // a worker waiting this long for the user is reported (once per wait)
   idleStopMs: 10 * 60 * 1000, // a worker's process is closed this long after its report was delivered
+  resumeGraceMs: 60 * 1000,   // a worker stopped by a usage limit resumes this long after the reset
+  resumeRetryMs: 5 * 60 * 1000, // an automatic resume that cannot start yet (worker cap, busy) is tried again
 };
+// Automatic resumes in a row that hit the limit again before the worker gives up resuming on its own.
+const MAX_AUTO_RESUMES = 3;
+// setTimeout fires at once past ~24.8 days: long waits are armed in steps.
+const MAX_TIMER_MS = 6 * 60 * 60 * 1000;
+const RESUME_TEXT = '[from app] The usage limit has reset. Continue your task where you left off; your final message is your report to the coordinator, as before.';
 
 const PREAMBLE = [
   'You are a worker agent started by another agent (the coordinator), which cannot see this conversation.',
@@ -83,9 +98,13 @@ function clip(text, taskId) {
   return `${t.slice(0, REPORT_CAP)}\n(truncated: call status with task="${taskId}" and full=true for the whole text)`;
 }
 
-/** One CLI's models for the "models" tool: "id (efforts: a, b)", the default first. */
-function modelLines(agent, list) {
-  if (!list || !list.length) return `${agent}: the CLI did not report its models; omit "model" to use its default.`;
+/** One agent's models for the "models" tool: "id (efforts: a, b)", the default first. */
+function modelLines(agent, list, fallbackModel) {
+  if (!list || !list.length) {
+    return fallbackModel
+      ? `${agent}: default model is ${fallbackModel} (omit "model" to use it; other ids the endpoint serves are accepted as given).`
+      : `${agent}: the CLI did not report its models; omit "model" to use its default.`;
+  }
   const rows = list.map((m) => {
     const notes = [m.isDefault ? 'default' : '', m.resolved && m.resolved !== m.id ? `= ${m.resolved}` : '', m.efforts.length ? `efforts: ${m.efforts.join(", ")}` : ''].filter(Boolean).join('; ');
     return `  ${m.id}${notes ? ` (${notes})` : ""}`;
@@ -124,6 +143,9 @@ function closest(name, list) {
  * as given). Resolves { model, effort } with the CLI's own spelling of the id, or { error }.
  */
 function pickModel(agent, list, model, effort) {
+  // API agents have no effort levels of their own and accept any model id their endpoint
+  // serves; the list from listModels is advisory there (see pickApiModel).
+  if (agent === 'api') return pickApiModel(list, model, effort);
   const wantModel = typeof model === 'string' && model.trim() ? model.trim() : '';
   const wantEffort = typeof effort === 'string' && effort.trim() ? effort.trim().toLowerCase() : '';
   if (!list || !list.length) return { model: wantModel, effort: wantEffort };
@@ -143,13 +165,44 @@ function pickModel(agent, list, model, effort) {
   return { model: entry && entry.id !== 'default' ? entry.id : '', effort: wantEffort === 'default' ? '' : wantEffort };
 }
 
-/** The hint each CLI gets in its instructions (Claude Code keeps MCP tools behind ToolSearch). */
-function hintFor(worker, provider, agents = CLIS) {
+/**
+ * An API worker's model: unlike a CLI, an API endpoint serves whatever ids it serves and the
+ * app only knows the list opportunistically (the agent's configured default, plus what running
+ * sessions reported, per agent) — so an unknown id is NOT refused here, it is taken as given
+ * and the worker's first turn surfaces any real error. A known list only fixes the casing of
+ * an exact match. Effort is dropped (API agents have none).
+ */
+function pickApiModel(list, model, effort) {
+  const wantModel = typeof model === 'string' && model.trim() ? model.trim() : '';
+  if (!wantModel || wantModel.toLowerCase() === 'default') return { model: '', effort: '' };
+  // Only the casing is fixed, never the id: a near match ("gpt-5.5" vs "gpt-5.5-mini") is
+  // another model, and swapping it silently would run the worker on what was not asked for.
+  if (Array.isArray(list) && list.length) {
+    const low = wantModel.toLowerCase();
+    const exact = list.find((m) => String(m.id).toLowerCase() === low);
+    if (exact) return { model: exact.id === 'default' ? '' : exact.id, effort: '' };
+  }
+  return { model: wantModel, effort: '' };
+}
+
+/**
+ * The hint each session gets in its instructions (Claude Code keeps MCP tools behind ToolSearch).
+ * `agents` entries are the delegate targets:
+ * CLI ids, plus `api` (and `api:<agentId>` forms) when API agents are configured; `apiNames`
+ * maps an agent id to its display name, so the model sees "OpenRouter (api:<id>)", not a bare id.
+ */
+function hintFor(worker, provider, agents = CLIS, apiNames = {}) {
   const load = provider === 'claude' ? ' (load them with ToolSearch)' : '';
-  const names = agents.map((a) => a[0].toUpperCase() + a.slice(1)).join(', ') || 'none installed';
+  const via = 'agents MCP';
+  const label = (a) => {
+    if (a === 'api') return 'API agents';
+    if (a.startsWith('api:')) { const n = apiNames[a.slice(4)]; return n ? `${n} (${a})` : a; }
+    return a[0].toUpperCase() + a.slice(1);
+  };
+  const names = agents.map(label).join(', ') || 'none installed';
   return worker
-    ? `You are a worker agent started by another agent (your coordinator); your final message of each turn is your report to it. To ask it something you cannot proceed without, use the agents MCP tool "message" with to="parent"${load} and end your turn.`
-    : `The agents MCP tools (delegate, message, status, stop, models)${load} start other agents (${names}) as workers on self-contained tasks; their reports arrive on their own as messages starting with "[agent". Each worker uses the user's subscription quota: delegate only when it pays off.`;
+    ? `You are a worker agent started by another agent (your coordinator); your final message of each turn is your report to it. To ask it something you cannot proceed without, use the ${via} "message" tool with to="parent"${load} and end your turn.`
+    : `The ${via} tools (delegate, message, status, stop, models)${load} start other agents (${names}) as workers on self-contained tasks; their reports arrive on their own as messages starting with "[agent". Each worker runs on the user's own credentials (subscription quota for CLIs, API key billing for API agents): delegate only when it pays off.`;
 }
 
 class Orchestrator {
@@ -161,16 +214,19 @@ class Orchestrator {
    * @param {(o: { cwd: string, branch: string }) => Promise<object>} [o.createWorktree]  git-worktree.js create()
    * @param {(wt: object) => Promise<void>} [o.discardWorktree]
    * @param {() => string[] | Promise<string[]>} [o.availableAgents]  the CLIs installed
+   * @param {() => Array<{id: string, name: string, model?: string}> | Promise<...>} [o.apiAgents]  the configured API agents (delegate targets `api` / `api:<id>`)
    * @param {{ get: (provider: string) => Promise<object[]|null>, note: (provider: string, models: object[]) => void }} [o.models]  model-catalog.js
    * @param {{ now: () => number, setTimeout: Function, clearTimeout: Function }} [o.clock]
    * @param {Partial<typeof DEFAULTS>} [o.options]
    */
-  constructor({ sessions, uiBridge, getSettings, createWorktree, discardWorktree, availableAgents, models, clock, options }) {
+  constructor({ sessions, uiBridge, getSettings, createWorktree, discardWorktree, availableAgents, apiAgents, models, clock, options }) {
     this.sessions = sessions;
     this.uiBridge = uiBridge || null;
     this.getSettings = getSettings || (() => ({}));
     this.createWorktree = createWorktree || null;
     this.discardWorktree = discardWorktree || (async () => {});
+    // The configured API agents (api-agents.js views): delegate targets `api` / `api:<id>`.
+    this.apiAgentList = apiAgents || (async () => []);
     this.availableAgents = availableAgents || (() => CLIS);
     this.models = models || null; // what each CLI offers to the account; null: models are not checked
     this.clock = clock || { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) };
@@ -178,6 +234,12 @@ class Orchestrator {
     this.live = new Map();         // worker id -> what is known of its current turn (track())
     this.outbox = new Map();       // coordinator id -> { items: [{ workerId, text, report }], timer }
     this.pendingReady = new Set(); // coordinators with reports to hand over once they are ready and idle
+    // Coordinators whose last turn was refused by the usage limit: nothing is sent to them (it would
+    // only be refused again) until their next turn starts — the user's, or the app's automatic
+    // "continue" when the session has that option on. Reports stay pending (deliveredAt null).
+    this.limited = new Set();
+    this.deferred = new Map();     // coordinator id -> messages (not reports) held while it is limited
+    this.sentInTurn = new Map();   // coordinator id -> outbox items handed over since its last turn ended
     this.disposed = false;         // the app is closing: events and tools are ignored
     if (this.uiBridge) this.uiBridge.route('/v1/agents', (body) => this.onTool(body));
     sessions.eventListener = (id, ev) => this.onEvent(id, ev);
@@ -199,22 +261,93 @@ class Orchestrator {
   }
 
   /**
-   * How this session's CLI spawns the agents MCP server (SessionManager.ensureProvider), or null:
-   * delegation off, a CLI without MCP, or no bridge. Coordinators get the four tools, workers
-   * only `message` (depth 1, D9).
+   * The configured API agents that can run a worker, best-effort (a broken getter means no API
+   * targets). An agent whose kind needs a key and has none is left out: offered, it would only
+   * fail on the worker's first turn.
+   */
+  async apiAgentsList() {
+    try {
+      const list = await this.apiAgentList();
+      return (Array.isArray(list) ? list : []).filter((a) => a && a.id && (a.hasKey || KINDS[a.kind]?.needsKey === false));
+    } catch { return []; }
+  }
+
+  /**
+   * Every delegate target this coordinator may name: the installed CLIs, then `api` when any
+   * API agent exists, then one `api:<agentId>` per configured agent (named by its display name
+   * in hints). The plain `api` form resolves to the coordinator's own API agent when it has one.
+   */
+  async targets() {
+    const clis = await this.agents();
+    const apiAgents = await this.apiAgentsList();
+    const out = [...clis];
+    if (apiAgents.length) {
+      out.push('api');
+      for (const a of apiAgents) out.push(`api:${a.id}`);
+    }
+    return { clis, apiAgents, all: out };
+  }
+
+  /**
+   * Resolves a delegate `agent` argument to the session to create: { provider, agentId? } for a
+   * CLI or an API agent, or { error } naming what is available. `api` alone means "an API
+   * agent": the coordinator's own when it is one, else the only configured one, else the first.
+   */
+  async resolveTarget(raw, parent) {
+    const wanted = String(raw || '').trim().toLowerCase();
+    const { clis, apiAgents } = await this.targets();
+    const avail = [...clis, ...(apiAgents.length ? ['api', ...apiAgents.map((a) => `api:${a.id}`)] : [])];
+    const failIt = () => ({ error: `agent "${String(raw || '')}" is not available. Available: ${avail.join(', ') || 'none'}. For API agents use agent="api" (your own, if you are one) or "api:<agentId>"; the models tool lists their models.` });
+    if (!wanted) return failIt();
+    if (CLIS.includes(wanted)) return clis.includes(wanted) ? { provider: wanted } : failIt();
+    if (wanted === 'api' || wanted.startsWith('api:')) {
+      if (!apiAgents.length) return failIt();
+      if (wanted === 'api:') return failIt();
+      let chosen = null;
+      if (wanted === 'api') {
+        if (parent.provider === 'api' && parent.agentId) chosen = apiAgents.find((a) => a.id === parent.agentId) || null;
+        chosen = chosen || apiAgents[0];
+      } else {
+        const id = wanted.slice(4);
+        chosen = apiAgents.find((a) => a.id === id) || apiAgents.find((a) => String(a.name || '').toLowerCase() === id) || null;
+        if (!chosen) return failIt();
+      }
+      return { provider: 'api', agentId: chosen.id, agentRecord: chosen };
+    }
+    return failIt();
+  }
+
+  /**
+   * What this session may delegate: the tool names, the targets and the worker cap. Null when
+   * delegation is off for this session, or the provider cannot use the tools at all (Gemini has
+   * no MCP). Coordinators get the five tools, workers only `message` (depth 1, D9).
+   */
+  async agentsOffer(id) {
+    const meta = this.sessions.metas.get(id);
+    const cfg = this.config();
+    if (!meta || !cfg.enabled) return null;
+    if (!MCP_CLIS.has(meta.provider)) return null;
+    const worker = !!meta.delegation;
+    const tools = worker ? ['message'] : [...ALL_TOOLS];
+    const { all: agents, apiAgents } = await this.targets();
+    const apiNames = Object.fromEntries(apiAgents.map((a) => [a.id, a.name || a.id]));
+    return { worker, tools, agents, maxWorkers: cfg.maxWorkers, hint: hintFor(worker, meta.provider, agents, apiNames) };
+  }
+
+  /**
+   * How this session's CLI (or pi, for API sessions) spawns the agents MCP server
+   * (SessionManager.ensureProvider), or null: delegation off, a provider without MCP, or no bridge.
    */
   async agentsServerSpec(id) {
     const meta = this.sessions.metas.get(id);
-    const cfg = this.config();
-    if (!meta || !this.uiBridge || !cfg.enabled || !MCP_CLIS.has(meta.provider)) return null;
-    const worker = !!meta.delegation;
-    const tools = worker ? ['message'] : ALL_TOOLS;
-    const agents = await this.agents();
+    if (!meta || !this.uiBridge || !MCP_CLIS.has(meta.provider)) return null;
+    const offer = await this.agentsOffer(id);
+    if (!offer) return null;
     await this.uiBridge.start();
     const spec = this.uiBridge.mcpServerSpec(id, AGENTS_MCP_SCRIPT, {
-      MW_AGENTS_TOOLS: tools.join(','), MW_AGENTS_AGENTS: agents.join(','), MW_AGENTS_MAX: String(cfg.maxWorkers),
+      MW_AGENTS_TOOLS: offer.tools.join(','), MW_AGENTS_AGENTS: offer.agents.join(','), MW_AGENTS_MAX: String(offer.maxWorkers),
     });
-    return { ...spec, tools, hint: hintFor(worker, meta.provider, agents) };
+    return { ...spec, tools: offer.tools, hint: offer.hint };
   }
 
   // ---- lookups --------------------------------------------------------------------------------
@@ -239,7 +372,7 @@ class Orchestrator {
   track(id) {
     let w = this.live.get(id);
     if (!w) {
-      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null };
+      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null, resumeTimer: null };
       this.live.set(id, w);
     }
     return w;
@@ -305,15 +438,15 @@ class Orchestrator {
     if (parent.delegation) return fail('workers cannot delegate (depth limit 1). If you need more help, ask your coordinator with message(to="parent").');
     const cfg = this.config();
     if (!cfg.enabled) return fail('delegation between agents is turned off in the app settings.');
-    const agent = String(args.agent || '').trim().toLowerCase();
-    const agents = await this.agents();
-    if (!agents.includes(agent)) return fail(`agent "${agent}" is not available. Installed: ${agents.join(', ') || 'none'}.`);
+    const target = await this.resolveTarget(args.agent, parent);
+    if (target.error) return fail(target.error);
+    const agent = target.provider;
     const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
     if (!prompt) return fail('prompt is required: the whole task, self-contained.');
     if (args.workspace !== undefined && args.workspace !== 'shared' && args.workspace !== 'worktree') return fail('workspace must be "shared" or "worktree".');
-    // Checked against what the CLI offers to this account, so a wrong name fails here, with the
-    // valid ones, instead of in the worker's first turn.
-    const picked = pickModel(agent, await this.modelsOf(agent), args.model, args.effort);
+    // Checked against what the target offers, so a wrong CLI model name fails here, with the
+    // valid ones, instead of in the worker's first turn. API workers take the model as given.
+    const picked = pickModel(agent, await this.modelsOf(target.agentId ? `api:${target.agentId}` : agent), args.model, args.effort);
     if (picked.error) return fail(picked.error);
     // Model and effort go to the CLI as arguments: names only.
     for (const k of ['model', 'effort']) {
@@ -343,7 +476,8 @@ class Orchestrator {
     let meta;
     try {
       meta = this.sessions.create({
-        provider: agent, cwd: wt ? wt.cwd : parent.cwd, title,
+        provider: agent, ...(target.agentId ? { agentId: target.agentId } : {}),
+        cwd: wt ? wt.cwd : parent.cwd, title,
         model: picked.model || undefined, effort: picked.effort || undefined,
         permissionMode: parent.permissionMode, // D10: the worker asks the user as its coordinator would
         ...(wt ? { worktree: { path: wt.path, branch: wt.branch, base: wt.base, newBranch: wt.newBranch, repo: wt.repo, from: parent.worktree?.from || parent.cwd, createdAt: now } } : {}),
@@ -358,7 +492,8 @@ class Orchestrator {
     // In the background: the CLI may take seconds to start, the coordinator goes on meanwhile.
     void this.run(meta, `${PREAMBLE}\n${prompt}`, parent);
     return ok(JSON.stringify({
-      task: taskId, agent, status: 'started', ...(wt ? { workspace: 'worktree', branch: wt.branch, path: wt.cwd } : {}),
+      task: taskId, agent, ...(target.agentId ? { agentId: target.agentId, agentName: target.agentRecord?.name } : {}),
+      status: 'started', ...(wt ? { workspace: 'worktree', branch: wt.branch, path: wt.cwd } : {}),
       note: `Do not poll: the report arrives as a message starting with "[agent ${taskId}".`,
     }));
   }
@@ -400,7 +535,8 @@ class Orchestrator {
     this.clearIdle(w);
     if (resuming) {
       w.stop = null;
-      this.update(worker, { runs: (d.runs || 0) + 1, status: 'running', note: undefined, startedAt: this.clock.now() });
+      this.clearResume(w);
+      this.update(worker, { runs: (d.runs || 0) + 1, status: 'running', note: undefined, resumeAt: undefined, autoResumes: undefined, startedAt: this.clock.now() });
     }
     void this.run(worker, `[from coordinator] ${text}`, caller);
     return ok(resuming
@@ -415,12 +551,28 @@ class Orchestrator {
 
   async listModels(caller, args) {
     if (caller.delegation) return fail('workers cannot delegate (depth limit 1).');
-    const agents = await this.agents();
+    const { clis, apiAgents, all } = await this.targets();
     const asked = String(args.agent || '').trim().toLowerCase();
-    if (asked && !agents.includes(asked)) return fail(`agent "${asked}" is not available. Installed: ${agents.join(', ') || 'none'}.`);
     const out = [];
-    for (const a of asked ? [asked] : agents) out.push(modelLines(a, await this.modelsOf(a)));
-    return ok(out.join('\n\n') || 'No agent is installed.');
+    if (!asked) {
+      for (const a of clis) out.push(modelLines(a, await this.modelsOf(a)));
+      if (apiAgents.length) {
+        out.push(`api: API agents (${apiAgents.map((a) => a.name).join(', ')}). Use agent="api:<agentId>" with delegate; omit "model" for the agent's default.`);
+        for (const a of apiAgents) out.push(modelLines(`api:${a.id}`, await this.modelsOf(`api:${a.id}`), a.model || undefined));
+      }
+      return ok(out.join('\n\n') || 'No agent is installed.');
+    }
+    if (CLIS.includes(asked)) {
+      if (!clis.includes(asked)) return fail(`agent "${asked}" is not available. Installed: ${clis.join(', ') || 'none'}.`);
+      return ok(modelLines(asked, await this.modelsOf(asked)));
+    }
+    if (asked === 'api' || asked.startsWith('api:')) {
+      if (!apiAgents.length) return fail(`agent "${asked}" is not available. No API agent is configured.`);
+      const resolved = await this.resolveTarget(asked, caller);
+      if (resolved.error) return fail(resolved.error);
+      return ok(modelLines(`api:${resolved.agentId}`, await this.modelsOf(`api:${resolved.agentId}`), resolved.agentRecord?.model || undefined));
+    }
+    return fail(`agent "${asked}" is not available. Available: ${all.join(', ') || 'none'}.`);
   }
 
   status(caller, args) {
@@ -432,7 +584,8 @@ class Orchestrator {
       return ok(list.map((m) => {
         const d = m.delegation;
         const pending = d.deliveredAt === null ? ' (report not delivered yet)' : '';
-        return `${d.taskId} · ${m.provider} · ${d.status}${pending} · ${m.title} · ${age(now - d.createdAt)}`;
+        const resume = d.resumeAt ? ` (resumes on its own at ${localTime(d.resumeAt)})` : '';
+        return `${d.taskId} · ${m.provider} · ${d.status}${resume}${pending} · ${m.title} · ${age(now - d.createdAt)}`;
       }).join('\n'));
     }
     const worker = this.findWorker(caller.id, args.task);
@@ -444,6 +597,7 @@ class Orchestrator {
       `title: ${worker.title}`,
     ];
     if (d.note) lines.push(`note: ${d.note}`);
+    if (d.resumeAt) lines.push(`resumes on its own at ${localTime(d.resumeAt)} (stop cancels it; message resumes it now)`);
     if (d.result) {
       const t = args.full === true ? d.result.text : clip(d.result.text, d.taskId);
       lines.push(`last report (${age(now - d.result.at)} ago${d.result.isError ? ', error' : ''}):`, t);
@@ -456,7 +610,13 @@ class Orchestrator {
     const worker = this.findWorker(caller.id, args.task);
     if (!worker) return fail(this.unknownTask(caller.id, args.task));
     const d = worker.delegation;
-    if (!ACTIVE.has(d.status)) return ok(`Worker ${d.taskId} is not running (${d.status}). Nothing to stop.`);
+    if (!ACTIVE.has(d.status)) {
+      if (d.resumeAt) {
+        this.cancelResume(worker, 'automatic resume canceled by the coordinator');
+        return ok(`Canceled the automatic resume of worker ${d.taskId}. It stays stopped at the usage limit with its whole context; resume it later with message.`);
+      }
+      return ok(`Worker ${d.taskId} is not running (${d.status}). Nothing to stop.`);
+    }
     await this.halt(worker, 'coordinator');
     return ok(`Stopping worker ${d.taskId}. It can be resumed later with message.`);
   }
@@ -465,7 +625,16 @@ class Orchestrator {
   async userStop(id) {
     const worker = this.sessions.metas.get(id);
     if (!worker?.delegation) throw new Error('Esta sessão não foi delegada por outro agente.');
-    if (!ACTIVE.has(worker.delegation.status)) return false;
+    if (!ACTIVE.has(worker.delegation.status)) {
+      if (!worker.delegation.resumeAt) return false;
+      // Waiting to resume after a usage limit: the user cancels it and the coordinator is told.
+      this.cancelResume(worker, 'automatic resume canceled by the user');
+      const parentId = worker.delegation.parentId;
+      if (parentId && this.sessions.metas.has(parentId)) {
+        this.enqueue(parentId, worker, `${this.header(worker, HEADER_STATE.stopped)}\nThe user canceled the automatic resume after the usage limit. Its task is not finished; it resumes only if you send it a message.`, false);
+      }
+      return true;
+    }
     await this.halt(worker, 'user');
     return true;
   }
@@ -492,16 +661,38 @@ class Orchestrator {
       return `${this.header(meta, HEADER_STATE.interrupted)}\nThe app was closed while this worker was running; its turn did not finish. Send it a message to resume it.`;
     }
     const state = d.status === 'limit' && d.note ? `${HEADER_STATE.limit}, ${d.note}` : HEADER_STATE[d.status] || d.status;
-    return `${this.header(meta, state)}\n${clip(d.result?.text || '', d.taskId)}`;
+    const next = d.status === 'limit' ? `\n\n${this.limitNext(meta)}` : '';
+    return `${this.header(meta, state)}\n${clip(d.result?.text || '', d.taskId)}${next}`;
+  }
+
+  /** What happens next to a worker stopped by a usage limit, for its coordinator. */
+  limitNext(meta) {
+    const d = meta.delegation;
+    if (d.resumeAt) {
+      return `Its task is not finished. It resumes on its own at ${localTime(d.resumeAt)} with its whole context, and its report arrives as usual. To cancel that, call stop with task="${d.taskId}"; to resume it now or with other instructions, use message.`;
+    }
+    const why = (d.autoResumes || 0) >= MAX_AUTO_RESUMES
+      ? `It was resumed on its own ${d.autoResumes} times and hit the limit each time, so it is not resumed on its own again`
+      : d.result?.limitResetsAt ? 'It is not resumed on its own' : 'The reset time is unknown, so it is not resumed on its own';
+    return `Its task is not finished. ${why}: send it a message to resume it when the limit allows (tell the user meanwhile).`;
   }
 
   /** The run ended: the report is saved as not delivered, then handed to the coordinator. */
-  finish(meta, status, text, isError, { notify = true, note } = {}) {
+  finish(meta, status, text, isError, { notify = true, note, resumeAt, limitResetsAt } = {}) {
     const now = this.clock.now();
-    this.clearWait(this.track(meta.id));
+    const w = this.track(meta.id);
+    this.clearWait(w);
+    this.clearResume(w);
     const parentId = meta.delegation.parentId;
     const tell = notify && !!parentId && this.sessions.metas.has(parentId);
-    this.update(meta, { status, note, result: { text: String(text || ''), isError: !!isError, at: now }, deliveredAt: tell ? null : now });
+    this.update(meta, {
+      status, note, resumeAt,
+      // Counts automatic resumes in a row; any other ending starts over.
+      ...(status === 'limit' ? {} : { autoResumes: undefined }),
+      result: { text: String(text || ''), isError: !!isError, at: now, ...(limitResetsAt ? { limitResetsAt } : {}) },
+      deliveredAt: tell ? null : now,
+    });
+    if (resumeAt) this.armResume(meta);
     if (tell) this.enqueue(parentId, meta, this.reportFor(meta), true);
     else this.scheduleIdle(meta);
   }
@@ -514,6 +705,10 @@ class Orchestrator {
     // A newer report of the same worker replaces the one not sent yet.
     if (report) box.items = box.items.filter((i) => !(i.report && i.workerId === workerId));
     box.items.push({ workerId, ref: this.ref(worker), text, report });
+    this.armOutbox(parentId, box);
+  }
+
+  armOutbox(parentId, box) {
     if (!box.timer) box.timer = this.clock.setTimeout(() => { void this.flushOutbox(parentId); }, this.opts.batchMs);
   }
 
@@ -521,6 +716,12 @@ class Orchestrator {
     const box = this.outbox.get(parentId);
     if (!box || this.disposed) return;
     this.outbox.delete(parentId);
+    if (this.limited.has(parentId)) {
+      // Refused by the usage limit: reports stay pending, messages wait with them (release()).
+      const msgs = box.items.filter((i) => !i.report);
+      if (msgs.length) this.deferred.set(parentId, [...(this.deferred.get(parentId) || []), ...msgs]);
+      return;
+    }
     const parent = this.sessions.metas.get(parentId);
     if (!parent || !box.items.length) return;
     const refs = [...new Map(box.items.map((i) => [i.workerId, i.ref])).values()];
@@ -537,6 +738,7 @@ class Orchestrator {
       if (box.items.some((i) => i.report)) this.pendingReady.add(parentId);
       return;
     }
+    this.sentInTurn.set(parentId, [...(this.sentInTurn.get(parentId) || []), ...box.items]);
     for (const item of box.items) {
       if (!item.report) continue;
       const m = this.sessions.metas.get(item.workerId);
@@ -551,11 +753,52 @@ class Orchestrator {
     if (!this.sessions.metas.has(parentId)) { this.pendingReady.delete(parentId); return; }
     if (this.busy(parentId)) return; // idle only: the next 'ready' tries again
     this.pendingReady.delete(parentId);
+    if (this.limited.has(parentId)) return; // they go with its next turn (release())
+    this.queuePending(parentId);
+  }
+
+  queuePending(parentId) {
     const queued = new Set((this.outbox.get(parentId)?.items || []).filter((i) => i.report).map((i) => i.workerId));
     for (const m of this.workersOf(parentId)) {
       if (m.delegation.deliveredAt !== null || queued.has(m.id) || ACTIVE.has(m.delegation.status)) continue;
       this.enqueue(parentId, m, this.reportFor(m), true);
     }
+  }
+
+  // ---- a coordinator out of quota ---------------------------------------------------------------
+
+  /** A coordinator's turn: refused by the usage limit, what it was handed in it is pending again. */
+  onCoordinatorTurn(meta, ev) {
+    const id = meta.id;
+    if (ev.kind === 'turn.start') {
+      if (this.limited.delete(id)) this.release(id);
+      return;
+    }
+    const sent = this.sentInTurn.get(id) || [];
+    this.sentInTurn.delete(id);
+    if (!ev.limitReached) return;
+    this.limited.add(id);
+    const msgs = [];
+    for (const item of sent) {
+      if (!item.report) { msgs.push(item); continue; }
+      const m = this.sessions.metas.get(item.workerId);
+      if (m?.delegation?.parentId === id && m.delegation.result && m.delegation.deliveredAt !== null) this.update(m, { deliveredAt: null });
+    }
+    if (msgs.length) this.deferred.set(id, [...msgs, ...(this.deferred.get(id) || [])]);
+  }
+
+  /** The limited coordinator has a turn again: pending reports and held messages join it. */
+  release(parentId) {
+    if (!this.sessions.metas.has(parentId)) return;
+    const msgs = this.deferred.get(parentId) || [];
+    this.deferred.delete(parentId);
+    this.pendingReady.delete(parentId);
+    this.queuePending(parentId);
+    if (!msgs.length) return;
+    let box = this.outbox.get(parentId);
+    if (!box) { box = { items: [], timer: null }; this.outbox.set(parentId, box); }
+    box.items.push(...msgs);
+    this.armOutbox(parentId, box);
   }
 
   // ---- what happens in the sessions -----------------------------------------------------------
@@ -570,13 +813,21 @@ class Orchestrator {
     }
     const meta = this.sessions.metas.get(id);
     if (!meta) return;
+    if (!meta.delegation && (ev.kind === 'turn.start' || ev.kind === 'turn.end')) this.onCoordinatorTurn(meta, ev);
     if (ev.kind === 'status' && ev.state === 'ready' && this.pendingReady.has(id)) {
       // After the provider has finished what it does around 'ready' (it may be ending a turn).
       this.clock.setTimeout(() => { if (this.pendingReady.has(id)) this.deliverPending(id); }, 0);
     }
-    // Every CLI reports its models when it starts: the freshest list there is.
+    // Every CLI reports its models when it starts: the freshest list there is. API sessions
+    // report their own agent's endpoint, so the list is kept per agent (`api:<agentId>`): one
+    // agent's ids say nothing about another's. Their 'default' entry is the agent's own
+    // default, not a model id.
     if (ev.kind === 'info' && Array.isArray(ev.models) && this.models) {
-      try { this.models.note(meta.provider, ev.models); } catch { /* the catalog is a convenience */ }
+      const key = meta.provider === 'api' ? (meta.agentId ? `api:${meta.agentId}` : null) : meta.provider;
+      const list = meta.provider === 'api' ? ev.models.filter((m) => m && m.id !== 'default') : ev.models;
+      if (key && list.length) {
+        try { this.models.note(key, list); } catch { /* the catalog is a convenience */ }
+      }
     }
     if (meta.delegation) this.onWorkerEvent(meta, ev);
   }
@@ -590,6 +841,8 @@ class Orchestrator {
         w.blocks.clear();
         this.clearIdle(w);
         if (d.status === 'starting') this.update(meta, { status: 'running' });
+        // The user continued a worker stopped by the limit in its own chat: no automatic resume on top.
+        if (d.status === 'limit' && d.resumeAt) this.cancelResume(meta, 'automatic resume canceled: the user continued the session');
         // A stop asked while the CLI was starting (halt): the run already ended as stopped.
         if (w.stop && !ACTIVE.has(d.status)) void this.sessions.interrupt(meta.id).catch(() => {});
         return;
@@ -644,7 +897,12 @@ class Orchestrator {
     if (ev.limitReached) {
       const at = ev.limitReached.resetsAt;
       const when = at ? `resets ${localTime(at)}` : undefined;
-      return this.finish(meta, 'limit', `The turn was refused by the usage limit of the user's ${meta.provider} subscription${when ? ` (${when})` : ''}.${text ? `\n\nLast message:\n${text}` : ''}`, true, { note: when });
+      const who = meta.provider === 'api' ? 'API usage limit' : `the usage limit of the user's ${meta.provider} subscription`;
+      // Resumed on its own after the reset, unless it already hit the limit again
+      // MAX_AUTO_RESUMES times in a row or nobody waits for its report.
+      const resumeAt = at && d.parentId && (d.autoResumes || 0) < MAX_AUTO_RESUMES
+        ? Math.max(at, this.clock.now()) + this.opts.resumeGraceMs : undefined;
+      return this.finish(meta, 'limit', `The turn was refused by ${who}${when ? ` (${when})` : ''}.${text ? `\n\nLast message:\n${text}` : ''}`, true, { note: when, resumeAt, limitResetsAt: at || undefined });
     }
     if (stop === 'user' || /interrupt/i.test(String(ev.stopReason || ''))) {
       return this.finish(meta, 'stopped', text || '(stopped before its final message)', false);
@@ -700,6 +958,59 @@ class Orchestrator {
     w.idleTimer = null;
   }
 
+  // ---- automatic resume after a usage limit ---------------------------------------------------
+  // delegation.resumeAt (persisted) is when a worker stopped by a usage limit resumes on its own;
+  // stop (coordinator) or the app's stop button (user) cancel it, message resumes it at once.
+
+  /** Arms the resume timer of delegation.resumeAt, not before minDelay from now. */
+  armResume(meta, minDelay = 0) {
+    const w = this.track(meta.id);
+    this.clearResume(w);
+    const at = meta.delegation?.resumeAt;
+    if (!at) return;
+    const wait = Math.min(Math.max(minDelay, at - this.clock.now()), MAX_TIMER_MS);
+    w.resumeTimer = this.clock.setTimeout(() => {
+      w.resumeTimer = null;
+      if (this.clock.now() < at) { this.armResume(meta); return; }
+      void this.autoResume(meta.id);
+    }, wait);
+  }
+
+  clearResume(w) {
+    if (w.resumeTimer) this.clock.clearTimeout(w.resumeTimer);
+    w.resumeTimer = null;
+  }
+
+  cancelResume(meta, note) {
+    this.clearResume(this.track(meta.id));
+    this.update(meta, { resumeAt: undefined, note });
+  }
+
+  async autoResume(id) {
+    const meta = this.sessions.metas.get(id);
+    if (this.disposed || !meta?.delegation) return;
+    const d = meta.delegation;
+    if (d.status !== 'limit' || !d.resumeAt) return;
+    const parent = d.parentId ? this.sessions.metas.get(d.parentId) : null;
+    if (!parent) { this.update(meta, { resumeAt: undefined }); return; }
+    const cfg = this.config();
+    if (!cfg.enabled) { this.cancelResume(meta, 'not resumed: delegation is turned off'); return; }
+    // The worker cap is full, or the user is talking to the worker: tried again later.
+    if (this.activeWorkers(parent.id).length >= cfg.maxWorkers || this.busy(id)) {
+      this.update(meta, { resumeAt: this.clock.now() + this.opts.resumeRetryMs });
+      this.armResume(meta);
+      return;
+    }
+    const w = this.track(id);
+    this.clearIdle(w);
+    w.stop = null;
+    this.update(meta, {
+      status: 'running', runs: (d.runs || 0) + 1, note: 'resumed after the usage limit', resumeAt: undefined,
+      autoResumes: (d.autoResumes || 0) + 1, startedAt: this.clock.now(),
+    });
+    await this.run(meta, RESUME_TEXT, parent);
+  }
+
   // Reports held for a coordinator whose process was stopped: handed over again when it is ready.
   onDropped(id, items) {
     let again = false;
@@ -716,11 +1027,14 @@ class Orchestrator {
 
   onRemoved(id, meta) {
     const w = this.live.get(id);
-    if (w) { this.clearWait(w); this.clearIdle(w); this.live.delete(id); }
+    if (w) { this.clearWait(w); this.clearIdle(w); this.clearResume(w); this.live.delete(id); }
     const box = this.outbox.get(id);
     if (box?.timer) this.clock.clearTimeout(box.timer);
     this.outbox.delete(id);
     this.pendingReady.delete(id);
+    this.limited.delete(id);
+    this.deferred.delete(id);
+    this.sentInTurn.delete(id);
     // A coordinator deleted: its active workers stop and every worker loses the link.
     for (const m of this.workersOf(id)) {
       const active = ACTIVE.has(m.delegation.status);
@@ -728,8 +1042,9 @@ class Orchestrator {
         this.track(m.id).stop = 'coordinator';
         if (this.busy(m.id)) void this.sessions.interrupt(m.id).catch(() => {});
       }
+      this.clearResume(this.track(m.id));
       this.update(m, {
-        parentId: null,
+        parentId: null, resumeAt: undefined,
         ...(active ? { status: 'stopped', note: 'coordinator deleted' } : {}),
         ...(m.delegation.deliveredAt === null ? { deliveredAt: this.clock.now() } : {}),
       });
@@ -748,7 +1063,7 @@ class Orchestrator {
   /**
    * At startup (no CLI process runs yet): workers that were running are marked interrupted and
    * their coordinators will be told, with every report not delivered, once they are ready and idle.
-   * Nothing is started here.
+   * Nothing is started here; automatic resumes after a usage limit are armed again.
    */
   reconcile() {
     const now = this.clock.now();
@@ -757,6 +1072,7 @@ class Orchestrator {
       if (!d) continue;
       let dirty = false;
       if (d.parentId && !this.sessions.metas.has(d.parentId)) { d.parentId = null; dirty = true; }
+      if (d.resumeAt && (!d.parentId || d.status !== 'limit')) { delete d.resumeAt; dirty = true; }
       if (ACTIVE.has(d.status)) {
         Object.assign(d, { status: 'interrupted', note: 'app restarted', deliveredAt: d.parentId ? null : now, updatedAt: now });
         dirty = true;
@@ -764,15 +1080,17 @@ class Orchestrator {
       if (d.deliveredAt === null && !d.parentId) { d.deliveredAt = now; dirty = true; }
       if (d.deliveredAt === null && d.parentId) this.pendingReady.add(d.parentId);
       if (dirty) this.save(meta);
+      // A resume due while the app was closed runs a little after startup, not during it.
+      if (d.resumeAt) this.armResume(meta, this.opts.resumeGraceMs);
     }
   }
 
   dispose() {
     this.disposed = true;
-    for (const w of this.live.values()) { this.clearWait(w); this.clearIdle(w); }
+    for (const w of this.live.values()) { this.clearWait(w); this.clearIdle(w); this.clearResume(w); }
     for (const box of this.outbox.values()) if (box.timer) this.clock.clearTimeout(box.timer);
     this.outbox.clear();
   }
 }
 
-module.exports = { Orchestrator, PREAMBLE, hintFor, pickModel, closest, modelLines, slug, clip, ACTIVE, REPORT_CAP };
+module.exports = { Orchestrator, PREAMBLE, RESUME_TEXT, MAX_AUTO_RESUMES, hintFor, pickModel, closest, modelLines, slug, clip, ACTIVE, REPORT_CAP };

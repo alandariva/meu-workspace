@@ -487,6 +487,8 @@ app.whenReady().then(() => {
       const all = await getProviders();
       return Object.keys(all).filter((k) => all[k] && all[k].installed);
     },
+    // API agents are delegate targets too: agent="api" (or "api:<id>") by agent name/id.
+    apiAgents: () => apiAgents.list(),
     // The models each CLI offers to the account (asked to the CLI itself), for delegate / models.
     models: new ModelCatalog({ file: path.join(app.getPath('userData'), 'agent-models.json'), getCommandPath: commandPathFor }),
   });

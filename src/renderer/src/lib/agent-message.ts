@@ -3,6 +3,7 @@
 //   "[agent <task> · <cli> · <state>] <title>\n<body>"   a worker's report or notice (several may
 //                                                         come in one message, a blank line apart)
 //   "[from coordinator] <text>"                           the coordinator talking to a worker
+//   "[from app] <text>"                                   the app resuming a worker after a usage limit
 //   "You are a worker agent … Task:\n<prompt>"            a worker's first prompt
 // Anything else is shown whole.
 
@@ -48,6 +49,7 @@ export function parseAgentMessage(text: string): AgentMessageSection[] {
     });
   }
   if (src.startsWith('[from coordinator] ')) return [{ kind: 'coordinator', label: 'Mensagem', tone: 'info', body: src.slice('[from coordinator] '.length) }];
+  if (src.startsWith('[from app] ')) return [{ kind: 'coordinator', label: 'Retomada automática', tone: 'info', body: 'O limite de uso resetou: o agente continua a tarefa de onde parou.' }];
   const task = /^You are a worker agent started by another agent[\s\S]*?\nTask:\n/.exec(src);
   if (task) return [{ kind: 'task', label: 'Tarefa', tone: 'info', body: src.slice(task[0].length) }];
   return [{ kind: 'raw', label: 'Mensagem', tone: 'info', body: src }];

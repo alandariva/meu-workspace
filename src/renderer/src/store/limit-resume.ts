@@ -24,6 +24,8 @@ export function resumeDueAt(w: LimitWait, resumes = 0): number {
 /** The session should be continued now. */
 export function shouldResume(s: SessionState, now = Date.now()): boolean {
   const w = s.limitWait;
+  // A delegated agent with a coordinator is resumed by the orchestrator (delegation.resumeAt).
+  if (s.meta.delegation?.parentId) return false;
   if (!s.autoResume || !w || !!s.turn || s.awaitingTurn || s.limitResumes >= MAX_AUTO_RESUMES) return false;
   return now >= resumeDueAt(w, s.limitResumes);
 }

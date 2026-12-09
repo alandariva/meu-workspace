@@ -55,7 +55,7 @@ export interface SessionMeta {
 
 /**
  * 'waiting': a permission or a question to the user is pending; 'interrupted': the app closed
- * while it ran; 'limit': the turn was refused by the subscription limit.
+ * while it ran; 'limit': the turn was refused by the subscription limit (resumeAt: it resumes on its own then).
  */
 export type DelegationStatus = 'starting' | 'running' | 'waiting' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'limit';
 export interface Delegation {
@@ -76,6 +76,10 @@ export interface Delegation {
   /** null: a report not handed to the coordinator yet. */
   deliveredAt?: number | null;
   note?: string;
+  /** Stopped by a usage limit: when it resumes on its own (stop cancels it). */
+  resumeAt?: number;
+  /** Automatic resumes in a row after a usage limit. */
+  autoResumes?: number;
 }
 
 /** The agent behind a message it sent to another agent (UserItem.from). */

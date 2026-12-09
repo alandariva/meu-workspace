@@ -35,6 +35,12 @@ function When({ d, now }: { d: Delegation; now: number }) {
   return <span title={`às ${fmtClock(at)}`}>{rel === 'agora' ? 'agora' : `há ${rel}`}</span>;
 }
 
+/** A worker stopped by a usage limit that resumes on its own after the reset. */
+function ResumeAt({ d }: { d: Delegation }) {
+  if (!d.resumeAt) return null;
+  return <span className="text-info/80" title="O limite de uso reseta e o agente continua a tarefa sozinho; Parar cancela">retoma às {fmtClock(d.resumeAt)}</span>;
+}
+
 function IconButton({ title, onClick, className, children }: { title: string; onClick: () => void; className?: string; children: ReactNode }) {
   return (
     <button type="button" title={title} aria-label={title} onClick={onClick} className={cn('flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground', className)}>
@@ -58,13 +64,14 @@ function WorkerRow({ m, now }: { m: SessionMeta; now: number }) {
             <span className={st.color}>{st.label}</span>
             <span>{PROVIDER_META[m.provider]?.short || m.provider}{model ? ` · ${model}` : ''}</span>
             <When d={d} now={now} />
+            <ResumeAt d={d} />
             {d.runs > 1 && <span title="Vezes que o agente que delegou pediu trabalho a ele">{d.runs} rodadas</span>}
             {m.worktree && <span className="min-w-0 truncate text-info/80" title={m.worktree.path}>⎇ {m.worktree.branch}</span>}
           </div>
         </div>
         <IconButton title="Abrir a sessão deste agente" onClick={() => void A.selectSession(m.id)}><ExternalLink className="size-3.5" /></IconButton>
-        {active && (
-          <IconButton title="Parar (o agente que delegou é avisado)" onClick={() => void A.stopWorker(m.id)} className="text-err hover:text-err">
+        {(active || !!d.resumeAt) && (
+          <IconButton title={active ? 'Parar (o agente que delegou é avisado)' : 'Cancelar a retomada automática (o agente que delegou é avisado)'} onClick={() => void A.stopWorker(m.id)} className="text-err hover:text-err">
             <Square className="size-2.5 fill-current" />
           </IconButton>
         )}
@@ -93,10 +100,11 @@ function DelegatedBy({ meta, d, metas, now }: { meta: SessionMeta; d: Delegation
         <div className="flex flex-wrap items-center gap-x-2 px-1 text-[11px] text-muted-foreground">
           <span className={st.color}>{st.label}</span>
           <When d={d} now={now} />
+          <ResumeAt d={d} />
           <span className="font-mono" title="Como o agente que delegou chama esta tarefa">{d.taskId}</span>
-          {isDelegationActive(d.status) && (
-            <button type="button" onClick={() => void A.stopWorker(meta.id)} className="ml-auto inline-flex items-center gap-1 rounded border border-err/40 px-1.5 py-0.5 text-err hover:bg-err/10">
-              <Square className="size-2 fill-current" /> Parar
+          {(isDelegationActive(d.status) || !!d.resumeAt) && (
+            <button type="button" onClick={() => void A.stopWorker(meta.id)} title={d.resumeAt && !isDelegationActive(d.status) ? 'Cancela a retomada automática; o agente que delegou é avisado' : undefined} className="ml-auto inline-flex items-center gap-1 rounded border border-err/40 px-1.5 py-0.5 text-err hover:bg-err/10">
+              <Square className="size-2 fill-current" /> {isDelegationActive(d.status) ? 'Parar' : 'Cancelar retomada'}
             </button>
           )}
         </div>

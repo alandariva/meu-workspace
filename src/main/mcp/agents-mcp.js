@@ -1,6 +1,6 @@
 'use strict';
 // agents: a dependency-free MCP server (stdio) that lets an agent delegate work to other agents
-// (sessions of any CLI) and talk to them. It holds no logic: each tools/call is forwarded to
+// (sessions of any CLI, or of a configured API agent) and talk to them. It holds no logic: each tools/call is forwarded to
 // POST ${MW_BRIDGE_URL}/v1/agents and the app (src/main/orchestrator.js) answers with text.
 //
 // Spawned by the claude / codex CLIs like kb and workspace_ui:
@@ -17,7 +17,7 @@ const http = require('http');
 const SERVER_INFO = {
   name: 'agents',
   title: 'Agentes (Meu Workspace)',
-  description: 'Delega tarefas a outros agentes (Claude, Codex, Gemini) e recebe os relatórios deles.',
+  description: 'Delega tarefas a outros agentes (Claude, Codex, Gemini e agentes de API) e recebe os relatórios deles.',
   version: '1.0.0',
 };
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -38,7 +38,7 @@ function buildTools(env = process.env) {
       description: [
         'Start a task in a separate agent session (a worker) and return at once with its task id.',
         'The worker cannot see this conversation: write a self-contained prompt.',
-        "Each worker uses the user's subscription quota for that provider: delegate only when it pays off (parallel work, a provider the user asked for, a second opinion).",
+        "Each worker runs on the user's own credentials (subscription quota for CLIs, API key billing for API agents): delegate only when it pays off (parallel work, a provider the user asked for, a second opinion).",
         `At most ${max} active workers at a time.`,
         'Do not poll: the report arrives later as a message starting with "[agent <task>"; end your turn or keep working meanwhile.',
         'Use workspace "worktree" only when two agents will edit the same files in parallel.',
@@ -46,10 +46,10 @@ function buildTools(env = process.env) {
       inputSchema: {
         type: 'object',
         properties: {
-          agent: { type: 'string', ...(agents.length ? { enum: agents } : {}), description: `Which CLI runs the worker${agents.length ? ` (installed: ${agents.join(', ')})` : ''}.` },
+          agent: { type: 'string', ...(agents.length ? { enum: agents } : {}), description: `Which agent runs the worker: a CLI id or "api" / "api:<agentId>"${agents.length ? ` (available: ${agents.join(', ')})` : ''}.` },
           prompt: { type: 'string', description: 'The whole task, self-contained.' },
           title: { type: 'string', description: 'Short title shown to the user.' },
-          model: { type: 'string', description: 'Model id (the models tool lists them). Omit for the CLI default.' },
+          model: { type: 'string', description: "Model id (the models tool lists them). Omit for the agent's default." },
           effort: { type: 'string', description: 'Reasoning effort, from the models tool (e.g. low, medium, high). Omit for the default.' },
           workspace: { type: 'string', enum: ['shared', 'worktree'], description: 'shared (default): your folder; worktree: a git checkout of its own, on a new branch.' },
         },
@@ -59,7 +59,7 @@ function buildTools(env = process.env) {
     message: coordinator ? {
       name: 'message',
       title: 'Message a worker',
-      description: 'Send a message to one of your workers. Asynchronous: its answer arrives later as a message. A finished, failed or stopped worker resumes with its whole context and starts a new turn (counts toward the active limit).',
+      description: 'Send a message to one of your workers. Asynchronous: its answer arrives later as a message. A finished, failed, stopped or usage-limited worker resumes with its whole context and starts a new turn (counts toward the active limit).',
       inputSchema: {
         type: 'object',
         properties: { to: task, text: { type: 'string' } },
@@ -88,14 +88,14 @@ function buildTools(env = process.env) {
     models: {
       name: 'models',
       title: 'Models of an agent',
-      description: "The model ids and reasoning efforts each agent offers to the user's account, as its CLI reports them. Use it when you need a model or effort other than the default.",
+      description: "The model ids and reasoning efforts each agent offers to the user's account, as its CLI reports them (API agents: their configured defaults and any ids their sessions reported). Use it when you need a model or effort other than the default.",
       inputSchema: { type: 'object', properties: { agent: { type: 'string', ...(agents.length ? { enum: agents } : {}) } } },
       annotations: { readOnlyHint: true },
     },
     stop: {
       name: 'stop',
       title: 'Stop a worker',
-      description: "Interrupt a worker's current turn. It can be resumed later with message.",
+      description: "Interrupt a worker's current turn, or cancel the automatic resume of a worker stopped by a usage limit. It can be resumed later with message.",
       inputSchema: { type: 'object', properties: { task }, required: ['task'] },
     },
   };
