@@ -11,7 +11,7 @@ const MAX_CODE = 120_000; // larger blocks stay plain text
 
 export interface Highlighted { tokens: ThemedToken[][] }
 
-type Hl = Awaited<ReturnType<typeof import('shiki')['createHighlighter']>>;
+type Hl = Awaited<ReturnType<typeof import('shiki/core')['createHighlighterCore']>>;
 let hlPromise: Promise<{ hl: Hl; langs: Record<string, unknown> }> | null = null;
 const langLoads = new Map<string, Promise<boolean>>();
 const cache = new Map<string, Highlighted | null>();
@@ -26,9 +26,14 @@ const ALIASES: Record<string, string> = {
 function loadHighlighter() {
   if (!hlPromise) {
     hlPromise = (async () => {
-      const [shiki, engine] = await Promise.all([import('shiki'), import('shiki/engine/javascript')]);
-      const hl = await shiki.createHighlighter({ themes: Object.values(THEMES), langs: [], engine: engine.createJavaScriptRegexEngine() });
-      return { hl, langs: shiki.bundledLanguages as Record<string, unknown> };
+      // shiki/core, not 'shiki': the full bundle references the Oniguruma WASM (inlined in base64),
+      // which Windows Defender flags as Trojan:Script/ObfusScript and blocks the installer build.
+      const [core, engine, langs, light, dark] = await Promise.all([
+        import('shiki/core'), import('shiki/engine/javascript'), import('shiki/langs'),
+        import('shiki/themes/github-light-default.mjs'), import('shiki/themes/github-dark-default.mjs'),
+      ]);
+      const hl = await core.createHighlighterCore({ themes: [light.default, dark.default], langs: [], engine: engine.createJavaScriptRegexEngine() });
+      return { hl, langs: langs.bundledLanguages as Record<string, unknown> };
     })();
     hlPromise.catch(() => { hlPromise = null; });
   }
@@ -57,7 +62,7 @@ export async function highlight(code: string, rawLang: string): Promise<Highligh
       if (lang in langs) {
         if (!hl.getLoadedLanguages().includes(lang)) {
           let p = langLoads.get(lang);
-          if (!p) { p = hl.loadLanguage(lang as any).then(() => true, () => false); langLoads.set(lang, p); }
+          if (!p) { p = hl.loadLanguage(langs[lang] as any).then(() => true, () => false); langLoads.set(lang, p); }
           await p;
         }
         if (hl.getLoadedLanguages().includes(lang)) {
