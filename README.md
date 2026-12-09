@@ -10,7 +10,7 @@ Não raspa sites. O app conversa com os **CLIs oficiais**, que já estão logado
 | ChatGPT (Plus/Pro) | `codex` (Codex CLI) | `codex app-server` (JSON-RPC, o mesmo das extensões de IDE) | validado (ver [Versões validadas](#versões-validadas-dos-clis)) |
 | Google | `gemini` (Gemini CLI) | `gemini -p … --output-format stream-json` | experimental — não testado aqui (CLI não instalado) |
 
-Também dá para usar **agentes de API**: OpenAI, Anthropic ou um Ollama local, chamados diretamente com uma chave de API (cobrança por token na sua conta da API), sem CLI. Veja [Agentes de API](#agentes-de-api).
+Também dá para usar **agentes de API**: OpenAI, Anthropic ou um Ollama local, chamados diretamente com uma chave de API (cobrança por token na sua conta da API), sem CLI oficial: essas sessões rodam no harness **pi** (`@earendil-works/pi-coding-agent`). Veja [Agentes de API](#agentes-de-api).
 
 ## Instalar e rodar
 
@@ -109,7 +109,7 @@ No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI
   - Em todos os modos continuam visíveis os erros relevantes (ferramenta que falhou, erro do turno, avisos e erros), os pedidos de aprovação e as interfaces em que o agente espera uma resposta sua.
 - Mensagens durante um turno:
   - **Fila** (`Enter`): a mensagem espera o turno atual terminar e sai sozinha, uma por turno, na ordem. A fila fica acima da caixa de texto: dá para editar (clique no texto), remover, reordenar (arrastar ou setas) e enviar uma agora. Se o turno for interrompido (`Esc`) ou falhar, a fila pausa até você clicar em "Retomar". Ela é salva com a sessão.
-  - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. No Claude a mensagem é escrita no stdin do CLI durante o turno, e ele a entrega ao modelo junto com o próximo resultado de ferramenta (se o turno não chamar mais nenhuma ferramenta, ela vira um turno logo em seguida). Gemini e agentes de API não têm um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.
+  - **Enviar agora** (`Ctrl+Enter`): a mensagem entra no turno em andamento, sem cancelá-lo; o agente a vê no próximo passo. No Codex usa o `turn/steer` nativo do app-server. No Claude a mensagem é escrita no stdin do CLI durante o turno, e ele a entrega ao modelo junto com o próximo resultado de ferramenta (se o turno não chamar mais nenhuma ferramenta, ela vira um turno logo em seguida). Nos agentes de API a mensagem entra na fila de steering do pi e chega ao modelo depois das chamadas de ferramenta em andamento. O Gemini não tem um mecanismo nativo exposto para isso: lá a mensagem vai para o início da fila.
   - O chat mostra o estado na própria mensagem e registra o horário em que o CLI confirma o envio. A confirmação do Claude Code pode chegar depois que a mensagem sai da fila do CLI.
   - Com o agente parado, `Enter` e `Ctrl+Enter` simplesmente enviam.
 - Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
@@ -203,20 +203,20 @@ Para mexer nas cores:
 | Automático | `auto` | `on-request` + `workspace-write` | `auto_edit` |
 | Sem restrições ⚠ | `--dangerously-skip-permissions` | `never` + `danger-full-access` | `yolo` |
 
-Agentes de API seguem o mesmo seletor: leitura (`Read`, `LS`, `Glob`, `Grep`) sempre liberada; edições (`Write`, `Edit`) pedem permissão em "Perguntar sempre" e são liberadas em "Aceitar edições" (exceto fora da pasta da sessão); comandos (`Bash`) pedem permissão nos dois; "Modo plano" bloqueia edições e comandos; "Automático" e "Sem restrições" liberam tudo. O botão "Sempre permitir … nesta sessão" libera aquela ferramenta até o fim da sessão.
+Agentes de API seguem o mesmo seletor: leitura (`read`, `ls`, `find`, `grep`) e o `codemode` sempre liberados — cada chamada que um script do `codemode` faz passa pela mesma regra; edições (`write`, `edit`) pedem permissão em "Perguntar sempre" e são liberadas em "Aceitar edições", exceto fora da pasta da sessão, onde sempre perguntam; comandos (`bash`) pedem permissão nos dois; "Modo plano" bloqueia edições, comandos e ferramentas MCP que não se declaram somente leitura; "Automático" e "Sem restrições" liberam tudo. As ferramentas dos servidores MCP do app (`ask_user`, `kb`, `agents`) já vêm autorizadas. O botão "Sempre permitir … nesta sessão" libera aquela ferramenta até o processo do pi reiniciar (fechar o app, trocar o modelo); para edições, só dentro da pasta da sessão.
 
-## Modo de execução de ferramentas (Claude Code e Codex)
+## Modo de execução de ferramentas (Claude Code, Codex e API)
 
 Tudo nesta seção foi observado nas versões de [Versões validadas](#versões-validadas-dos-clis); com outra versão instalada o app avisa.
 
 Seletor com o ícone de chave inglesa (🔧) na barra da caixa de texto. A preferência fica salva por provedor, e cada sessão nova começa com ela, a menos que "Nova sessão" ou um [perfil](#perfis-de-sessão) peça outro modo. O modo **efetivo**, observado no próprio CLI, aparece ao lado só quando diz algo a mais que o pedido ("auto → híbrido", ou em amarelo quando difere do que foi pedido); ele está sempre no tooltip. Os detalhes ficam no inspetor, seção "Execução de ferramentas": o que foi pedido, o que foi previsto, por que mudou, o mecanismo nativo e as métricas. O seletor só mostra os modos que o agente e o modelo aceitam, e usa só mecanismos nativos dos CLIs.
 
-| Modo | Claude Code | Codex |
-|---|---|---|
-| Automático | nada é passado. Em modo `-p` o CLI fica com chamadas diretas | nada é passado: vale o `tool_mode` do modelo no catálogo (`models_cache.json`) |
-| Direto | `--settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"0"}}` | `-c features.code_mode=false -c features.code_mode_only=false`, só para modelos que não são `code_mode_only` |
-| Code Mode (híbrido) | **não existe**: com Code Mode ligado, as ferramentas não-MCP saem do nível superior | `features.code_mode=true` (modelos `code_mode`/`direct`) |
-| Somente Code Mode | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` via `--settings` (ferramenta `REPL`). Só para modelos 5.5+ ou Fable/Mythos 5.2+ | `features.code_mode` + `features.code_mode_only` (ferramenta `exec`, JavaScript num isolate V8) |
+| Modo | Claude Code | Codex | API |
+|---|---|---|---|
+| Automático | nada é passado. Em modo `-p` o CLI fica com chamadas diretas | nada é passado: vale o `tool_mode` do modelo no catálogo (`models_cache.json`) | sem `codemode`: chamadas diretas |
+| Direto | `--settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"0"}}` | `-c features.code_mode=false -c features.code_mode_only=false`, só para modelos que não são `code_mode_only` | idem Automático (sem `codemode`) |
+| Code Mode (híbrido) | **não existe**: com Code Mode ligado, as ferramentas não-MCP saem do nível superior | `features.code_mode=true` (modelos `code_mode`/`direct`) | ferramenta `codemode` do pi (JavaScript num sandbox QuickJS) ao lado das diretas |
+| Somente Code Mode | `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` via `--settings` (ferramenta `REPL`). Só para modelos 5.5+ ou Fable/Mythos 5.2+ | `features.code_mode` + `features.code_mode_only` (ferramenta `exec`, JavaScript num isolate V8) | só a ferramenta `codemode`: leitura, escrita, `bash` e MCP são chamados de dentro do script |
 
 O que foi constatado nesta máquina:
 
@@ -225,6 +225,7 @@ O que foi constatado nesta máquina:
 - **Claude Code: o modo pertence à sessão.** Retomar uma sessão de Code Mode sem ele falha. Retomar uma sessão direta pedindo Code Mode mantém a sessão direta. Por isso, numa sessão que já começou, o seletor muda só a preferência para as próximas sessões, e o inspetor avisa.
 - **Claude Code: como o modo efetivo e o agrupamento são obtidos.** O modo efetivo vem do registro `repl-mode` do transcript do CLI e das chamadas virtuais `toolu_cc_*`. O stream não mostra a chamada `REPL`. Ao vivo, as chamadas são agrupadas pela requisição do modelo que chamou o REPL. No fim do turno, o transcript dá o vínculo exato (`ranByToolUseId`), o código e a duração de cada execução.
 - **Claude Code: tentativas recusadas.** No Code Mode, o modelo às vezes tenta uma ferramenta direta e o CLI recusa ("Read is only available inside REPL"). Essas tentativas contam como chamadas diretas.
+- **API.** O modo é aplicado ao processo do pi pela extensão `codemode` (`@earendil-works/pi-codemode`), ligada pelo app ao iniciar o processo (`src/main/tool-modes/api.js`, `src/main/providers/api/pi-host.mjs`). O script JavaScript do modelo roda num sandbox QuickJS, sem `require`, sistema de arquivos ou rede, e só age por `await tools.<ferramenta>(...)`: as ferramentas da sessão, inclusive as dos servidores MCP (`tools.mcp__agents__status({})`). Cada chamada passa pelo mesmo controle de permissão das chamadas diretas e chega do pi com o id do script (`parentToolCallId`), então aparece como cartão filho da execução. O retorno do script é o que volta à conversa — o meio exploratório (loops, filtros) fica fora do contexto. Padrão: direto. Mudar o modo numa sessão reinicia o processo do pi, que retoma a conversa com as ferramentas do modo novo.
 
 Métricas por sessão e por modo efetivo, guardadas nos metadados da sessão:
 
@@ -267,10 +268,10 @@ Quando a pasta escolhida em "Nova sessão" está num repositório git, o diálog
 
 ## Delegação entre agentes
 
-Uma sessão do Claude ou do Codex pode pôr outros agentes para trabalhar: ela delega uma tarefa ao Claude, ao Codex ou ao Gemini, segue com o que estava fazendo e recebe o relatório quando ele termina. O app injeta nessas sessões o servidor MCP `agents` (`src/main/mcp/agents-mcp.js`), com as ferramentas já autorizadas; quem decide e acompanha tudo é o processo principal (`src/main/orchestrator.js`).
+Uma sessão do Claude, do Codex ou de um agente de API pode pôr outros agentes para trabalhar: ela delega uma tarefa ao Claude, ao Codex, ao Gemini **ou a um agente de API configurado** (`agent: "api"` ou `"api:<agente>"`), segue com o que estava fazendo e recebe o relatório quando ele termina. O app injeta nessas sessões o servidor MCP `agents` (`src/main/mcp/agents-mcp.js`), com as ferramentas já autorizadas; quem decide e acompanha tudo é o processo principal (`src/main/orchestrator.js`). As sessões **via API** delegam do mesmo jeito — inclusive para outras sessões de API — pelo mesmo servidor MCP `agents`, que o pi conecta com a extensão `@earendil-works/pi-mcp`.
 
 - **Ferramentas:** `delegate` (agente, tarefa, título, modelo e esforço opcionais, pasta compartilhada ou worktree), `message` (fala com um agente delegado), `status` (lista ou detalhe de um deles, com o último relatório), `stop` e `models`. A ferramenta responde na hora; o relatório chega depois, sozinho, como uma mensagem que começa com `[agent <tarefa> · <agente> · <estado>]`. O agente não precisa ficar consultando.
-- **Modelos:** `models` devolve os modelos e os níveis de esforço que cada CLI oferece à sua conta. A lista vem do próprio CLI: a que cada sessão informa ao iniciar ou, se nenhuma sessão daquele CLI rodou ainda, uma consulta rápida que não cria conversa nem gasta tokens (`src/main/model-catalog.js`; a última lista fica em `agent-models.json`). `delegate` confere o modelo e o esforço pedidos contra essa lista e recusa na hora um nome que não existe, sugerindo os mais parecidos (`6.2-terra` → `gpt-6.1-terra`) e apontando `models` para a lista completa. Sem `model`, vale o padrão do CLI.
+- **Modelos:** `models` devolve os modelos e os níveis de esforço que cada CLI oferece à sua conta. A lista vem do próprio CLI: a que cada sessão informa ao iniciar ou, se nenhuma sessão daquele CLI rodou ainda, uma consulta rápida que não cria conversa nem gasta tokens (`src/main/model-catalog.js`; a última lista fica em `agent-models.json`). `delegate` confere o modelo e o esforço pedidos contra essa lista e recusa na hora um nome que não existe, sugerindo os mais parecidos (`6.2-terra` → `gpt-6.1-terra`) e apontando `models` para a lista completa. Sem `model`, vale o padrão do CLI. Para agentes de API, `models` mostra o modelo padrão configurado (e os ids que sessões daquele agente informaram); `delegate` aceita o id como dado — um endpoint serve os ids que serve, e um erro real aparece no primeiro turno do trabalhador.
 - **Cada agente delegado é uma sessão normal:** aparece na barra lateral com um ícone de robô, logo abaixo da sessão que o criou, e pode ser aberto, acompanhado e parado como qualquer outra. Ele começa na mesma pasta e com o mesmo modo de permissão da sessão que delegou, e pede aprovações a você do mesmo jeito.
 - **Relatório:** é a última mensagem do agente no turno, sem ferramenta especial. Se a sessão que delegou estiver livre, o relatório abre um turno novo; se estiver trabalhando, entra no turno em andamento (Claude e Codex); senão espera o turno acabar. Relatórios que terminam juntos chegam numa mensagem só, e cada um é cortado em 6.000 caracteres (`status` traz o texto inteiro). No chat, essas mensagens não se parecem com as suas: ficam à esquerda, num cartão com o ícone de robô, o agente, o título da tarefa, o estado (Concluído, Falhou, Aguardando você…) e o relatório em Markdown (os longos começam recolhidos); **abrir a sessão** leva ao agente de origem. Na sessão do agente delegado, a tarefa e as mensagens de quem o criou aparecem do mesmo jeito, como "Do agente coordenador".
 - **Conversa continuada:** `message` para um agente que já terminou o retoma com todo o contexto da conversa dele, e gera outro relatório. O agente delegado só tem `message` para falar com quem o criou (por exemplo, uma pergunta sem a qual não consegue seguir); ele não pode delegar a outros.
@@ -279,25 +280,27 @@ Uma sessão do Claude ou do Codex pode pôr outros agentes para trabalhar: ela d
 - **Limite e cota:** cada sessão pode ter até 3 agentes delegados trabalhando ao mesmo tempo; além disso, `delegate` é recusado com a lista dos que estão ativos. O número (1 a 8) e a própria delegação ficam em **Configurações → Agentes**. Cada agente delegado consome a cota da assinatura do provedor dele, como uma sessão aberta por você.
 - **Worktree:** com `workspace: "worktree"`, o agente trabalha numa cópia própria do repositório, na branch `agents/<título>-<tarefa>` (ver [Sessões em worktree do git](#sessões-em-worktree-do-git)). Serve para dois agentes editarem os mesmos arquivos em paralelo; o padrão é a pasta compartilhada.
 - **Fechar e abrir o app:** agentes que estavam trabalhando ficam "Interrompidos" e nenhum CLI é iniciado sozinho. Quando você abre a sessão que delegou, ela recebe numa mensagem só o aviso das interrupções e os relatórios que ainda não tinha recebido. O processo de um agente que terminou é encerrado 10 min depois do relatório entregue e volta com a próxima mensagem.
-- O Gemini pode ser delegado, mas não delega nem fala com quem o criou (ele não recebe servidores MCP no modo headless). Os subagentes nativos dos CLIs (seção "Subagentes" do painel) continuam como antes.
+- O Gemini pode ser delegado, mas não delega nem fala com quem o criou (ele não recebe servidores MCP no modo headless). Uma sessão de API **trabalhadora** (delegada por um CLI ou por outra sessão de API) só recebe `message` ao coordenador, como os demais trabalhadores; em modo plano, `delegate` é negado. Os subagentes nativos dos CLIs (seção "Subagentes" do painel) continuam como antes.
 
 ## Agentes de API
 
-Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave:
+Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave. Essas sessões rodam no **pi** (`@earendil-works/pi-coding-agent`), um harness de agente de programação: o loop do agente, as ferramentas, a compactação de contexto, o Code Mode e o cliente MCP são os dele. Claude Code e Codex continuam com os CLIs oficiais.
 
-| Tipo | Endpoint | Chave |
+| Tipo | Como o pi fala com a API | Chave |
 |---|---|---|
-| OpenAI | `POST /v1/chat/completions` (stream). Serve também para qualquer servidor compatível: OpenRouter, LM Studio, Groq… basta trocar a URL | obrigatória |
-| Anthropic | `POST /v1/messages` (stream, pensamento adaptativo com resumo, `output_config.effort`) | obrigatória |
+| OpenAI | URL oficial: o provedor `openai` embutido do pi, com o catálogo dele (janela de contexto, preço, raciocínio). Outra URL — qualquer servidor compatível (OpenRouter, LM Studio, Groq…): `POST /chat/completions` (stream) | obrigatória |
+| Anthropic | URL oficial: o provedor `anthropic` embutido do pi. Outra URL (um proxy): `POST /v1/messages` (stream) | obrigatória |
 | Ollama | endpoint compatível com OpenAI do Ollama (`http://localhost:11434/v1`); a lista de modelos vem de `/api/tags` e a janela de contexto de `/api/show` | opcional |
 
 - **Criar:** menu **Agentes** no topo da barra lateral ("Adicionar agente de API…"), cartão "Agentes de API" na tela inicial, "Novo agente de API" no diálogo de nova sessão, ou `Ctrl+K` → "Agentes de API". Cada agente tem nome, tipo, URL (opcional), chave, modelo padrão e instruções próprias. O botão "Testar e listar modelos" confere a conexão e lista os modelos disponíveis.
-- **Chaves:** ficam criptografadas pelo cofre do sistema (`safeStorage` do Electron: DPAPI no Windows, Keychain no macOS, libsecret no Linux) e só o processo principal as lê. Elas nunca chegam à interface, aos eventos brutos nem aos logs. Sem cofre disponível (Linux sem serviço de segredos), o app avisa que a chave fica em texto puro.
-- **Como o agente trabalha:** o próprio app roda o loop: manda a conversa ao modelo, executa as ferramentas pedidas na pasta da sessão (`Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `Bash`; no Windows, `Bash` roda PowerShell), pede permissão conforme o modo e devolve os resultados, até o modelo responder sem pedir ferramentas (limite de 100 chamadas por turno). Um `AGENTS.md` ou `CLAUDE.md` na pasta entra no prompt de sistema.
-- **Transparência:** o corpo de cada requisição (com imagens trocadas pelo tamanho) e cada linha SSE recebida aparecem em Eventos brutos. Tokens de entrada, cache e saída vêm da própria API (o Ollama às vezes não informa: aí o app estima e marca como aproximado). A janela de contexto vem da API de modelos quando ela informa, senão de uma tabela de modelos conhecidos. O custo é uma **estimativa** por uma tabela de preços embutida (`src/main/providers/api/catalog.js`); modelos fora da tabela ficam sem custo, e o Ollama custa zero.
-- **Robustez:** erros 429/5xx/de rede são repetidos até 3 vezes antes da primeira saída. Se a API recusar uma opção para aquele modelo (pensamento adaptativo, esforço, `stream_options`, ferramentas), o app repete sem ela e avisa.
-- **Retomar:** a conversa no formato da API fica em `api-conversations\<id>.json`, então a sessão continua depois de reiniciar o app. Trocar o modelo na sessão vale a partir da próxima mensagem.
-- Não há servidores MCP, Remote Control nem limites de assinatura nesses agentes.
+- As **chaves de API** ficam criptografadas pelo `safeStorage` do Electron (DPAPI no Windows, Keychain no macOS e libsecret no Linux). O processo principal as lê e passa cada chave ao pi por um canal IPC separado. O pi mantém a chave em memória, fora dos arquivos de configuração, do ambiente dos subprocessos e do protocolo exibido nos eventos brutos. Sem cofre disponível, o app avisa que a chave fica em texto puro.
+- **Como funciona:** cada sessão inicia um processo do pi — o próprio executável do app rodando como Node (`src/main/providers/api/pi-host.mjs`) — e o conduz pelo protocolo RPC do pi (JSONL no stdin/stdout). Os eventos do pi viram os eventos do app (`src/main/providers/api/index.js`), então chat, inspetor, eventos brutos e logs funcionam como nas sessões dos CLIs. Ferramentas na pasta da sessão: `read`, `write`, `edit`, `ls`, `find`, `grep` e `bash` (no Windows, o `bash` usa o Git Bash; sem ele instalado, os comandos falham), mais o `codemode` conforme o [modo de execução de ferramentas](#modo-de-execução-de-ferramentas-claude-code-codex-e-api). As permissões são decididas por uma extensão do app dentro do processo do pi, que pergunta a você pela interface. Um `AGENTS.md` ou `CLAUDE.md` da pasta entra no prompt (comportamento do pi). Recursos de projeto do pi (pasta `.pi/` com extensões, skills e configurações) não são carregados, e a configuração do pi do usuário (`~/.pi`) não é usada: tudo fica em `pi\` nos dados do app.
+- **Servidores MCP:** o pi recebe os servidores do próprio app pela extensão `@earendil-works/pi-mcp`: `workspace_ui` (perguntas a você na interface), `kb` (base de conhecimento, quando ligada) e, com a delegação ligada, `agents` — veja [Delegação entre agentes](#delegação-entre-agentes). As ferramentas desses servidores já vêm autorizadas. Servidores MCP do usuário não entram.
+- **Transparência:** cada comando e evento do protocolo do pi aparece em Eventos brutos (imagens trocadas pelo tamanho). Tokens de entrada, cache e saída vêm da API, pelo pi. O custo é o que o pi calcula pelo preço do modelo: o do catálogo do pi, ou, para um modelo que o app declara (URL própria, modelo fora do catálogo), o da tabela embutida do app (`src/main/providers/api/catalog.js`); sem preço conhecido, o custo aparece como desconhecido, e o Ollama custa zero. O uso do contexto é a estimativa do pi (a mesma que decide a compactação automática).
+- **Robustez:** o pi repete sozinho erros temporários da API (cada nova tentativa aparece como aviso no chat) e compacta a conversa quando o contexto enche. Se o processo do pi cair, a próxima mensagem o inicia de novo e retoma a conversa.
+- **Mensagens no meio do turno:** `Ctrl+Enter` manda a mensagem para a fila de steering do pi; o modelo a vê depois das chamadas de ferramenta em andamento.
+- O app **retoma a conversa** salva no formato do pi em `pi\sessions\<id>\` nos dados do app. Trocar o modelo ou o modo de ferramentas reinicia o pi ao fim do turno atual, se houver. Trocar o esforço muda o nível de raciocínio na hora. Ligar ou desligar o raciocínio num modelo que o app declara também reinicia o pi. Na primeira abertura de uma sessão sem histórico no pi, o app importa a conversa original de `api-conversations\<id>.json`, preservando texto, imagens, chamadas de ferramentas e seus resultados. PDFs ficam representados por um aviso de anexo no contexto migrado. O raciocínio assinado fica no histórico original.
+- Não há Remote Control nem limites de assinatura nesses agentes.
 
 ## Skills dos agentes
 
@@ -481,9 +484,9 @@ src/main/
     claude.js          adaptador do Claude Code (stream-json + control requests)
     codex.js           adaptador do Codex (app-server JSON-RPC)
     gemini.js          adaptador do Gemini CLI (stream-json)
-    api/               agentes de API: loop do agente (index.js), Anthropic Messages (anthropic.js),
-                       OpenAI Chat Completions / Ollama (openai.js), SSE (http.js), modelos e preços
-                       (catalog.js), ferramentas locais Read/Write/Edit/LS/Glob/Grep/Bash (tools.js)
+    api/               agentes de API no pi: adaptador RPC (index.js), processo do pi com as
+                       extensões do app (pi-host.mjs), configuração da sessão (pi-config.js),
+                       modelos e preços (catalog.js, http.js)
   api-agents.js        agentes de API salvos, chaves criptografadas com safeStorage
   terminal.js          terminais integrados (node-pty)
   shell-env.js         Linux/macOS: importa o PATH do shell de login (app aberto pelo menu)
@@ -498,7 +501,11 @@ src/renderer/          interface em React (Vite; alias @ = src/renderer/src)
     lib/               formatação, projetos e ordenação, marcas de atenção e lista de Atividade, perfis de sessão, acompanhar o fim do chat (stick)
 test/
   selftest.js          reproduz saídas reais gravadas dos CLIs nos adaptadores
-  api-provider.test.js agentes de API contra servidores falsos da Anthropic e da OpenAI, ferramentas e chaves
+  api-provider.test.js agentes de API no pi contra servidores falsos da Anthropic e da OpenAI: eventos,
+                       permissões, steering, retomada, reinícios, custo e chaves
+  pi-fakes.js        servidores falsos e auxiliares compartilhados pelos testes de API (não é teste)
+  api-repl.test.js Code Mode (codemode do pi) em sessões de API: híbrido, somente código, permissões
+                       das chamadas do script e troca de modo
   bridge.test.js       ponte + servidor MCP workspace_ui
   openui-surfaces.test.mjs  formulários e aprovações renderizados em OpenUI Lang
   projects.test.mjs    projetos e ordenação
