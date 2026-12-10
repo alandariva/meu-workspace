@@ -172,5 +172,54 @@ console.log('Terminal project ownership');
   });
 }
 
+
+console.log('Subagentes na árvore (padrão recolhido e contador)');
+{
+  const { subagentCountsByProject, resolveProjectOpen, initialTreeLists, sessionSubagentCounts, delegatedChildCounts, resolveSessionOpen, initialSessionTreeLists, sessionsTreeRows } = await import('../src/renderer/src/lib/projects.js');
+  const ps = [{ id: 'a', path: app }, { id: 'b', path: api }];
+  const metas = [
+    { id: 's1', cwd: app, delegation: { parentId: 'sx', status: 'running' } },
+    { id: 's2', cwd: app, delegation: { parentId: 'sx', status: 'completed' } },
+    { id: 's3', cwd: app, delegation: { parentId: 'sx', status: 'running' }, archivedAt: 1 },
+    { id: 's4', cwd: app },
+    { id: 's5', cwd: api },
+    { id: 's6', cwd: other, delegation: { parentId: 'sx', status: 'running' } },
+  ];
+  const states = new Map([['s4', { subagents: [{ status: 'running' }, { status: 'completed' }] }], ['s5', { subagents: [{ status: 'lost' }] }]]);
+  const counts = subagentCountsByProject(ps, metas, states);
+  test('counts delegated and native subagents per project, excluding archived and orphans', () => assert.deepStrictEqual(counts.get('a'), { running: 2, total: 4, delegatedRunning: 1, delegatedTotal: 2, nativeRunning: 1, nativeTotal: 2 }));
+  test('a project with only a finished native subagent still has subagents recorded', () => assert.deepStrictEqual(counts.get('b'), { running: 0, total: 1, delegatedRunning: 0, delegatedTotal: 0, nativeRunning: 0, nativeTotal: 1 }));
+  test('states may be a plain record', () => assert.strictEqual(subagentCountsByProject(ps, metas, { s4: { subagents: [{ status: 'waiting' }] } }).get('a').nativeRunning, 1));
+  const none = subagentCountsByProject(ps, [], states);
+  test('projects without subagents count zero', () => assert.deepStrictEqual([none.get('a').total, none.get('b').total], [0, 0]));
+  test('default: a project with subagents starts collapsed, the rest open', () => assert.deepStrictEqual([resolveProjectOpen('a', counts.get('a'), [], []), resolveProjectOpen('b', counts.get('b'), [], []), resolveProjectOpen('a', none.get('a'), [], [])], [false, false, true]));
+  test('the by-hand choice wins over the default in both directions', () => assert.deepStrictEqual([resolveProjectOpen('a', counts.get('a'), ['a'], []), resolveProjectOpen('a', none.get('a'), [], ['a']), resolveProjectOpen('a', counts.get('a'), ['a'], ['a'])], [true, false, false]));
+  test('migrating the old expandedProjects list keeps only the missing projects closed by hand', () => assert.deepStrictEqual(initialTreeLists({ expandedProjects: ['a'] }, ps), { expanded: [], collapsed: ['b'] }));
+  test('new settings keep both by-hand lists as they are', () => assert.deepStrictEqual(initialTreeLists({ expandedProjects: ['a'], collapsedProjects: [] }, ps), { expanded: ['a'], collapsed: [] }));
+  test('without saved lists nothing is closed by hand (defaults rule)', () => assert.deepStrictEqual(initialTreeLists({}, ps), { expanded: [], collapsed: [] }));
+  test('sessionSubagentCounts: native inside the session, the worker itself as delegated', () => assert.deepStrictEqual([sessionSubagentCounts(metas, states).get('s4'), sessionSubagentCounts(metas, states).get('s1')], [{ running: 1, total: 2, delegatedRunning: 0, delegatedTotal: 0, nativeRunning: 1, nativeTotal: 2 }, { running: 1, total: 1, delegatedRunning: 1, delegatedTotal: 1, nativeRunning: 0, nativeTotal: 0 }]));
+  test('delegatedChildCounts groups workers by coordinator, archived out', () => assert.deepStrictEqual([...delegatedChildCounts(metas).entries()].map(([id, c]) => [id, c.total, c.running]), [['sx', 3, 2]]));
+  test('default: a session with subagents starts collapsed, the rest open', () => assert.deepStrictEqual([resolveSessionOpen('s1', 2, [], []), resolveSessionOpen('s1', 0, [], []), resolveSessionOpen('s1', 2, ['s1'], []), resolveSessionOpen('s1', 0, [], ['s1'])], [false, true, true, false]));
+  test('initialSessionTreeLists keeps only string ids', () => assert.deepStrictEqual(initialSessionTreeLists({ expandedSessions: ['a', 7], collapsedSessions: 'x' }), { expandedSessions: ['a'], collapsedSessions: [] }));
+  const treeMetas = [
+    { id: 'p', cwd: app },
+    { id: 'w1', cwd: app, delegation: { parentId: 'p', status: 'running' } },
+    { id: 'w2', cwd: app, delegation: { parentId: 'p', status: 'completed' } },
+    { id: 'q', cwd: app },
+    { id: 'wo', cwd: app, delegation: { parentId: 'ghost', status: 'running' } },
+  ];
+  const kidCounts = delegatedChildCounts(treeMetas);
+  const ids = (rows) => rows.map((r) => [r.m.id, r.nested, r.collapsible, r.open]);
+  test('rows: a coordinator with subagents starts collapsed (workers hidden)', () => assert.deepStrictEqual(ids(sessionsTreeRows(treeMetas, { counts: kidCounts })), [['p', false, true, false], ['q', false, false, undefined], ['wo', false, false, undefined]]));
+  test('rows: opened by hand, the workers nest under it', () => assert.deepStrictEqual(ids(sessionsTreeRows(treeMetas, { counts: kidCounts, expanded: ['p'] })), [['p', false, true, true], ['w1', true, false, undefined], ['w2', true, false, undefined], ['q', false, false, undefined], ['wo', false, false, undefined]]));
+  test('rows: a worker that must stay visible reopens its coordinator', () => assert.deepStrictEqual(ids(sessionsTreeRows(treeMetas, { counts: kidCounts, keepIds: new Set(['w2']) })).map((r) => r[0]), ['p', 'w1', 'w2', 'q', 'wo']));
+  test('rows: closed by hand wins over keep (the user can really collapse)', () => assert.deepStrictEqual(ids(sessionsTreeRows(treeMetas, { counts: kidCounts, collapsed: ['p'], keepIds: new Set(['w2']) })).map((r) => r[0]), ['p', 'q', 'wo']));
+  test('rows: hiddenKids counts the workers outside the shown set', () => assert.deepStrictEqual(sessionsTreeRows(treeMetas, { counts: kidCounts, expanded: ['p'], shownIds: new Set(['p', 'w1']) }).find((r) => r.m.id === 'p'), { m: treeMetas[0], nested: false, open: true, collapsible: true, kidCount: 2, hiddenKids: 0 }));
+  test('rows: without shownIds nothing is hidden', () => assert.strictEqual(sessionsTreeRows(treeMetas, { counts: kidCounts, expanded: ['p'] }).find((r) => r.m.id === 'p').hiddenKids, 0));
+  test('rows: a grandchild stays a top-level row instead of vanishing', () => assert.deepStrictEqual(ids(sessionsTreeRows([...treeMetas, { id: 'g', cwd: app, delegation: { parentId: 'w1', status: 'running' } }], { counts: kidCounts, expanded: ['p'] })).map((r) => r[0]), ['p', 'w1', 'w2', 'q', 'wo', 'g']));
+  // Opening a session/project no longer expands its group (see actions.ts): the active
+  // session may sit in a collapsed project, highlighted only in its header.
+}
+
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`\n${passed} verificações de projetos passaram${process.exitCode ? ', com falhas' : ''}.`);
