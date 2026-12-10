@@ -4,12 +4,13 @@
 // any at work); the rest sits behind a "+" row. Archived sessions are left out (project page).
 // Sessions that need the user or have unread news stand out (row, mark, counters on the header),
 // and while the mouse is over the tree (or its menu is open) nothing reorders under the pointer.
-// One shared context menu serves every row (rows record what was right-clicked).
+// Projects and sessions with subagents start collapsed (toggle remembered by hand); a closed
+// header then carries a badge with how many subagents are running. One context menu serves all.
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, Bot, ChevronRight, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { groupSessions, homeOf, projectFor, recentSplit, relativeTo } from '@/lib/projects.js';
+import { delegatedChildCounts, groupSessions, homeOf, projectFor, recentSplit, relativeTo, resolveProjectOpen, resolveSessionOpen, sessionSubagentCounts, sessionsTreeRows, subagentCountsByProject, type SubagentCounts } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
 import { getApp, sessions, setApp, useApp } from '@/store/app-store';
@@ -23,6 +24,17 @@ import { PlanningNotesBadge } from '@/features/planning/PlanningNotes';
 type Target = { kind: 'project'; project: Project } | { kind: 'session'; meta: SessionMeta };
 
 const liveRecency = (m: SessionMeta) => Math.max(m.updatedAt || 0, sessions.get(m.id)?.lastEventAt || 0);
+
+/** Stable signature of the per-project/session subagent counts: the tree recomputes only when they change. */
+function subagentSignature(projects: Project[], metas: SessionMeta[]) {
+  const perSession = [...sessionSubagentCounts(metas, sessions).entries()];
+  const kids = [...delegatedChildCounts(metas).entries()];
+  return [...subagentCountsByProject(projects, metas, sessions).entries()]
+    .map(([id, c]) => 'P' + id + ':' + c.running + '/' + c.total)
+    .concat(kids.map(([id, c]) => 'D' + id + ':' + c.running + '/' + c.total))
+    .concat(perSession.map(([id, c]) => 'S' + id + ':' + c.running + '/' + c.total))
+    .join('|');
+}
 
 /** Sort keys taken when the tree went on hold: rows keep their places until it is released. */
 interface Held { now: number; rec: Map<string, number>; act: Map<string, number>; keep: Set<string> }
@@ -76,11 +88,19 @@ interface SessionRowProps {
   dot: string | null; state: string; active: boolean; archived: boolean; attn: Attention | null; notes: number;
   /** worker: started by another agent (meta.delegation); nested: shown right under that agent */
   worker: boolean; nested: boolean;
+  /** collapsible: has subagents to show/hide under it; open: they are on screen now */
+  collapsible: boolean; open?: boolean; subs: { running: number; total: number }; onToggle?: () => void;
   onMenu: (id: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, worker, nested, onMenu }: SessionRowProps) {
-  const open = () => A.selectSession(id);
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, worker, nested, collapsible, open, subs, onToggle, onMenu }: SessionRowProps) {
+  const go = () => A.selectSession(id);
+  const onRowKey = (e: KeyboardEvent) => {
+    if (collapsible && e.key === 'ArrowRight' && !open) { e.preventDefault(); onToggle?.(); return; }
+    if (collapsible && e.key === 'ArrowLeft' && open) { e.preventDefault(); onToggle?.(); return; }
+    onKeyActivate(go)(e);
+  };
+  const subsLine = collapsible && subs.total ? '\n' + (subs.running ? subs.running + (subs.running === 1 ? ' subagente rodando' : ' subagentes rodando') : 'Nenhum subagente rodando') + ' (' + subs.total + (subs.total === 1 ? ' registrado' : ' registrados') + (open ? '; visíveis abaixo' : '; clique na seta ou no selo para expandir') + ')' : '';
   const prov = sessionAgentLabel({ provider, agentName }) || '?';
   const look = attn ? ATTN_LOOK[attn.kind] : null;
   return (
@@ -89,9 +109,10 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}${worker ? '\nDelegada por outro agente' : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
-      onClick={open}
-      onKeyDown={onKeyActivate(open)}
+      title={`${title}${subsLine}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}${worker ? '\nDelegada por outro agente' : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
+      aria-expanded={collapsible ? !!open : undefined}
+      onClick={go}
+      onKeyDown={onRowKey}
       onContextMenu={() => onMenu(id)}
       className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', nested && 'ml-3', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
     >
@@ -99,8 +120,18 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       {(active || look) && <span aria-hidden className={cn('absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full', look ? look.bar : 'bg-info')} />}
       <div className="min-w-0 flex-1">
         <div className={cn('flex min-w-0 items-center gap-1 text-[12.5px] leading-[1.4]', attn ? 'font-semibold text-foreground' : active ? 'text-foreground' : 'text-text-2')}>
+          {collapsible ? (
+            <button type="button" tabIndex={-1} aria-label={open ? 'Recolher subagentes' : 'Expandir subagentes'} onClick={(e) => { e.stopPropagation(); onToggle?.(); }} className="-ml-1 flex size-4 shrink-0 items-center justify-center rounded text-text-2 hover:bg-surface-hover hover:text-foreground">
+              <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />
+            </button>
+          ) : <span aria-hidden className="w-4 shrink-0" />}
           {worker && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Agente delegado" />}
           <span className="min-w-0 truncate">{title}</span>
+          {!open && subs.running > 0 && (
+            <button type="button" tabIndex={-1} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-info/20 px-1.5 text-[10.5px] leading-[16px] font-semibold text-info tabular-nums hover:bg-info/30" title={`${subsLine.trim()} — clique para expandir`} aria-label={`Expandir: ${subs.running} ${subs.running === 1 ? 'subagente rodando' : 'subagentes rodando'}`} onClick={(e) => { e.stopPropagation(); onToggle?.(); }}>
+              <Bot className="size-3" />{subs.running} rodando
+            </button>
+          )}
         </div>
         <div className="flex min-w-0 items-center gap-1 text-[10.5px] leading-[1.35] text-faint">
           <span className={cn('size-1.5 shrink-0 rounded-full', PROV_BG[provider] || 'bg-faint')} />
@@ -118,28 +149,6 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
     </div>
   );
 });
-
-/**
- * Agents delegated by another session go right under it, indented, when both are shown; the rest
- * keep their order. Delegation is one level deep, so there is nothing to nest further.
- */
-function nestWorkers(list: SessionMeta[]): { m: SessionMeta; nested: boolean }[] {
-  const shown = new Set(list.map((m) => m.id));
-  const under = new Map<string, SessionMeta[]>();
-  for (const m of list) {
-    const p = m.delegation?.parentId;
-    if (p && shown.has(p)) under.set(p, [...(under.get(p) || []), m]);
-  }
-  if (!under.size) return list.map((m) => ({ m, nested: false }));
-  const out: { m: SessionMeta; nested: boolean }[] = [];
-  for (const m of list) {
-    const p = m.delegation?.parentId;
-    if (p && shown.has(p)) continue;
-    out.push({ m, nested: false });
-    for (const w of under.get(m.id) || []) out.push({ m: w, nested: true });
-  }
-  return out;
-}
 
 /** Shared shape of a group header (project or "Sem projeto"). */
 function GroupHeader({
@@ -176,11 +185,11 @@ function GroupHeader({
       <button
         type="button"
         tabIndex={-1}
-        aria-label={open ? 'Recolher' : 'Expandir'}
+        aria-label={open ? 'Recolher projeto' : 'Expandir projeto'}
         onClick={(e) => { e.stopPropagation(); onToggle(); }}
-        className="flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+        className="flex size-5 shrink-0 items-center justify-center rounded text-text-2 hover:bg-surface-hover hover:text-foreground"
       >
-        <ChevronRight className={cn('size-3.5 transition-transform duration-150', open && 'rotate-90')} />
+        <ChevronRight className={cn('size-4 transition-transform duration-150', open && 'rotate-90')} />
       </button>
       {icon}
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -197,33 +206,34 @@ function GroupHeader({
 }
 
 /** The "+" of a group: its older sessions, and back to only the recent ones. */
-function MoreRow({ open, count, onClick }: { open: boolean; count: number; onClick: () => void }) {
+function MoreRow({ open, count, onClick, noun }: { open: boolean; count: number; onClick: () => void; noun?: string }) {
   return (
     <div
       role="button"
       tabIndex={0}
       data-tree-row=""
       aria-expanded={open}
-      title={open ? 'Mostrar só as sessões recentes' : 'Mostrar também as sessões mais antigas'}
+      title={open ? 'Mostrar só as recentes' : 'Mostrar também as mais antigas'}
       onClick={onClick}
       onKeyDown={onKeyActivate(onClick)}
       className={cn(rowBase, 'flex items-center gap-1.5 py-[3px] pl-2 text-[11.5px] text-faint hover:bg-surface-2 hover:text-text-2')}
     >
       {open ? <Minus className="size-3 shrink-0" /> : <Plus className="size-3 shrink-0" />}
-      {open ? 'mostrar só as recentes' : `${count} ${count === 1 ? 'sessão mais antiga' : 'sessões mais antigas'}`}
+      {open ? 'mostrar só as recentes' : count + ' ' + (noun || (count === 1 ? 'sessão mais antiga' : 'sessões mais antigas'))}
     </div>
   );
 }
 
 interface ProjectHeadProps {
   project: Project; open: boolean; count: number; archived: number; busy: 'waiting' | 'running' | null;
-  needs: number; unread: number; lastAt: number; active: boolean; current: boolean;
+  needs: number; unread: number; lastAt: number; active: boolean; current: boolean; subs: SubagentCounts;
   onMenu: (id: string) => void;
 }
 
-const ProjectHead = memo(function ProjectHead({ project: p, open, count, archived, busy, needs, unread, lastAt, active, current, onMenu }: ProjectHeadProps) {
+const ProjectHead = memo(function ProjectHead({ project: p, open, count, archived, busy, needs, unread, lastAt, active, current, subs, onMenu }: ProjectHeadProps) {
   const Icon = open ? FolderOpen : Folder;
   const n = `${count} ${count === 1 ? 'sessão' : 'sessões'}${archived ? ` (+${archived} ${archived === 1 ? 'arquivada' : 'arquivadas'})` : ''}`;
+  const subsLine = subs.total ? `\n${subs.running ? `${subs.running} ${subs.running === 1 ? 'subagente rodando' : 'subagentes rodando'}` : 'Nenhum subagente rodando'} (${subs.total} ${subs.total === 1 ? 'registrado' : 'registrados'})` : '';
   return (
     <GroupHeader
       open={open}
@@ -235,12 +245,17 @@ const ProjectHead = memo(function ProjectHead({ project: p, open, count, archive
       after={<>
         <PlanningNotesBadge count={p.planningNotes?.length || 0} />
         {p.pinned && <Pin aria-label="Fixado" className="size-3 shrink-0 rotate-45 text-info/80" />}
+        {!open && subs.running > 0 && (
+          <button type="button" tabIndex={-1} className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-info/20 px-1.5 text-[10.5px] leading-[16px] font-semibold text-info tabular-nums hover:bg-info/30" title={`${subsLine.trim()} — clique para expandir`} aria-label={`Expandir: ${subs.running} ${subs.running === 1 ? 'subagente rodando' : 'subagentes rodando'}`} onClick={(e) => { e.stopPropagation(); A.toggleProject(p.id); }}>
+            <Bot className="size-3" />{subs.running} rodando
+          </button>
+        )}
       </>}
       count={count}
       busy={busy}
       needs={needs}
       unread={unread}
-      title={`${p.name}${p.pinned ? ' (fixado)' : ''} · ${n}\n${p.path}${lastAt ? `\nÚltima atividade: ${new Date(lastAt).toLocaleString('pt-BR')} (${fmtRelative(lastAt)})` : ''}`}
+      title={`${p.name}${p.pinned ? ' (fixado)' : ''} · ${n}${subsLine}\n${open ? 'Clique no nome para abrir a página do projeto; seta para recolher' : 'Clique no nome para abrir a página do projeto; seta/selo para expandir'} (←/→ também alterna)\n${p.path}${lastAt ? `\nÚltima atividade: ${new Date(lastAt).toLocaleString('pt-BR')} (${fmtRelative(lastAt)})` : ''}`}
       active={active}
       current={current}
       actions={(
@@ -277,6 +292,7 @@ function onTreeKeys(e: KeyboardEvent<HTMLDivElement>) {
   else if (e.key === 'ArrowUp') next = rows[i - 1];
   else if (e.key === 'Home') next = rows[0];
   else if (e.key === 'End') next = rows[rows.length - 1];
+  else if (e.key === 'ArrowLeft' && !el.hasAttribute('data-tree-head') && el.getAttribute('aria-expanded') === 'true') el.querySelector<HTMLElement>('button')?.click();
   else if (e.key === 'ArrowLeft' && !el.hasAttribute('data-tree-head')) next = el.closest('[data-tree-group]')?.querySelector<HTMLElement>('[data-tree-head]');
   if (!next) return;
   e.preventDefault();
@@ -290,11 +306,17 @@ export function ProjectTree() {
   const listTick = useApp((s) => s.listTick);
   const sortMode = useApp((s) => s.projectSort);
   const expanded = useApp((s) => s.expanded);
+  const collapsed = useApp((s) => s.collapsed);
+  const expandedSessions = useApp((s) => s.expandedSessions);
+  const collapsedSessions = useApp((s) => s.collapsedSessions);
+  const subsSig = useApp((s) => subagentSignature(s.projects, s.metas));
   const activeId = useApp((s) => s.activeId);
   const activeProjectId = useApp((s) => s.activeProjectId);
   const orphansOpen = useOrphansOpen();
   // Groups showing all their sessions (the "+" was clicked), by project id ('' = "Sem projeto").
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllKids, setShowAllKids] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleKids = useCallback((id: string) => setShowAllKids((cur) => { const next = new Set(cur); if (next.has(id)) next.delete(id); else next.add(id); return next; }), []);
   const toggleAll = useCallback((key: string) => setShowAll((cur) => {
     const next = new Set(cur);
     if (next.has(key)) next.delete(key); else next.add(key);
@@ -330,10 +352,10 @@ export function ProjectTree() {
     // Inside a project the most recently active session comes first (live events included).
     for (const list of byProject.values()) list.sort((a, b) => order(b) - order(a));
     orphans.sort((a, b) => order(b) - order(a));
-    return { activity, sorted, byProject, orphans };
+    return { activity, sorted, byProject, orphans, subs: subagentCountsByProject(projects, metas, sessions) };
     // listTick / now: the mutable session states changed (or time passed).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects, metas, sortMode, listTick, now, fz, order]);
+  }, [projects, metas, sortMode, listTick, now, fz, order, subsSig]);
 
   // Context menu target: rows record it on right-click; the shared trigger opens only for rows.
   const pending = useRef<Target | null>(null);
@@ -355,7 +377,9 @@ export function ProjectTree() {
     setTarget(t);
   };
 
-  const sessionRow = (m: SessionMeta, project: Project | null, nested = false) => {
+  const sessionRow = (row: { m: SessionMeta; nested: boolean; open?: boolean; collapsible: boolean }, project: Project | null, subs: { running: number; total: number }) => {
+    const m = row.m;
+    const nested = row.nested;
     const st = sessions.get(m.id);
     return (
       <SessionRow
@@ -376,21 +400,71 @@ export function ProjectTree() {
         notes={m.planningNotes?.length || 0}
         worker={!!m.delegation}
         nested={nested}
+        collapsible={row.collapsible}
+        open={row.open}
+        subs={subs}
+        onToggle={() => A.toggleSession(m.id)}
         onMenu={onSessionMenu}
       />
     );
   };
 
-  /** A group's rows: the recent sessions (or all of them), then its "+". */
+  /** A group's rows: nested first (workers under their coordinator), then the recent split
+   * over the TOP-LEVEL sessions only -- so an old subagent never hides behind the project's
+   * '+' row: each coordinator has its own '+' for its older workers, right under it. */
   const groupRows = (key: string, list: SessionMeta[], project: Project | null) => {
     const keep = (m: SessionMeta) => (fz
       ? fz.keep.has(m.id) || !fz.rec.has(m.id)
       : m.id === activeId || !!liveDot(m.id) || !!attn[m.id]);
-    const { shown, hidden } = recentSplit(list, { now: fz ? fz.now : now, recency: order, keep });
+    const keepIds = new Set(list.filter(keep).map((m) => m.id));
+    const perSession = sessionSubagentCounts(metas, sessions);
+    const rawKids = delegatedChildCounts(metas);
+    const childCounts = new Map<string, SubagentCounts>();
+    for (const [id, c] of rawKids) {
+      const own = perSession.get(id);
+      childCounts.set(id, own ? { ...c, total: c.total + own.nativeTotal, nativeRunning: own.nativeRunning, nativeTotal: own.nativeTotal, running: c.running + own.nativeRunning } : c);
+    }
+    // Nest over the full list, then cut: nested workers ride with their coordinator's row,
+    // and only top-level sessions count for the recent/+ split of the project.
+    const full = sessionsTreeRows(list, { expanded: expandedSessions, collapsed: collapsedSessions, counts: childCounts, keepIds, shownIds: new Set(list.map((m) => m.id)) });
+    const tops = full.filter((r) => !r.nested);
     const all = showAll.has(key);
+    const { shown: shownTops, hidden } = all
+      ? { shown: tops, hidden: [] as typeof tops }
+      : recentSplit(tops, { now: fz ? fz.now : now, recency: (r) => order(r.m), keep: (r) => keep(r.m) || r.open === true });
+    // Children of a shown coordinator: all of them if its own '+' is open, else only the
+    // recent ones (plus keep), reported back as hiddenKids for the coordinator's '+' row.
+    const kidRowsOf = (pid: string) => full.filter((r) => r.nested && r.m.delegation?.parentId === pid);
+    const renderRow = (r: (typeof full)[number]) => {
+      if (r.nested) return sessionRow(r, project, perSession.get(r.m.id) || { running: 0, total: 0 });
+      const pid = r.m.id;
+      const kidsAll = kidRowsOf(pid);
+      let kids = kidsAll;
+      let hiddenKids = r.hiddenKids;
+      if (!showAllKids.has(pid) && kidsAll.length) {
+        const split = recentSplit(kidsAll, { now: fz ? fz.now : now, recency: (k) => order(k.m), keep: (k) => keepIds.has(k.m.id) });
+        kids = split.shown;
+        hiddenKids = split.hidden.length + r.hiddenKids;
+      }
+      const own = perSession.get(pid) || childCounts.get(pid) || { running: 0, total: 0 };
+      return (
+        <span key={pid} className="contents">
+          {sessionRow(r, project, own)}
+          {r.open && kids.map((k) => sessionRow(k, project, perSession.get(k.m.id) || { running: 0, total: 0 }))}
+          {r.open && hiddenKids > 0 && (
+            <MoreRow
+              open={showAllKids.has(pid)}
+              count={hiddenKids}
+              noun={hiddenKids === 1 ? 'subagente mais antigo' : 'subagentes mais antigos'}
+              onClick={() => toggleKids(pid)}
+            />
+          )}
+        </span>
+      );
+    };
     return (
       <>
-        {nestWorkers(all ? list : shown).map(({ m, nested }) => sessionRow(m, project, nested))}
+        {shownTops.map(renderRow)}
         {hidden.length > 0 && <MoreRow open={all} count={hidden.length} onClick={() => toggleAll(key)} />}
       </>
     );
@@ -411,7 +485,7 @@ export function ProjectTree() {
             // Archived ones live on the project page; the open session stays in sight anyway.
             const list = every.filter((m) => !m.archivedAt || m.id === activeId);
             const archived = every.filter((m) => m.archivedAt).length;
-            const open = expanded.includes(p.id);
+            const open = resolveProjectOpen(p.id, tree.subs.get(p.id), expanded, collapsed);
             const marks = countsOf(every.map((m) => m.id), attn);
             return (
               <div key={p.id} data-tree-group="" className={cn('mb-1', open && 'mb-2.5')}>
@@ -426,6 +500,7 @@ export function ProjectTree() {
                   lastAt={tree.activity.get(p.id) || 0}
                   active={p.id === activeProjectId && !activeId}
                   current={p.id === activeProjectId}
+                  subs={tree.subs.get(p.id)!}
                   onMenu={onProjectMenu}
                 />
                 {open && (
@@ -475,9 +550,12 @@ export function ProjectTree() {
 const itemCls = 'text-[12.5px] py-1';
 
 function ProjectMenu({ project: p }: { project: Project }) {
+  const st = getApp();
+  const projOpen = resolveProjectOpen(p.id, subagentCountsByProject(st.projects, st.metas, sessions).get(p.id), st.expanded, st.collapsed);
   return (
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{p.name}</ContextMenuLabel>
+      <ContextMenuItem className={itemCls} onSelect={() => A.toggleProject(p.id)}>{projOpen ? <><ChevronsUpDown />Recolher sessões</> : <><ChevronsDownUp />Expandir sessões</>}</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => A.selectProject(p.id)}><FolderOpen />Abrir página do projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => A.openNewSession({ cwd: p.path })}><Plus />Nova sessão neste projeto</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'project', id: p.id } })}><TriangleAlert />Notas do projeto</ContextMenuItem>
@@ -497,6 +575,7 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
   return (
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
+      {delegatedChildCounts(getApp().metas).has(meta.id) && <ContextMenuItem className={itemCls} onSelect={() => A.toggleSession(meta.id)}>{resolveSessionOpen(meta.id, delegatedChildCounts(getApp().metas).get(meta.id)!.total, getApp().expandedSessions, getApp().collapsedSessions) ? <><ChevronsUpDown />Recolher subagentes</> : <><ChevronsDownUp />Expandir subagentes</>}</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.selectSession(meta.id); }}><MessageSquare />Abrir</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'session', id: meta.id } })}><TriangleAlert />Notas da sessão</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>

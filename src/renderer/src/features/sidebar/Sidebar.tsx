@@ -6,8 +6,7 @@
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import { BookOpen, Loader2, ArrowDownAZ, ChevronsDownUp, ChevronsUpDown, Clock, Plus, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { api } from '@/store/api';
-import { getApp, setApp, useApp, useSidebarTab } from '@/store/app-store';
+import { useApp, useSidebarTab } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -49,17 +48,17 @@ function LowerTabs({ tab }: { tab: 'activity' | 'tasks' }) {
   );
 }
 
-/** Expands every project (and the "Sem projeto" group), or collapses them all if all are open. */
+/** Expands every project (and the "Sem projeto" group), or collapses them all if all are open
+ * as shown on screen (defaults included). The choice is kept by hand, so it holds on restart. */
 function setAllExpanded(open: boolean) {
-  const ids = open ? getApp().projects.map((p) => p.id) : [];
-  setApp({ expanded: ids });
+  A.setAllProjectsOpen(open);
   setOrphansOpen(open);
-  api.setSettings({ expandedProjects: ids }).catch(() => {});
 }
 
 function ProjectsHeader() {
   const sort = useApp((s) => s.projectSort);
-  const anyOpen = useApp((s) => s.projects.some((p) => s.expanded.includes(p.id)));
+  // Boolean result: the header re-renders only when the all-open state flips.
+  const anyOpen = useApp(() => A.allProjectsOpen());
   const hasProjects = useApp((s) => s.projects.length > 0);
   const orphansOpen = useOrphansOpen();
   const collapse = anyOpen || (!hasProjects && orphansOpen);
