@@ -2,9 +2,10 @@
 // is open. Header with inline rename, new-session buttons per CLI, numbers, the app's sessions
 // (with "Arquivar" on hover), the archived ones ("Arquivadas") and the sessions found in the
 // CLIs' own history ("Sessões nos CLIs").
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { Archive, ArchiveRestore, FolderOpen, FolderPen, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
 import { homeOf, projectFor } from '@/lib/projects.js';
@@ -338,7 +339,7 @@ interface RowAction { label: string; icon: ReactNode; run: (id: string) => void 
 const ARCHIVE: RowAction = { label: 'Arquivar', icon: <Archive className="size-3.5" />, run: (id) => { void A.setArchived(id, true); } };
 const UNARCHIVE: RowAction = { label: 'Desarquivar', icon: <ArchiveRestore className="size-3.5" />, run: (id) => { void A.setArchived(id, false); } };
 
-const SessionRow = memo(function SessionRow({ s, rootPath, first, action }: { s: Summary; rootPath: string; first: boolean; action?: RowAction; v: number }) {
+const SessionRow = memo(function SessionRow({ s, rootPath, first, action, olderCount, onArchiveOlder }: { s: Summary; rootPath: string; first: boolean; action?: RowAction; olderCount?: number; onArchiveOlder?: (s: Summary) => void; v: number }) {
   const state = s.state || 'idle';
   const stateText = STATE_LABEL[state] || state;
   const showState = BUSY_STATES.has(state) || state === 'waiting' || state === 'error';
@@ -347,7 +348,23 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first, action }: { s:
   const model = modelLabel(s);
   const when = s.updatedAt || s.createdAt;
   const title = s.title || 'Sessão sem título';
+  const menu = (
+    <>
+      <ContextMenuLabel className="max-w-60 truncate text-xs text-muted-foreground">{title}</ContextMenuLabel>
+      {action && <ContextMenuItem className="text-[12.5px] py-1" onSelect={() => action.run(s.id)}>{action.icon}{action.label} esta sessão</ContextMenuItem>}
+      {olderCount !== undefined && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem className="text-[12.5px] py-1" disabled={!olderCount} onSelect={() => onArchiveOlder?.(s)}>
+            <Archive />Arquivar todas as sessões mais antigas que esta{olderCount ? ' (' + olderCount + ')' : ''}
+          </ContextMenuItem>
+        </>
+      )}
+    </>
+  );
   return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
     <div className={cn('group/row relative', !first && 'border-t border-border')}>
     <button
       type="button"
@@ -387,6 +404,9 @@ const SessionRow = memo(function SessionRow({ s, rootPath, first, action }: { s:
       </button>
     )}
     </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-72 text-[12.5px]">{menu}</ContextMenuContent>
+    </ContextMenu>
   );
 });
 
@@ -397,6 +417,9 @@ function SessionsSection({ list, project, liveKey }: { list: Summary[]; project:
   const query = withFilter ? q.trim() : '';
   const items = useMemo(() => (query ? sorted.filter(matcher(query, project.path)) : sorted), [sorted, query, project.path]);
   const change = (v: string) => { setQ(v); if (v) filterText.set(project.id, v); else filterText.delete(project.id); };
+  const timeOf = (m: Summary) => m.updatedAt || m.createdAt || 0;
+  const olderThan = (s: Summary) => sorted.filter((m) => !m.archivedAt && m.id !== s.id && (timeOf(m) < timeOf(s) || (timeOf(m) === timeOf(s) && m.id < s.id))).length;
+  const onArchiveOlder = useCallback((row: Summary) => { void A.archiveOlderThan(row, sorted.map((m) => m.id)); }, [sorted]);
   return (
     <section className="flex min-w-0 flex-col">
       <div className="mb-2 flex min-h-7 items-center gap-2">
@@ -410,7 +433,7 @@ function SessionsSection({ list, project, liveKey }: { list: Summary[]; project:
             {sorted.length ? `Nenhuma sessão corresponde a “${query}”.` : 'Todas as sessões deste projeto estão arquivadas.'}
           </div>
         )}
-        {items.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} action={ARCHIVE} v={liveKey} />)}
+        {items.map((s, i) => <SessionRow key={s.id} s={s} rootPath={project.path} first={i === 0} action={ARCHIVE} olderCount={olderThan(s)} onArchiveOlder={onArchiveOlder} v={liveKey} />)}
       </div>
     </section>
   );
