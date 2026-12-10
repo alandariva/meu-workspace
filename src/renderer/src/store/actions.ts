@@ -10,7 +10,7 @@ import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, New
 import type { PlanningNoteChange, PlanningTarget } from './types';
 import type { Item, Part, SnapshotPatch, ToolPart } from './types';
 // Pure JS modules shared with the node tests.
-import { homeOf, inFolder, projectFor, remapPath } from '@/lib/projects.js';
+import { delegatedChildCounts, homeOf, inFolder, initialSessionTreeLists, initialTreeLists, projectFor, resolveProjectOpen, resolveSessionOpen, remapPath, subagentCountsByProject } from '@/lib/projects.js';
 import { answersFromAction } from '@/features/chat/openui-requests.js';
 import type { SurfaceAction } from '@/features/chat/OpenUiForm';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
@@ -43,7 +43,8 @@ export async function init() {
   const [settings, metas, projects] = await Promise.all([api.getSettings(), api.listSessions(), api.listProjects()]);
   setApp({
     settings, metas, projects,
-    expanded: settings.expandedProjects || projects.map((p) => p.id),
+    ...initialTreeLists(settings, projects),
+    ...initialSessionTreeLists(settings),
     projectSort: settings.projectSort === 'name' ? 'name' : 'activity',
     ready: true,
   });
@@ -143,7 +144,8 @@ export function onEvents(batch: WsEvent[]) {
     if (!s) { adopt(ev); continue; }
     applyEvent(s, ev);
     pendingTicks.add(ev.sessionId);
-    // the sidebar re-sorts on news (isNews, in applyEvent) and refreshes its marks and dots
+    // the sidebar re-sorts on news (isNews, in applyEvent) and refreshes its marks and dots;
+    // subagent counts are marks too (header counter of a collapsed project), never a reorder
     if (['turn.end', 'turn.start', 'permission', 'permission.resolved', 'status', 'ui.request', 'ui.cancel', 'user.external'].includes(ev.kind)) listDirty = true;
     if (ev.kind === 'turn.start') setUnseen(ev.sessionId, null);
     if (ev.kind === 'status' && ev.state === 'error') markUnseen(s, { kind: 'error', ts: ev.ts, detail: ev.detail });
@@ -161,6 +163,7 @@ export function onEvents(batch: WsEvent[]) {
     if (ev.kind === 'user.delivered' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
     if (ev.kind === 'subagent.update' && !s.turn) scheduleSave(ev.sessionId);
     if (ev.kind === 'delegation.update') { refreshMetasSoon(); listDirty = true; }
+    if (ev.kind === 'subagent.update') listDirty = true;
     if (ev.kind === 'tool.end') onToolFinished(s, ev);
   }
   // Coalesce renders: at most one store update per animation frame.
@@ -325,7 +328,7 @@ export function forgetToolDetails(details: Record<string, string[]>) {
 
 function persistSelection() {
   const st = getApp();
-  api.setSettings({ lastSessionId: st.activeId || null, lastProjectId: st.activeProjectId || null, expandedProjects: st.expanded }).catch(() => {});
+  api.setSettings({ lastSessionId: st.activeId || null, lastProjectId: st.activeProjectId || null, expandedProjects: st.expanded, collapsedProjects: st.collapsed, expandedSessions: st.expandedSessions, collapsedSessions: st.collapsedSessions }).catch(() => {});
 }
 
 // ------------------------------------------------------------------ sessions
@@ -372,7 +375,8 @@ export async function selectSession(id: string) {
   setApp((cur) => ({
     activeId: id,
     activeProjectId: proj ? proj.id : null,
-    expanded: proj && !cur.expanded.includes(proj.id) ? [...cur.expanded, proj.id] : cur.expanded,
+    // Opening a session does not force its project open: a collapsed project stays collapsed
+    // (its header shows the work); expanding is the chevron/badge/menu, or the project page.
     activeTab: 'chat',
     mcpOpen: false,
   }));
@@ -673,6 +677,32 @@ export async function interrupt() {
  * Archived sessions leave the sidebar; the project page lists them under "Arquivadas". A message
  * sent in one brings it back (unarchive).
  */
+/** Archives every still-active session older than the given one (same instant included
+ * only via recency tie-break by id, so the clicked row itself is never archived). One
+ * toast with undo for the whole batch. */
+export async function archiveOlderThan(anchorMeta: Pick<SessionMeta, 'id' | 'updatedAt' | 'createdAt'>, ids: string[]) {
+  const key = (m: Pick<SessionMeta, 'id' | 'updatedAt' | 'createdAt'>) => (m.updatedAt || m.createdAt || 0) * 1e6 - (m.id < anchorMeta.id ? 1 : 0);
+  const mine = getApp().metas.filter((m) => ids.includes(m.id) && !m.archivedAt);
+  const targets = mine.filter((m) => key(m) < key(anchorMeta));
+  if (!targets.length) return 0;
+  const now = Date.now();
+  const targetIds = new Set(targets.map((m) => m.id));
+  for (const m of targets) { const st = sessions.get(m.id); if (st) st.meta.archivedAt = now; }
+  setApp((st) => ({ metas: st.metas.map((m) => (targetIds.has(m.id) ? { ...m, archivedAt: now } : m)), listTick: st.listTick + 1 }));
+  let failed = 0;
+  await Promise.all(targets.map((m) => api.updateSession(m.id, { archivedAt: now }).catch(() => { failed++; })));
+  if (failed) toast.error('Não foi possível arquivar ' + failed + (failed === 1 ? ' sessão' : ' sessões') + '.');
+  await refreshMetas();
+  const archived = targets.length - failed;
+  if (archived > 0) {
+    toast.success(archived + (archived === 1 ? ' sessão arquivada' : ' sessões arquivadas'), {
+      description: 'Elas saem da barra lateral e ficam na página do projeto, em "Arquivadas".',
+      action: { label: 'Desfazer', onClick: () => { void Promise.all(targets.map((m) => setArchived(m.id, false, { quiet: true }))); } },
+    });
+  }
+  return targets.length;
+}
+
 export async function setArchived(id: string, archived: boolean, opts: { quiet?: boolean } = {}) {
   const archivedAt = archived ? Date.now() : null;
   const s = sessions.get(id);
@@ -867,7 +897,7 @@ async function forgetRemoved(meta: SessionMeta) {
   setUnseen(meta.id, null);
   const metas = await api.listSessions();
   const wasActive = getApp().activeId === meta.id;
-  setApp((st) => ({ metas, activeId: wasActive ? null : st.activeId, listTick: st.listTick + 1 }));
+  setApp((st) => ({ metas, activeId: wasActive ? null : st.activeId, listTick: st.listTick + 1, expandedSessions: st.expandedSessions.filter((x) => x !== meta.id), collapsedSessions: st.collapsedSessions.filter((x) => x !== meta.id) }));
   if (wasActive) { persistSelection(); if (!activeProject() && metas[0]) await selectSession(metas[0].id); }
 }
 
@@ -879,17 +909,73 @@ export async function refreshProjects() {
   setApp((st) => ({ projects, activeProjectId: projects.some((p) => p.id === st.activeProjectId) ? st.activeProjectId : null }));
 }
 
+/** The by-hand lists with this project opened (reaching a session/project shows its group). */
+function openProjectTreeLists(id: string | null, expanded: string[], collapsed: string[]) {
+  if (!id) return {};
+  return {
+    expanded: expanded.includes(id) ? expanded : [...expanded, id],
+    collapsed: collapsed.includes(id) ? collapsed.filter((x) => x !== id) : collapsed,
+  };
+}
+
+/**
+ * Opens/closes every project group in the tree, by hand (both lists are persisted, so the
+ * all-open/all-closed choice survives a restart instead of falling back to the defaults).
+ */
+export function setAllProjectsOpen(open: boolean) {
+  const ids = getApp().projects.map((p) => p.id);
+  const sessionIds = [...delegatedChildCounts(getApp().metas).keys()];
+  const next = open
+    ? { expanded: ids, collapsed: [] as string[], expandedSessions: sessionIds, collapsedSessions: [] as string[] }
+    : { expanded: [] as string[], collapsed: ids, expandedSessions: [] as string[], collapsedSessions: sessionIds };
+  setApp(next);
+  api.setSettings({ expandedProjects: next.expanded, collapsedProjects: next.collapsed, expandedSessions: next.expandedSessions, collapsedSessions: next.collapsedSessions }).catch(() => {});
+}
+
+/** Whether every project group is open right now, defaults included (the collapse-all button). */
+export function allProjectsOpen() {
+  const st = getApp();
+  if (!st.projects.length) return false;
+  const counts = subagentCountsByProject(st.projects, st.metas, sessions);
+  if (!st.projects.every((p) => resolveProjectOpen(p.id, counts.get(p.id), st.expanded, st.collapsed))) return false;
+  const kids = delegatedChildCounts(st.metas);
+  return [...kids.keys()].every((id) => resolveSessionOpen(id, kids.get(id)!.total, st.expandedSessions, st.collapsedSessions));
+}
+
 export function selectProject(id: string | null) {
   if (id) loadExternal(id);
   const st = getApp();
   if (st.activeId) void saveNow(st.activeId).catch(console.warn);
-  setApp((cur) => ({ activeProjectId: id, activeId: null, mcpOpen: false, activeTab: 'chat', expanded: id && !cur.expanded.includes(id) ? [...cur.expanded, id] : cur.expanded }));
+  setApp((cur) => ({ activeProjectId: id, activeId: null, mcpOpen: false, activeTab: 'chat', ...openProjectTreeLists(id, cur.expanded, cur.collapsed) }));
   persistSelection();
 }
 
+export function toggleSession(id: string) {
+  // Flipping relative to what is on screen (the default included), recorded by hand so a
+  // session with subagents stays as the user left it instead of jumping back to collapsed.
+  const kids = delegatedChildCounts(getApp().metas);
+  setApp((st) => {
+    const open = resolveSessionOpen(id, kids.get(id)?.total || 0, st.expandedSessions, st.collapsedSessions);
+    return open
+      ? { expandedSessions: st.expandedSessions.filter((x) => x !== id), collapsedSessions: st.collapsedSessions.includes(id) ? st.collapsedSessions : [...st.collapsedSessions, id] }
+      : { expandedSessions: st.expandedSessions.includes(id) ? st.expandedSessions : [...st.expandedSessions, id], collapsedSessions: st.collapsedSessions.filter((x) => x !== id) };
+  });
+  const st = getApp();
+  api.setSettings({ expandedSessions: st.expandedSessions, collapsedSessions: st.collapsedSessions }).catch(() => {});
+}
+
 export function toggleProject(id: string) {
-  setApp((st) => ({ expanded: st.expanded.includes(id) ? st.expanded.filter((x) => x !== id) : [...st.expanded, id] }));
-  api.setSettings({ expandedProjects: getApp().expanded }).catch(() => {});
+  // Flipping relative to what is on screen (the default included), recorded by hand so a
+  // project with subagents stays as the user left it instead of jumping back to collapsed.
+  const counts = subagentCountsByProject(getApp().projects, getApp().metas, sessions);
+  setApp((st) => {
+    const open = resolveProjectOpen(id, counts.get(id), st.expanded, st.collapsed);
+    return open
+      ? { expanded: st.expanded.filter((x) => x !== id), collapsed: st.collapsed.includes(id) ? st.collapsed : [...st.collapsed, id] }
+      : { expanded: st.expanded.includes(id) ? st.expanded : [...st.expanded, id], collapsed: st.collapsed.filter((x) => x !== id) };
+  });
+  const st = getApp();
+  api.setSettings({ expandedProjects: st.expanded, collapsedProjects: st.collapsed }).catch(() => {});
 }
 
 /**
@@ -1008,7 +1094,7 @@ export async function removeProject(id: string) {
   if (!p) return;
   if (!(await confirm('Remover projeto?', `"${p.name}" sai da lista de projetos. As sessões e os arquivos da pasta não são apagados; as sessões passam para "Sem projeto".`, 'Remover'))) return;
   await api.removeProject(id);
-  setApp((st) => ({ expanded: st.expanded.filter((x) => x !== id) }));
+  setApp((st) => ({ expanded: st.expanded.filter((x) => x !== id), collapsed: st.collapsed.filter((x) => x !== id) }));
   await refreshProjects();
   if (getApp().activeProjectId === id) setApp({ activeProjectId: null });
   persistSelection();

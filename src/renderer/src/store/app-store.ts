@@ -27,7 +27,10 @@ export interface AppState {
   projects: Project[];
   activeId: string | null;
   activeProjectId: string | null;
-  expanded: string[];
+  expanded: string[];               // projects opened by hand in the tree (over the default)
+  collapsed: string[];              // projects closed by hand in the tree (over the default)
+  expandedSessions: string[];        // sessions whose subagents were opened by hand (over the default)
+  collapsedSessions: string[];       // sessions whose subagents were closed by hand (over the default)
   projectSort: 'activity' | 'name';
   external: Record<string, ExternalState>;
   tabs: string[];                 // open file paths
@@ -92,6 +95,9 @@ export const useApp = create<AppState>(() => ({
   activeId: null,
   activeProjectId: null,
   expanded: [],
+  collapsed: [],
+  expandedSessions: [],
+  collapsedSessions: [],
   projectSort: 'activity',
   external: {},
   tabs: [],
