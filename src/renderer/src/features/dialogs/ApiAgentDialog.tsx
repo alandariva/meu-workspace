@@ -5,7 +5,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Loader2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { API_KIND_META, fmtTokens } from '@/lib/format';
+import { API_KIND_META, fmtTokens, parseTokens } from '@/lib/format';
 import { api } from '@/store/api';
 import { setApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
@@ -22,7 +22,7 @@ const hintCls = 'text-xs text-muted-foreground [&_code]:rounded [&_code]:bg-surf
 
 export function agentSummary(a: ApiAgent) {
   const key = a.kind === 'ollama' && !a.hasKey ? '' : a.hasKey ? `chave ••••${a.keyHint || ''}` : 'sem chave';
-  return [API_KIND_META[a.kind]?.short || a.kind, a.model || 'sem modelo padrão', key].filter(Boolean).join(' · ');
+  return [API_KIND_META[a.kind]?.short || a.kind, a.model || 'sem modelo padrão', a.contextWindow ? `${fmtTokens(a.contextWindow)} ctx` : '', key].filter(Boolean).join(' · ');
 }
 
 function KeychainWarning() {
@@ -97,6 +97,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [model, setModel] = useState(existing?.model || '');
+  const [contextWindow, setContextWindow] = useState(existing?.contextWindow ? String(existing.contextWindow) : '');
   const [systemPrompt, setSystemPrompt] = useState(existing?.systemPrompt || '');
   const [test, setTest] = useState<Test>({ state: 'idle', models: [] });
   const [busy, setBusy] = useState(false);
@@ -116,6 +117,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
 
   const draft = () => ({
     id: existing?.id, name: name.trim(), kind, baseUrl: baseUrl.trim(), model: model.trim(), systemPrompt,
+    contextWindow: parseTokens(contextWindow),
     apiKey: clearKey ? '' : apiKey.trim() || undefined,
   });
 
@@ -144,6 +146,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
 
   const save = async () => {
     if (!name.trim()) { setError('Dê um nome ao agente.'); return; }
+    if (contextWindow.trim() && parseTokens(contextWindow) == null) { setError(`Contexto inválido: "${contextWindow}". Use um número de tokens (ex.: 1048576) ou com sufixo (1M, 128k).`); return; }
     if (needsKey && !savedKeyUsable && !apiKey.trim() && !baseUrl.trim()) { setError(`Informe a chave de API da ${meta.name}.`); return; }
     setBusy(true);
     setError(null);
@@ -257,12 +260,41 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
                   {m.label && m.label !== m.id && <span className="truncate text-muted-foreground">{m.label}</span>}
                   {m.description && <span className="shrink-0 text-muted-foreground">{m.description}</span>}
                   {m.contextWindow ? <span className="shrink-0 text-muted-foreground">{fmtTokens(m.contextWindow)} ctx</span> : null}
+                  {m.contextWindow ? (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      title={`Usar ${fmtTokens(m.contextWindow)} (${m.contextWindow.toLocaleString('pt-BR')} tokens) como contexto deste agente`}
+                      className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground hover:border-info hover:text-foreground"
+                      onClick={(e) => { e.stopPropagation(); setContextWindow(String(m.contextWindow)); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setContextWindow(String(m.contextWindow)); } }}
+                    >usar</span>
+                  ) : null}
                 </button>
               ))}
               {!shown.length && <div className="px-2 py-1 text-xs text-muted-foreground">Nenhum modelo com esse nome (o nome digitado será usado assim mesmo).</div>}
             </div>
           )}
           <div className={hintCls}>Usado quando a sessão fica em "Padrão do agente". Cada sessão pode trocar de modelo no seletor.</div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="aa-context" className={fieldLabel}>Contexto (tokens) — opcional</Label>
+          <div className={cn(test.models.length > 0 ? 'grid grid-cols-[1fr_auto] items-end gap-2' : 'grid grid-cols-[1fr_auto] items-start gap-2')}>
+            <Input
+              id="aa-context"
+              value={contextWindow}
+              spellCheck={false}
+              inputMode="text"
+              placeholder="auto (ex.: 1048576, 1M, 128k)"
+              onChange={(e) => setContextWindow(e.target.value)}
+              className="h-8 font-mono text-xs md:text-xs"
+            />
+            {parseTokens(contextWindow) != null && (
+              <div className="pb-1 text-xs text-muted-foreground">{parseTokens(contextWindow)!.toLocaleString('pt-BR')} tokens</div>
+            )}
+          </div>
+          <div className={hintCls}>Janela de contexto declarada deste agente, válida para qualquer modelo dele. Vazio = o app detecta sozinho (catálogo da API e tabela embutida) e, sem saber, usa 128k — informe aqui quando a API não anuncia a janela (ex.: <code>muse-ember-1.1</code> = <code>1048576</code>) ou quando quiser limitar abaixo do máximo. Vale também para modelos trocados na sessão. Na lista de modelos acima, “usar” preenche a partir do anunciado.</div>
         </div>
 
         <div className="flex flex-col gap-1.5">

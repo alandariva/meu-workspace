@@ -245,6 +245,37 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
     await env.sm.disposeAll();
   });
 
+  await test('status reports each worker effort and live context (usage and context events)', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { effort: 'high', title: 'Ctx' });
+    const task = worker.delegation.taskId;
+    // Nothing reported yet: effort shows, and no context claim is made.
+    let st = await env.call(parent.id, 'status');
+    assert.match(st.text, new RegExp(task + ' · codex · high · running'));
+    assert.doesNotMatch(st.text, /context \d/);
+    // A request-level usage (as the CLIs emit mid-turn) becomes the worker's context.
+    FakeProvider.of(worker.id).event('usage', { scope: 'request', input: 12000, output: 300, contextUsed: 12300, contextWindow: 200000 });
+    st = await env.call(parent.id, 'status');
+    assert.match(st.text, /context 12\.3k\/200k \(6%\)/);
+    const one = await env.call(parent.id, 'status', { task });
+    assert.match(one.text, /codex[^\n]*· high · running/);
+    assert.match(one.text, /^context 12\.3k\/200k \(6%\)$/m);
+    // A /context-style breakdown refreshes the same reading.
+    FakeProvider.of(worker.id).event('context', { total: 50000, max: 200000 });
+    st = await env.call(parent.id, 'status', { task });
+    assert.match(st.text, /^context 50k\/200k \(25%\)$/m);
+    // A native subagent's usage (parentToolId) is not the worker's own window.
+    FakeProvider.of(worker.id).event('usage', { scope: 'request', parentToolId: 'call1', contextUsed: 999, contextWindow: 200000 });
+    st = await env.call(parent.id, 'status', { task });
+    assert.match(st.text, /^context 50k\/200k \(25%\)$/m);
+    // Without an explicit effort the worker runs on the CLI default, and status says so.
+    const dflt = await delegate(env, parent, { title: 'Sem esforço' });
+    const st2 = await env.call(parent.id, 'status');
+    assert.match(st2.text, new RegExp(dflt.delegation.taskId + ' · codex · default effort · '));
+    await env.sm.disposeAll();
+  });
+
   await test('bad arguments and unknown agents or tasks are refused', async () => {
     const env = setup({ agents: ['claude', 'codex'] });
     const parent = env.coordinator();
@@ -365,7 +396,7 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
     const full = await env.call(parent.id, 'status', { task, full: true });
     assert.ok(full.text.includes(long));
     const list = await env.call(parent.id, 'status');
-    assert.match(list.text, new RegExp(`^${task} · codex · completed · `));
+    assert.match(list.text, new RegExp(`^${task} · codex · default effort · completed · `));
     await env.sm.disposeAll();
   });
 

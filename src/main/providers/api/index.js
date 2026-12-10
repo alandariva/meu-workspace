@@ -132,13 +132,20 @@ class ApiProvider extends BaseProvider {
     this.loadModels().catch(() => {});
   }
 
-  /** What the app knows of the current model, for declaring it when pi's catalog does not. */
+  /**
+   * What the app knows of the current model, for declaring it when pi's catalog does not.
+   * Precedence for the window: the agent's manual value (the user's word, wins over
+   * everything) → the endpoint's own listing → the built-in family table → the 128k default
+   * in pi-config. `manual` marks the first tier so pi-config also overrides pi's catalog.
+   */
   async modelInfo(model) {
-    let contextWindow = this.windows.get(model) || knownWindow(model) || null;
+    let contextWindow = this.agent?.contextWindow || null;
+    const manual = !!contextWindow;
+    if (!contextWindow) contextWindow = this.windows.get(model) || knownWindow(model) || null;
     if (!contextWindow && this.kind === 'ollama') {
       try { contextWindow = (await ollamaContext(this.agent, model))?.max || null; } catch { contextWindow = null; }
     }
-    return { contextWindow, cost: priceFor(this.kind, model) };
+    return { contextWindow, manual, cost: priceFor(this.kind, model) };
   }
 
   async launch() {
@@ -167,7 +174,11 @@ class ApiProvider extends BaseProvider {
     const state = await this.command({ type: 'get_state' }, START_TIMEOUT_MS);
     this.sessionState = state || {};
     const m = state && state.model;
-    if (m && m.contextWindow) this.windows.set(m.id, m.contextWindow);
+    // Only a listing-sourced window is trusted here: pi merely echoes the value it was
+    // declared with, so recording it back would lock in the 128k default as if discovered
+    // (the `manual` value needs no recording either — it comes from the agent every launch).
+    if (m && m.contextWindow && !this.agent?.contextWindow && knownWindow(m.id)) this.windows.set(m.id, m.contextWindow);
+    else if (m && m.contextWindow) this.windows.delete(m.id);
     // A model with no price (declared by the app without one): pi counts zero; the app shows unknown.
     const c = m && m.cost;
     this.priceUnknown = !!c && !c.input && !c.output && this.kind !== 'ollama';
@@ -484,7 +495,7 @@ class ApiProvider extends BaseProvider {
     for (const k of Object.keys(t.total)) t.total[k] += usage[k] || 0;
     const reqCost = !this.priceUnknown && u.cost && typeof u.cost.total === 'number' ? u.cost.total : null;
     if (reqCost == null) t.costKnown = false; else t.cost += reqCost;
-    const window = this.windows.get(t.model) || this.windows.get(this.model()) || null;
+    const window = this.agent?.contextWindow || this.windows.get(t.model) || this.windows.get(this.model()) || null;
     const contextUsed = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
     t.lastContext = { used: contextUsed, window };
     this.event('usage', { scope: 'request', ...usage, contextUsed, contextWindow: window || undefined, costUsd: reqCost, model: t.model });
@@ -498,15 +509,18 @@ class ApiProvider extends BaseProvider {
     const stats = await this.command({ type: 'get_session_stats' });
     const c = stats && stats.contextUsage;
     if (!c || !c.contextWindow) return;
-    if (this.model()) this.windows.set(this.model(), c.contextWindow);
+    // The manual window is the user's word: pi's echo of it must never overwrite it in
+    // `windows` (a stale pi process would otherwise re-seed the old default on relaunch).
+    if (this.model() && !this.agent?.contextWindow) this.windows.set(this.model(), c.contextWindow);
+    const shown = this.agent?.contextWindow || c.contextWindow;
     if (c.tokens == null) return;
     this.event('context', {
-      total: c.tokens, max: c.contextWindow, percent: Math.round((c.tokens / c.contextWindow) * 1000) / 10, model: this.model(),
+      total: c.tokens, max: shown, percent: Math.round((c.tokens / shown) * 1000) / 10, model: this.model(),
       categories: [
         { name: 'Conversa (sistema, ferramentas e mensagens)', tokens: c.tokens, kind: 'used' },
-        { name: 'Espaço livre', tokens: Math.max(0, c.contextWindow - c.tokens), kind: 'free' },
+        { name: 'Espaço livre', tokens: Math.max(0, shown - c.tokens), kind: 'free' },
       ],
-      details: { source: 'pi', note: 'Estimativa do pi (a mesma que decide a compactação automática).', sessionCostUsd: stats.cost },
+      details: { source: 'pi', note: this.agent?.contextWindow ? `Janela definida manualmente no agente (${shown} tokens). Estimativa do pi (a mesma que decide a compactação automática).` : 'Estimativa do pi (a mesma que decide a compactação automática).', sessionCostUsd: stats.cost },
     });
   }
 
@@ -613,6 +627,18 @@ class ApiProvider extends BaseProvider {
     try {
       this.models = await listModels(this.agent);
       for (const m of this.models) if (m.contextWindow) this.windows.set(m.id, m.contextWindow);
+      // Listing-sourced windows only take effect on the next pi (re)launch: if the endpoint
+      // now reports a different window for the model this session runs, restart pi (between
+      // turns) so the declaration — and the auto-compaction it drives — catches up. A manual
+      // window already wins everywhere, so no relaunch is owed for it.
+      if (this.proc && !this.agent?.contextWindow && !this.busy && !this.disposed) {
+        const cur = this.stateModelWindow();
+        const want = this.windows.get(this.model()) || null;
+        if (cur && want && cur !== want) {
+          this.relaunchWanted = true;
+          void this.relaunch().catch((e) => this.log('warn', `reinício do pi: ${e.message}`, 'pi'));
+        }
+      }
       const def = this.agent.model;
       this.event('info', {
         models: [
@@ -624,6 +650,12 @@ class ApiProvider extends BaseProvider {
     } catch (e) {
       this.log('warn', `não foi possível listar os modelos: ${e.message}`, 'api');
     }
+  }
+
+  /** The window pi currently runs this session's model with, per the last get_state. */
+  stateModelWindow() {
+    const m = this.sessionState && this.sessionState.model;
+    return m && m.id === this.model() && m.contextWindow ? m.contextWindow : null;
   }
 
   async refresh() {

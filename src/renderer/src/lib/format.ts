@@ -8,6 +8,17 @@ export function fmtTokens(n: number | null | undefined): string {
   return String(Math.round(n));
 }
 
+/** A token count as typed by the user ('1M', '128k', '1048576', '1,5M') → tokens, or null. */
+export function parseTokens(s: string | number | null | undefined): number | null {
+  if (s == null || s === '') return null;
+  if (typeof s === 'number') return Number.isFinite(s) && s > 0 ? Math.round(s) : null;
+  const m = /^([0-9][0-9.,]*)([kmg])?$/i.exec(String(s).trim().replace(/\s+/g, ''));
+  if (!m) return null;
+  const mult = { k: 1e3, m: 1e6, g: 1e9 }[(m[2] || '').toLowerCase()] || 1;
+  const n = Number(m[1].replace(/\./g, '').replace(',', '.'));
+  return Number.isFinite(n) && n > 0 ? Math.round(n * mult) : null;
+}
+
 export const fmtInt = (n: number | null | undefined) => (n == null ? '—' : Math.round(n).toLocaleString('pt-BR'));
 
 export function fmtMs(ms: number | null | undefined): string {

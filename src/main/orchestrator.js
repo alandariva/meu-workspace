@@ -91,6 +91,31 @@ function localTime(ts) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** A worker's effort for status text: 'default' (or unset) is the CLI/endpoint's own choice, said as such. */
+function effortOf(meta) {
+  return meta && meta.effort && meta.effort !== 'default' ? meta.effort : 'default effort';
+}
+
+/** Compact token count for status text: 12345 -> "12.3k", 1234567 -> "1.23M". */
+function fmtTok(n) {
+  if (!Number.isFinite(n)) return '?';
+  if (n >= 1e6) return (n / 1e6).toFixed(2).replace(/\.0+$|\.(\d)0$/, '.$1') + 'M';
+  if (n >= 1e4) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+  if (n >= 1e3) return (n / 1e3).toFixed(2).replace(/0$/, '') + 'k';
+  return String(Math.round(n));
+}
+
+/** "context 12.3k/200k (6%)" from a worker's last reading, or '' when nothing was reported yet. */
+function contextText(ctx) {
+  if (!ctx || !Number.isFinite(ctx.used)) return '';
+  const used = fmtTok(ctx.used);
+  const hasWin = Number.isFinite(ctx.window) && ctx.window > 0;
+  const win = hasWin ? fmtTok(ctx.window) : null;
+  const pct = hasWin ? ' (' + Math.round((ctx.used / ctx.window) * 100) + '%)' : '';
+  const approx = ctx.approximate ? ' approx' : '';
+  return 'context ' + used + (win ? '/' + win : '') + pct + approx;
+}
+
 /** The text a coordinator gets: cut at 6000 characters, with how to read the rest. */
 function clip(text, taskId) {
   const t = String(text || '');
@@ -375,7 +400,7 @@ class Orchestrator {
   track(id) {
     let w = this.live.get(id);
     if (!w) {
-      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null, resumeTimer: null };
+      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null, resumeTimer: null, context: null };
       this.live.set(id, w);
     }
     return w;
@@ -588,7 +613,8 @@ class Orchestrator {
         const d = m.delegation;
         const pending = d.deliveredAt === null ? ' (report not delivered yet)' : '';
         const resume = d.resumeAt ? ` (resumes on its own at ${localTime(d.resumeAt)})` : '';
-        return `${d.taskId} · ${m.provider} · ${d.status}${resume}${pending} · ${m.title} · ${age(now - d.createdAt)}`;
+        const ctx = contextText(this.live.get(m.id)?.context);
+        return `${d.taskId} · ${m.provider} · ${effortOf(m)} · ${d.status}${resume}${pending}${ctx ? ` · ${ctx}` : ''} · ${m.title} · ${age(now - d.createdAt)}`;
       }).join('\n'));
     }
     const worker = this.findWorker(caller.id, args.task);
@@ -596,9 +622,11 @@ class Orchestrator {
     const d = worker.delegation;
     const model = worker.resolvedModel || (worker.model && worker.model !== 'default' ? worker.model : null);
     const lines = [
-      `task ${d.taskId} · ${worker.provider}${model ? ` (${model})` : ''} · ${d.status} · runs ${d.runs || 0} · ${d.workspace}${worker.worktree ? ` (branch ${worker.worktree.branch}, ${worker.cwd})` : ''}`,
+      `task ${d.taskId} · ${worker.provider}${model ? ` (${model})` : ''} · ${effortOf(worker)} · ${d.status} · runs ${d.runs || 0} · ${d.workspace}${worker.worktree ? ` (branch ${worker.worktree.branch}, ${worker.cwd})` : ''}`,
       `title: ${worker.title}`,
     ];
+    const ctxLine = contextText(this.live.get(worker.id)?.context);
+    if (ctxLine) lines.push(ctxLine);
     if (d.note) lines.push(`note: ${d.note}`);
     if (d.resumeAt) lines.push(`resumes on its own at ${localTime(d.resumeAt)} (stop cancels it; message resumes it now)`);
     if (d.result) {
@@ -869,6 +897,17 @@ class Orchestrator {
       case 'ui.request':
         this.waitFor(meta, w, `ui:${ev.requestId}`, ev.title || 'a question');
         return;
+      case 'usage':
+        // A usage with parentToolId is a native subagent's request, not this session's window.
+        if (!ev.parentToolId && ev.contextUsed != null && (ev.scope === 'request' || ev.scope === 'turn' || ev.scope === undefined)) {
+          w.context = { used: ev.contextUsed, window: ev.contextWindow || w.context?.window, approximate: !!ev.approximate };
+        }
+        return;
+      case 'context':
+        if (ev.total != null && (ev.max || w.context?.window)) {
+          w.context = { used: ev.total, window: ev.max || w.context?.window, approximate: false };
+        }
+        return;
       case 'permission.resolved':
         this.waitDone(meta, w, `p:${ev.requestId}`);
         return;
@@ -973,6 +1012,7 @@ class Orchestrator {
     if (!at) return;
     const wait = Math.min(Math.max(minDelay, at - this.clock.now()), MAX_TIMER_MS);
     w.resumeTimer = this.clock.setTimeout(() => {
+
       w.resumeTimer = null;
       if (this.clock.now() < at) { this.armResume(meta); return; }
       void this.autoResume(meta.id);

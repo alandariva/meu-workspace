@@ -78,7 +78,7 @@ function buildTools(env = process.env) {
     status: {
       name: 'status',
       title: 'Workers status',
-      description: 'Without task: one line per worker you started (id, agent, state, title, age), old ones included. With task: its state and last report (cut at 6000 characters; full=true for the whole text).',
+      description: 'Without task: one line per worker you started (id, agent, effort, state, context used/window when reported, title, age), old ones included. With task: the same details plus its last report (cut at 6000 characters; full=true for the whole text).',
       inputSchema: {
         type: 'object',
         properties: { task, full: { type: 'boolean' } },

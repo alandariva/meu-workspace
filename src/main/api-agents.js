@@ -14,6 +14,21 @@ const { writeFileAtomic } = require('./atomic-write');
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
+// A manually declared context window (tokens): the user's word for a model whose endpoint does
+// not report one (or reports it wrong). 0/blank clears it; the useful range clamps sane values.
+const contextWindowOf = (v) => {
+  let n;
+  if (typeof v === 'number') n = v;
+  else {
+    const m = /^([0-9][0-9.,]*)([kmg])?$/i.exec(String(v ?? '').trim().replace(/\s+/g, ''));
+    if (!m) return null;
+    const mult = { k: 1e3, m: 1e6, g: 1e9 }[(m[2] || '').toLowerCase()] || 1;
+    n = Number(m[1].replace(/\./g, '').replace(',', '.')) * mult;
+  }
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(Math.max(Math.round(n), 1024), 10000000);
+};
+
 class ApiAgentStore {
   /** cipher: { available(): boolean, encrypt(text): string(base64), decrypt(base64): string } */
   constructor(file, cipher) {
@@ -81,6 +96,7 @@ class ApiAgentStore {
       name, kind,
       baseUrl: baseUrl && baseUrl !== KINDS[kind].defaultBaseUrl ? baseUrl : '',
       model: str(input.model, 200),
+      contextWindow: input.contextWindow !== undefined ? contextWindowOf(input.contextWindow) : agent.contextWindow || null,
       systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt.slice(0, 20000) : '',
       updatedAt: now,
     });

@@ -35,6 +35,11 @@ function thinkingFor(effort) {
  * Which pi provider serves this agent, and how to declare a model the catalog may not know.
  * modelInfo: { contextWindow?, cost? } — what the app knows of the model (cost: USD per
  * million tokens, from catalog.js; unknown = zero for pi, and the app shows the cost as unknown).
+ *
+ * A manually declared window (modelInfo.contextWindow, from the agent's own field) also goes
+ * into `modelOverrides` of the official providers: pi's built-in catalog would otherwise win
+ * over the user's value, and the override is the topmost layer pi applies. Auto-detected
+ * windows never override the catalog — the catalog's own value is the better source there.
  */
 function providerFor(agent, modelId, modelInfo = {}) {
   const kind = KINDS[agent.kind] ? agent.kind : 'openai';
@@ -46,16 +51,23 @@ function providerFor(agent, modelId, modelInfo = {}) {
     // every thinking level to 'off' (no reasoning_effort is ever sent). The session's level
     // decides whether one is sent; a model that cannot reason never gets asked for one.
     reasoning: true,
+    // Opting into xhigh/max: without entries here pi treats them as unsupported and silently
+    // clamps them to 'high'. Sending what the session picked is the contract — if the endpoint
+    // rejects the value, that error surfaces instead of a hidden downgrade.
+    thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
     input: ['text', 'image'],
     contextWindow: modelInfo.contextWindow || 128000,
     maxTokens: modelInfo.maxTokens || 32000,
     cost: modelInfo.cost || ZERO_COST,
   };
+  const override = modelInfo.manual && modelInfo.contextWindow
+    ? { modelOverrides: { [modelId]: { contextWindow: modelInfo.contextWindow } } }
+    : {};
   if (official && kind === 'anthropic') {
-    return { id: 'anthropic', config: {}, fallbackModel: { ...declared, api: 'anthropic-messages', baseUrl: KINDS.anthropic.defaultBaseUrl } };
+    return { id: 'anthropic', config: { ...override }, fallbackModel: { ...declared, api: 'anthropic-messages', baseUrl: KINDS.anthropic.defaultBaseUrl } };
   }
   if (official && kind === 'openai') {
-    return { id: 'openai', config: {}, fallbackModel: { ...declared, api: 'openai-responses', baseUrl: KINDS.openai.defaultBaseUrl } };
+    return { id: 'openai', config: { ...override }, fallbackModel: { ...declared, api: 'openai-responses', baseUrl: KINDS.openai.defaultBaseUrl } };
   }
   const api = kind === 'anthropic' ? 'anthropic-messages' : 'openai-completions';
   return {

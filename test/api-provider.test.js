@@ -29,7 +29,10 @@ const makeProvider = F.providerFactory(tmp, work);
   await test('o modelo declarado sempre permite raciocínio; o nível da sessão decide o envio', () => {
     const m = providerFor({ kind: 'openai', name: 'Meta', baseUrl: 'https://api.meta.ai/v1', apiKey: 'k' }, 'muse-1');
     assert.strictEqual(m.config.models[0].reasoning, true);
-    assert.strictEqual(providerFor({ kind: 'anthropic', name: 'A', apiKey: 'k' }, 'claude-x').fallbackModel.reasoning, true);
+    assert.deepStrictEqual(m.config.models[0].thinkingLevelMap, { xhigh: 'xhigh', max: 'max' }, 'xhigh/max declarados: sem o mapa o pi os trunca para high em silêncio');
+    const fb = providerFor({ kind: 'anthropic', name: 'A', apiKey: 'k' }, 'claude-x');
+    assert.strictEqual(fb.fallbackModel.reasoning, true);
+    assert.deepStrictEqual(fb.fallbackModel.thinkingLevelMap, { xhigh: 'xhigh', max: 'max' });
     const def = buildHostConfig({ agent: anthropicAgent, meta: { cwd: work, effort: 'default' }, modelId: 'claude-test', toolMode: 'direct', agentDir: 'A', sessionDir: 'S' });
     assert.strictEqual(def.config.thinkingLevel, 'off', "effort 'default' vira 'off' explícito (o endpoint decide)");
     const none = buildHostConfig({ agent: anthropicAgent, meta: { cwd: work, effort: 'none' }, modelId: 'claude-test', toolMode: 'direct', agentDir: 'A', sessionDir: 'S' });
@@ -68,6 +71,19 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.match(config.appendSystemPrompt, /Responda sempre em português/);
     assert.strictEqual(thinkingFor('default'), undefined);
     assert.strictEqual(thinkingFor('none'), 'off');
+  });
+  await test('contexto manual do agente: declarado no mw-api e modelOverrides no oficial', () => {
+    const { knownWindow } = require('../src/main/providers/api/catalog');
+    assert.strictEqual(knownWindow('muse-ember-1.1'), 1048576);
+    assert.strictEqual(knownWindow('meta/muse-ember-1.1:free'), 1048576);
+    assert.strictEqual(knownWindow('muse-glimmer-30b'), 131072);
+    const mw = providerFor(openaiAgent, 'muse-ember-1.1', { contextWindow: 500000, manual: true });
+    assert.strictEqual(mw.config.models[0].contextWindow, 500000);
+    const off = providerFor({ kind: 'anthropic', apiKey: 'k' }, 'claude-x', { contextWindow: 500000, manual: true });
+    assert.deepStrictEqual(off.config.modelOverrides, { 'claude-x': { contextWindow: 500000 } }, 'o manual vence o catálogo embutido do pi');
+    assert.strictEqual(off.fallbackModel.contextWindow, 500000);
+    const auto = providerFor({ kind: 'anthropic', apiKey: 'k' }, 'claude-x', { contextWindow: 500000 });
+    assert.deepStrictEqual(auto.config, {}, 'sem manual, o catálogo do pi não é sobrescrito');
   });
   await test('resultText e scriptTitle', () => {
     assert.strictEqual(resultText({ content: [{ type: 'text', text: 'a' }, { type: 'image', mimeType: 'image/png' }] }), 'a\n[imagem image/png]');
@@ -419,6 +435,16 @@ const makeProvider = F.providerFactory(tmp, work);
       api.requests.length = 0;
       await turn(o.p, o.events, 'pense pouco');
       assert.strictEqual(api.requests[0].body.reasoning_effort, 'low');
+      // O nível escolhido vai como está: nada de downgrade silencioso para 'high'.
+      for (const level of ['xhigh', 'max']) {
+        await o.p.update({ effort: level });
+        const state = await o.p.command({ type: 'get_state' });
+        assert.strictEqual(state.thinkingLevel, level, `pi mantém ${level}`);
+        api.script = [openaiText(`Nível ${level}.`)];
+        api.requests.length = 0;
+        await turn(o.p, o.events, 'pense a fundo');
+        assert.strictEqual(api.requests[0].body.reasoning_effort, level);
+      }
       await o.p.update({ effort: 'default' });
       api.script = [openaiText('Padrão de novo.')];
       api.requests.length = 0;
@@ -475,6 +501,20 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.throws(() => store.save({ name: 'x', kind: 'nada' }));
     assert.throws(() => store.save({ name: 'x', kind: 'ollama', baseUrl: 'ftp://x' }));
     assert.ok(store.remove(a.id));
+  });
+  await test('armazenamento: contexto manual normalizado, persistido e limpo com 0/vazio', () => {
+    const file = path.join(tmp, 'agents-context.json');
+    const cipher = { available: () => true, encrypt: (t) => Buffer.from(`enc:${t}`).toString('base64'), decrypt: (b) => Buffer.from(b, 'base64').toString().slice(4) };
+    const store = new ApiAgentStore(file, cipher);
+    const a = store.save({ name: 'Meta', kind: 'openai', apiKey: 'sk-x', model: 'muse-ember-1.1', contextWindow: 1048576 });
+    assert.strictEqual(a.contextWindow, 1048576);
+    assert.strictEqual(new ApiAgentStore(file, cipher).resolve(a.id).contextWindow, 1048576);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '1M' }).contextWindow, 1000000);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '128k' }).contextWindow, 128000);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '1.048.576' }).contextWindow, 1048576);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '' }).contextWindow, null, 'vazio limpa');
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai' }).contextWindow, null, 'omitido mantém limpo');
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: 50 }).contextWindow, 1024, 'mínimo saneado');
   });
 
   await makeProvider.disposeAll();

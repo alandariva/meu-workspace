@@ -58,7 +58,7 @@ async function listModels(agent, { signal } = {}) {
   const official = /api\.openai\.com/.test(base);
   return (j.data || [])
     .filter((m) => m && m.id && !(official && OPENAI_NON_CHAT.test(m.id)))
-    .map((m) => ({ id: m.id, label: m.id, contextWindow: m.context_length || m.max_context_length || null }))
+    .map((m) => ({ id: m.id, label: m.id, contextWindow: m.context_length || m.max_context_length || knownWindow(m.id) || null }))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -79,14 +79,17 @@ async function ollamaContext(agent, model, { signal } = {}) {
 }
 
 // Context windows for model families whose API does not report one (longest prefix wins).
+// OpenRouter/Meta ids carry a vendor prefix ("meta/muse-ember-1.1:free"): knownWindow strips it,
+// like priceFor, so the prefix table matches the bare family name.
 const KNOWN_WINDOWS = [
   ['gpt-5', 400000], ['gpt-4.1', 1047576], ['gpt-4o', 128000], ['gpt-4-turbo', 128000], ['gpt-4', 8192],
   ['gpt-3.5', 16385], ['o1', 200000], ['o3', 200000], ['o4', 200000], ['chatgpt-4o', 128000],
   ['claude-haiku-4-5', 200000], ['claude-3', 200000], ['claude-', 1000000],
+  ['muse-ember', 1048576], ['muse-spark', 1048576], ['muse-wonder', 1048576], ['muse-glimmer', 131072],
 ];
 
 function knownWindow(model) {
-  const m = String(model || '').toLowerCase();
+  const m = String(model || '').toLowerCase().replace(/^.*\//, ''); // "meta/muse-ember-1.1:free" → "muse-ember-1.1:free"
   let best = null;
   for (const [prefix, n] of KNOWN_WINDOWS) if (m.startsWith(prefix) && (!best || prefix.length > best[0].length)) best = [prefix, n];
   return best ? best[1] : null;

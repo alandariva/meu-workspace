@@ -3,11 +3,11 @@
 // a session (a worker), who started it instead.
 import { useMemo, type ReactNode } from 'react';
 import { CornerLeftUp, ExternalLink, Square } from 'lucide-react';
-import { Note, Section } from '@/features/inspector/Section';
+import { Meter, Note, Section } from '@/features/inspector/Section';
 import { PROV_BG } from '@/features/project/shared';
-import { fmtClock, fmtMs, fmtRelative, PROVIDER_META, truncate } from '@/lib/format';
+import { fmtClock, fmtInt, fmtMs, fmtRelative, fmtTokens, PROVIDER_META, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { useApp } from '@/store/app-store';
+import { sessions, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { Delegation, DelegationStatus, SessionMeta, SessionState } from '@/store/types';
 
@@ -26,6 +26,47 @@ export const isDelegationActive = (status?: DelegationStatus) => status === 'sta
 
 const statusOf = (d: Delegation) => DELEGATION_STATUS[d.status] || { label: d.status, color: 'text-muted-foreground' };
 const modelOf = (m: SessionMeta) => m.resolvedModel || (m.model && m.model !== 'default' ? m.model : null);
+
+/** The effort a worker runs with; 'default' means the CLI/endpoint's own choice (nothing was sent). */
+const effortOf = (m: SessionMeta) => (m.effort && m.effort !== 'default' ? m.effort : null);
+
+/** Live context use of a worker session: its live reading, else the last /context-style breakdown. */
+function contextOf(id: string) {
+  const w = sessions.get(id);
+  const used = w?.contextLive?.used ?? w?.context?.total;
+  const window = w?.contextLive?.window || w?.context?.max;
+  return used != null ? { used, window, approximate: !!w?.contextLive?.approximate } : null;
+}
+
+const contextColor = (pct: number) => (pct >= 90 ? 'var(--err)' : pct >= 70 ? 'var(--warn)' : 'var(--info)');
+
+/** "12k / 200k" + meter + % — the same numbers the worker's own session shows. */
+function WorkerContext({ id }: { id: string }) {
+  // Re-render when this worker's session ticks (usage/context events bump its counter).
+  useApp((st) => st.ticks[id] || 0);
+  const c = contextOf(id);
+  if (!c) return null;
+  const win = c.window;
+  const pct = win ? (c.used / win) * 100 : null;
+  const label = win ? fmtTokens(c.used) + ' / ' + fmtTokens(win) : fmtTokens(c.used);
+  const title =
+    'Contexto do agente: ' +
+    fmtInt(c.used) +
+    (pct != null && win ? ' de ' + fmtInt(win) + ' tokens (' + pct.toFixed(1) + '%)' : ' tokens') +
+    (c.approximate ? ' — aproximado' : '');
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5" title={title}>
+      <span className="font-mono tabular-nums">{label}</span>
+      {pct != null ? (
+        <>
+          <Meter pct={pct} color={contextColor(pct)} className="w-10 shrink-0" />
+          <span className="tabular-nums">{pct.toFixed(0)}%</span>
+        </>
+      ) : null}
+      {c.approximate ? 'aprox.' : null}
+    </span>
+  );
+}
 
 /** Running: how long the current run takes; finished: when it ended. */
 function When({ d, now }: { d: Delegation; now: number }) {
@@ -54,6 +95,7 @@ function WorkerRow({ m, now }: { m: SessionMeta; now: number }) {
   const st = statusOf(d);
   const active = isDelegationActive(d.status);
   const model = modelOf(m);
+  const effort = effortOf(m);
   return (
     <div className="rounded-md border border-border bg-surface-2 px-2.5 py-2" data-worker={d.taskId}>
       <div className="flex min-w-0 items-start gap-2">
@@ -62,12 +104,13 @@ function WorkerRow({ m, now }: { m: SessionMeta; now: number }) {
           <div className="truncate text-xs font-medium" title={`${m.title}\ntarefa ${d.taskId}`}>{m.title}</div>
           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
             <span className={st.color}>{st.label}</span>
-            <span>{PROVIDER_META[m.provider]?.short || m.provider}{model ? ` · ${model}` : ''}</span>
+            <span>{PROVIDER_META[m.provider]?.short || m.provider}{model ? ' · ' + model : ''}{effort ? ' · ' + effort : ''}</span>
             <When d={d} now={now} />
             <ResumeAt d={d} />
             {d.runs > 1 && <span title="Vezes que o agente que delegou pediu trabalho a ele">{d.runs} rodadas</span>}
             {m.worktree && <span className="min-w-0 truncate text-info/80" title={m.worktree.path}>⎇ {m.worktree.branch}</span>}
           </div>
+          <WorkerContext id={m.id} />
         </div>
         <IconButton title="Abrir a sessão deste agente" onClick={() => void A.selectSession(m.id)}><ExternalLink className="size-3.5" /></IconButton>
         {(active || !!d.resumeAt) && (
@@ -87,6 +130,8 @@ function WorkerRow({ m, now }: { m: SessionMeta; now: number }) {
 function DelegatedBy({ meta, d, metas, now }: { meta: SessionMeta; d: Delegation; metas: SessionMeta[]; now: number }) {
   const parent = d.parentId ? metas.find((m) => m.id === d.parentId) : null;
   const st = statusOf(d);
+  const model = modelOf(meta);
+  const effort = effortOf(meta);
   return (
     <Section id="delegated" title="Agente delegado">
       <div className="space-y-1.5 text-xs">
@@ -99,6 +144,7 @@ function DelegatedBy({ meta, d, metas, now }: { meta: SessionMeta; d: Delegation
         ) : <Note>Delegada por uma sessão que foi excluída.</Note>}
         <div className="flex flex-wrap items-center gap-x-2 px-1 text-[11px] text-muted-foreground">
           <span className={st.color}>{st.label}</span>
+          <span>{PROVIDER_META[meta.provider]?.short || meta.provider}{model ? ' · ' + model : ''}{effort ? ' · ' + effort : ''}</span>
           <When d={d} now={now} />
           <ResumeAt d={d} />
           <span className="font-mono" title="Como o agente que delegou chama esta tarefa">{d.taskId}</span>
@@ -107,6 +153,9 @@ function DelegatedBy({ meta, d, metas, now }: { meta: SessionMeta; d: Delegation
               <Square className="size-2 fill-current" /> {isDelegationActive(d.status) ? 'Parar' : 'Cancelar retomada'}
             </button>
           )}
+        </div>
+        <div className="px-1 text-[11px] text-muted-foreground">
+          <WorkerContext id={meta.id} />
         </div>
       </div>
     </Section>
