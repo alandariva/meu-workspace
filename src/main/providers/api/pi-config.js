@@ -40,6 +40,9 @@ function thinkingFor(effort) {
  * into `modelOverrides` of the official providers: pi's built-in catalog would otherwise win
  * over the user's value, and the override is the topmost layer pi applies. Auto-detected
  * windows never override the catalog — the catalog's own value is the better source there.
+ * modelInfo.maxTokens (the agent's manual output limit) is always the user's word: it is
+ * declared and also overrides pi's catalog. pi sends it as each request's max_tokens /
+ * max_completion_tokens / max_output_tokens (clamped to the room left in the context window).
  */
 function providerFor(agent, modelId, modelInfo = {}) {
   const kind = KINDS[agent.kind] ? agent.kind : 'openai';
@@ -60,9 +63,11 @@ function providerFor(agent, modelId, modelInfo = {}) {
     maxTokens: modelInfo.maxTokens || 32000,
     cost: modelInfo.cost || ZERO_COST,
   };
-  const override = modelInfo.manual && modelInfo.contextWindow
-    ? { modelOverrides: { [modelId]: { contextWindow: modelInfo.contextWindow } } }
-    : {};
+  const manual = {
+    ...(modelInfo.manual && modelInfo.contextWindow ? { contextWindow: modelInfo.contextWindow } : {}),
+    ...(modelInfo.maxTokens ? { maxTokens: modelInfo.maxTokens } : {}),
+  };
+  const override = Object.keys(manual).length ? { modelOverrides: { [modelId]: manual } } : {};
   if (official && kind === 'anthropic') {
     return { id: 'anthropic', config: { ...override }, fallbackModel: { ...declared, api: 'anthropic-messages', baseUrl: KINDS.anthropic.defaultBaseUrl } };
   }

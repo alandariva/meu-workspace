@@ -22,7 +22,7 @@ const hintCls = 'text-xs text-muted-foreground [&_code]:rounded [&_code]:bg-surf
 
 export function agentSummary(a: ApiAgent) {
   const key = a.kind === 'ollama' && !a.hasKey ? '' : a.hasKey ? `chave ••••${a.keyHint || ''}` : 'sem chave';
-  return [API_KIND_META[a.kind]?.short || a.kind, a.model || 'sem modelo padrão', a.contextWindow ? `${fmtTokens(a.contextWindow)} ctx` : '', key].filter(Boolean).join(' · ');
+  return [API_KIND_META[a.kind]?.short || a.kind, a.model || 'sem modelo padrão', a.contextWindow ? `${fmtTokens(a.contextWindow)} ctx` : '', a.maxOutput ? `${fmtTokens(a.maxOutput)} saída` : '', key].filter(Boolean).join(' · ');
 }
 
 function KeychainWarning() {
@@ -98,6 +98,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
   const [clearKey, setClearKey] = useState(false);
   const [model, setModel] = useState(existing?.model || '');
   const [contextWindow, setContextWindow] = useState(existing?.contextWindow ? String(existing.contextWindow) : '');
+  const [maxOutput, setMaxOutput] = useState(existing?.maxOutput ? String(existing.maxOutput) : '');
   const [systemPrompt, setSystemPrompt] = useState(existing?.systemPrompt || '');
   const [test, setTest] = useState<Test>({ state: 'idle', models: [] });
   const [busy, setBusy] = useState(false);
@@ -118,6 +119,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
   const draft = () => ({
     id: existing?.id, name: name.trim(), kind, baseUrl: baseUrl.trim(), model: model.trim(), systemPrompt,
     contextWindow: parseTokens(contextWindow),
+    maxOutput: parseTokens(maxOutput),
     apiKey: clearKey ? '' : apiKey.trim() || undefined,
   });
 
@@ -147,6 +149,7 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
   const save = async () => {
     if (!name.trim()) { setError('Dê um nome ao agente.'); return; }
     if (contextWindow.trim() && parseTokens(contextWindow) == null) { setError(`Contexto inválido: "${contextWindow}". Use um número de tokens (ex.: 1048576) ou com sufixo (1M, 128k).`); return; }
+    if (maxOutput.trim() && parseTokens(maxOutput) == null) { setError(`Máx. de saída inválido: "${maxOutput}". Use um número de tokens (ex.: 131072) ou com sufixo (128k).`); return; }
     if (needsKey && !savedKeyUsable && !apiKey.trim() && !baseUrl.trim()) { setError(`Informe a chave de API da ${meta.name}.`); return; }
     setBusy(true);
     setError(null);
@@ -270,6 +273,16 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setContextWindow(String(m.contextWindow)); } }}
                     >usar</span>
                   ) : null}
+                  {m.maxOutput ? (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      title={`Usar ${fmtTokens(m.maxOutput)} (${m.maxOutput.toLocaleString('pt-BR')} tokens) como máximo de saída deste agente`}
+                      className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground hover:border-info hover:text-foreground"
+                      onClick={(e) => { e.stopPropagation(); setMaxOutput(String(m.maxOutput)); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setMaxOutput(String(m.maxOutput)); } }}
+                    >{fmtTokens(m.maxOutput)} saída</span>
+                  ) : null}
                 </button>
               ))}
               {!shown.length && <div className="px-2 py-1 text-xs text-muted-foreground">Nenhum modelo com esse nome (o nome digitado será usado assim mesmo).</div>}
@@ -295,6 +308,25 @@ function AgentForm({ id, initialKind, back, newSession }: { id?: string; initial
             )}
           </div>
           <div className={hintCls}>Janela de contexto declarada deste agente, válida para qualquer modelo dele. Vazio = o app detecta sozinho (catálogo da API e tabela embutida) e, sem saber, usa 128k — informe aqui quando a API não anuncia a janela (ex.: <code>muse-ember-1.1</code> = <code>1048576</code>) ou quando quiser limitar abaixo do máximo. Vale também para modelos trocados na sessão. Na lista de modelos acima, “usar” preenche a partir do anunciado.</div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="aa-max-output" className={fieldLabel}>Máx. de saída (tokens) — opcional</Label>
+          <div className="grid grid-cols-[1fr_auto] items-start gap-2">
+            <Input
+              id="aa-max-output"
+              value={maxOutput}
+              spellCheck={false}
+              inputMode="text"
+              placeholder="auto (ex.: 131072, 128k)"
+              onChange={(e) => setMaxOutput(e.target.value)}
+              className="h-8 font-mono text-xs md:text-xs"
+            />
+            {parseTokens(maxOutput) != null && (
+              <div className="pb-1 text-xs text-muted-foreground">{parseTokens(maxOutput)!.toLocaleString('pt-BR')} tokens</div>
+            )}
+          </div>
+          <div className={hintCls}>Limite de tokens gerados por resposta (o <code>max_tokens</code> enviado à API), incluindo os de raciocínio. Vazio = catálogo do pi nos modelos oficiais e, nos demais, 32k. Aumente quando aparecer “A resposta foi cortada no limite de tokens de saída”. É só um teto: não aumenta o custo; um valor acima do que o modelo aceita faz a API recusar a requisição. Vale também para modelos trocados na sessão.</div>
         </div>
 
         <div className="flex flex-col gap-1.5">

@@ -14,9 +14,10 @@ const { writeFileAtomic } = require('./atomic-write');
 
 const str = (v, max = 200) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-// A manually declared context window (tokens): the user's word for a model whose endpoint does
-// not report one (or reports it wrong). 0/blank clears it; the useful range clamps sane values.
-const contextWindowOf = (v) => {
+// A manually declared token count (context window or output limit): the user's word for a model
+// whose endpoint does not report one (or reports it wrong). 0/blank clears it; the useful range
+// clamps sane values.
+const tokensOf = (v, min = 1024) => {
   let n;
   if (typeof v === 'number') n = v;
   else {
@@ -26,8 +27,10 @@ const contextWindowOf = (v) => {
     n = Number(m[1].replace(/\./g, '').replace(',', '.')) * mult;
   }
   if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.min(Math.max(Math.round(n), 1024), 10000000);
+  return Math.min(Math.max(Math.round(n), min), 10000000);
 };
+const contextWindowOf = (v) => tokensOf(v, 1024);
+const maxOutputOf = (v) => tokensOf(v, 256);
 
 class ApiAgentStore {
   /** cipher: { available(): boolean, encrypt(text): string(base64), decrypt(base64): string } */
@@ -97,6 +100,7 @@ class ApiAgentStore {
       baseUrl: baseUrl && baseUrl !== KINDS[kind].defaultBaseUrl ? baseUrl : '',
       model: str(input.model, 200),
       contextWindow: input.contextWindow !== undefined ? contextWindowOf(input.contextWindow) : agent.contextWindow || null,
+      maxOutput: input.maxOutput !== undefined ? maxOutputOf(input.maxOutput) : agent.maxOutput || null,
       systemPrompt: typeof input.systemPrompt === 'string' ? input.systemPrompt.slice(0, 20000) : '',
       updatedAt: now,
     });

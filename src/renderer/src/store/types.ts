@@ -119,10 +119,12 @@ export interface ApiAgent {
   id: string; name: string; kind: ApiKind; baseUrl: string; model: string; systemPrompt: string;
   /** Manually declared context window (tokens) for this agent's models; null = auto-detect. */
   contextWindow?: number | null;
+  /** Manually declared output limit (max tokens per response); null = pi's catalog or 32k. */
+  maxOutput?: number | null;
   hasKey: boolean; keyHint?: string; keyEncrypted?: boolean; createdAt: number; updatedAt: number;
 }
 /** Form data sent to save: apiKey undefined keeps the saved key, '' removes it. */
-export interface ApiAgentDraft { id?: string; name: string; kind: ApiKind; baseUrl?: string; model?: string; systemPrompt?: string; apiKey?: string | null; contextWindow?: number | null }
+export interface ApiAgentDraft { id?: string; name: string; kind: ApiKind; baseUrl?: string; model?: string; systemPrompt?: string; apiKey?: string | null; contextWindow?: number | null; maxOutput?: number | null }
 export interface ApiKindInfo { label: string; defaultBaseUrl: string; needsKey: boolean }
 export interface ApiModel { id: string; label: string; contextWindow?: number | null; maxOutput?: number | null; description?: string }
 

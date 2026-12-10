@@ -137,6 +137,8 @@ class ApiProvider extends BaseProvider {
    * Precedence for the window: the agent's manual value (the user's word, wins over
    * everything) → the endpoint's own listing → the built-in family table → the 128k default
    * in pi-config. `manual` marks the first tier so pi-config also overrides pi's catalog.
+   * maxTokens (output limit per response) is only ever the agent's manual value: without it pi's
+   * catalog decides for the official providers, and pi-config's default for the others.
    */
   async modelInfo(model) {
     let contextWindow = this.agent?.contextWindow || null;
@@ -145,7 +147,7 @@ class ApiProvider extends BaseProvider {
     if (!contextWindow && this.kind === 'ollama') {
       try { contextWindow = (await ollamaContext(this.agent, model))?.max || null; } catch { contextWindow = null; }
     }
-    return { contextWindow, manual, cost: priceFor(this.kind, model) };
+    return { contextWindow, manual, maxTokens: this.agent?.maxOutput || null, cost: priceFor(this.kind, model) };
   }
 
   async launch() {

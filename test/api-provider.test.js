@@ -85,6 +85,18 @@ const makeProvider = F.providerFactory(tmp, work);
     const auto = providerFor({ kind: 'anthropic', apiKey: 'k' }, 'claude-x', { contextWindow: 500000 });
     assert.deepStrictEqual(auto.config, {}, 'sem manual, o catálogo do pi não é sobrescrito');
   });
+  await test('máx. de saída manual: declarado no mw-api, modelOverrides no oficial, 32k sem ele', () => {
+    assert.strictEqual(providerFor(openaiAgent, 'muse-ember-1.1', {}).config.models[0].maxTokens, 32000);
+    const mw = providerFor(openaiAgent, 'muse-ember-1.1', { maxTokens: 131072 });
+    assert.strictEqual(mw.config.models[0].maxTokens, 131072);
+    const off = providerFor({ kind: 'anthropic', apiKey: 'k' }, 'claude-x', { maxTokens: 64000 });
+    assert.deepStrictEqual(off.config.modelOverrides, { 'claude-x': { maxTokens: 64000 } }, 'vence o catálogo embutido do pi');
+    assert.strictEqual(off.fallbackModel.maxTokens, 64000);
+    const both = providerFor({ kind: 'openai', apiKey: 'k' }, 'gpt-x', { contextWindow: 400000, manual: true, maxTokens: 100000 });
+    assert.deepStrictEqual(both.config.modelOverrides, { 'gpt-x': { contextWindow: 400000, maxTokens: 100000 } });
+    const autoWin = providerFor({ kind: 'openai', apiKey: 'k' }, 'gpt-x', { contextWindow: 400000, maxTokens: 100000 });
+    assert.deepStrictEqual(autoWin.config.modelOverrides, { 'gpt-x': { maxTokens: 100000 } }, 'janela detectada não vira override');
+  });
   await test('resultText e scriptTitle', () => {
     assert.strictEqual(resultText({ content: [{ type: 'text', text: 'a' }, { type: 'image', mimeType: 'image/png' }] }), 'a\n[imagem image/png]');
     assert.strictEqual(scriptTitle({ code: '// @options: {}\nconst x = 1;' }), 'codemode: const x = 1;');
@@ -515,6 +527,17 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '' }).contextWindow, null, 'vazio limpa');
     assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai' }).contextWindow, null, 'omitido mantém limpo');
     assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: 50 }).contextWindow, 1024, 'mínimo saneado');
+  });
+  await test('armazenamento: máx. de saída manual normalizado, persistido e limpo com vazio', () => {
+    const file = path.join(tmp, 'agents-max-output.json');
+    const store = new ApiAgentStore(file, null);
+    const a = store.save({ name: 'Meta', kind: 'openai', model: 'muse-ember-1.1', maxOutput: '128k' });
+    assert.strictEqual(a.maxOutput, 128000);
+    assert.strictEqual(new ApiAgentStore(file, null).resolve(a.id).maxOutput, 128000);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', contextWindow: '1M' }).maxOutput, 128000, 'omitido mantém');
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', maxOutput: 524288 }).maxOutput, 524288);
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', maxOutput: 10 }).maxOutput, 256, 'mínimo saneado');
+    assert.strictEqual(store.save({ id: a.id, name: 'Meta', kind: 'openai', maxOutput: '' }).maxOutput, null, 'vazio limpa');
   });
 
   await makeProvider.disposeAll();
