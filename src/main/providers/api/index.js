@@ -20,7 +20,7 @@ const toolModes = require('../../tool-modes');
 const apiToolMode = require('../../tool-modes/api');
 const attach = require('../../attachments');
 const { KINDS, listModels, ollamaContext, knownWindow, priceFor } = require('./catalog');
-const { buildHostConfig, providerFor, thinkingFor } = require('./pi-config');
+const { buildHostConfig, thinkingFor } = require('./pi-config');
 
 // The host runs as a separate process: in a packaged build it must be a real file.
 const HOST_SCRIPT = path.join(__dirname, 'pi-host.mjs').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
@@ -29,9 +29,6 @@ const START_TIMEOUT_MS = 60000;
 const COMMAND_TIMEOUT_MS = 30000;
 const MAX_INLINE_BYTES = 5 * 1024 * 1024;
 const estTokens = (chars) => Math.ceil(chars / 4);
-/** Whether an effort asks for reasoning (a model the app declares to pi is declared with it then). */
-const reasons = (effort) => { const l = thinkingFor(effort); return !!l && l !== 'off'; };
-
 /** Text of a pi tool result (content blocks), images named instead of inlined. */
 function resultText(result) {
   if (!result) return '';
@@ -141,8 +138,7 @@ class ApiProvider extends BaseProvider {
     if (!contextWindow && this.kind === 'ollama') {
       try { contextWindow = (await ollamaContext(this.agent, model))?.max || null; } catch { contextWindow = null; }
     }
-    const level = thinkingFor(this.meta.effort);
-    return { contextWindow, reasoning: !!level && level !== 'off', cost: priceFor(this.kind, model) };
+    return { contextWindow, cost: priceFor(this.kind, model) };
   }
 
   async launch() {
@@ -584,7 +580,6 @@ class ApiProvider extends BaseProvider {
   async update(patch) {
     const prevModel = this.model();
     const prevMode = this.effectiveToolMode();
-    const prevEffort = this.meta.effort;
     Object.assign(this.meta, patch);
     if (patch.permissionMode !== undefined) {
       this.event('info', { permissionMode: patch.permissionMode });
@@ -594,20 +589,18 @@ class ApiProvider extends BaseProvider {
       }
     }
     if (patch.effort !== undefined && this.proc) {
-      const level = thinkingFor(patch.effort);
-      if (level) {
-        try { await this.command({ type: 'set_thinking_level', level }); } catch (e) { this.log('warn', `esforço: ${e.message}`, 'pi'); }
-      }
+      // 'default' has no pi level: 'off' is what omits reasoning_effort (endpoint default).
+      const level = thinkingFor(patch.effort) || 'off';
+      try { await this.command({ type: 'set_thinking_level', level }); } catch (e) { this.log('warn', `esforço: ${e.message}`, 'pi'); }
     }
     const modelChanged = this.model() !== prevModel;
     const modeChanged = patch.toolMode !== undefined && this.effectiveToolMode() !== prevMode;
-    // A model the app declares (own URL) carries the reasoning flag fixed at start: turning
-    // reasoning on or off for it takes a restart; between levels, set_thinking_level is enough.
-    const reasoningChanged = patch.effort !== undefined && reasons(prevEffort) !== reasons(this.meta.effort)
-      && !!this.agent && providerFor(this.agent, this.model()).id === 'mw-api';
+    // Restarting for an effort change is never needed: the declared model always allows
+    // reasoning and set_thinking_level applies on the next request (official catalog models
+    // included). This also covers a session resumed at a level an older build clamped to off.
     if (patch.toolMode !== undefined) this.emitToolMode();
     if (modelChanged) this.event('info', { model: this.model() });
-    if ((modelChanged || modeChanged || reasoningChanged) && this.proc) {
+    if ((modelChanged || modeChanged) && this.proc) {
       // pi fixes the provider definition and the codemode setup when the process starts.
       this.relaunchWanted = true;
       if (!this.busy) await this.relaunch();

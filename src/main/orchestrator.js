@@ -170,19 +170,22 @@ function pickModel(agent, list, model, effort) {
  * app only knows the list opportunistically (the agent's configured default, plus what running
  * sessions reported, per agent) — so an unknown id is NOT refused here, it is taken as given
  * and the worker's first turn surfaces any real error. A known list only fixes the casing of
- * an exact match. Effort is dropped (API agents have none).
+ * an exact match. The effort is passed through as given: the app's effort levels map onto the
+ * endpoint's reasoning parameter by the API provider.
  */
 function pickApiModel(list, model, effort) {
   const wantModel = typeof model === 'string' && model.trim() ? model.trim() : '';
-  if (!wantModel || wantModel.toLowerCase() === 'default') return { model: '', effort: '' };
+  const wantEffort = typeof effort === 'string' && effort.trim() ? effort.trim().toLowerCase() : '';
+  const effortOut = wantEffort === 'default' ? '' : wantEffort;
+  if (!wantModel || wantModel.toLowerCase() === 'default') return { model: '', effort: effortOut };
   // Only the casing is fixed, never the id: a near match ("gpt-5.5" vs "gpt-5.5-mini") is
   // another model, and swapping it silently would run the worker on what was not asked for.
   if (Array.isArray(list) && list.length) {
     const low = wantModel.toLowerCase();
     const exact = list.find((m) => String(m.id).toLowerCase() === low);
-    if (exact) return { model: exact.id === 'default' ? '' : exact.id, effort: '' };
+    if (exact) return { model: exact.id === 'default' ? '' : exact.id, effort: effortOut };
   }
-  return { model: wantModel, effort: '' };
+  return { model: wantModel, effort: effortOut };
 }
 
 /**

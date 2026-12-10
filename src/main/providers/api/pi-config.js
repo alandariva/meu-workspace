@@ -20,7 +20,11 @@ const THINKING = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'm
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const trimSlash = (s) => String(s || '').trim().replace(/\/+$/, '');
 
-/** The pi thinking level for the session's effort, or undefined for the model's own default. */
+/**
+ * The pi thinking level for the session's effort, or undefined when the session did not pick one
+ * ('default'). Pi has no "unset" level: whoever hands a level to pi maps undefined to 'off',
+ * which sends no reasoning_effort — the endpoint's own default applies, as before the pi migration.
+ */
 function thinkingFor(effort) {
   const e = String(effort || '').trim().toLowerCase();
   if (e === 'none') return 'off';
@@ -29,7 +33,7 @@ function thinkingFor(effort) {
 
 /**
  * Which pi provider serves this agent, and how to declare a model the catalog may not know.
- * modelInfo: { contextWindow?, reasoning?, cost? } — what the app knows of the model (cost: USD per
+ * modelInfo: { contextWindow?, cost? } — what the app knows of the model (cost: USD per
  * million tokens, from catalog.js; unknown = zero for pi, and the app shows the cost as unknown).
  */
 function providerFor(agent, modelId, modelInfo = {}) {
@@ -38,7 +42,10 @@ function providerFor(agent, modelId, modelInfo = {}) {
   const official = !base || base === trimSlash(KINDS[kind].defaultBaseUrl);
   const declared = {
     id: modelId, name: modelId,
-    reasoning: !!modelInfo.reasoning,
+    // Reasoning is a model capability, not a session setting: leaving it false makes pi clamp
+    // every thinking level to 'off' (no reasoning_effort is ever sent). The session's level
+    // decides whether one is sent; a model that cannot reason never gets asked for one.
+    reasoning: true,
     input: ['text', 'image'],
     contextWindow: modelInfo.contextWindow || 128000,
     maxTokens: modelInfo.maxTokens || 32000,
@@ -111,7 +118,10 @@ function buildHostConfig(o) {
     provider: { id: provider.id, config: provider.config },
     fallbackModel: provider.fallbackModel,
     modelId: o.modelId,
-    thinkingLevel: thinkingFor(meta.effort),
+    // Always explicit ('off' for 'default'): on resume pi would otherwise fall back to its own
+    // default level (medium) instead of the session's, and a model declared without reasoning
+    // would clamp every level to off anyway.
+    thinkingLevel: thinkingFor(meta.effort) || 'off',
     toolMode: o.toolMode,
     permissionMode: meta.permissionMode || 'ask',
     appendSystemPrompt: appendPrompt(agent, o.agentsServer && o.agentsServer.hint),

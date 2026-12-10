@@ -65,10 +65,11 @@ const workerOf = (sm, taskId) => [...sm.metas.values()].find((m) => m.delegation
 (async () => {
   console.log('sessões API como trabalhadoras');
 
-  await test('pickModel para API: modelo desconhecido é aceito como dado; effort é descartado', () => {
-    assert.deepStrictEqual(pickModel('api', null, 'qualquer/modelo', 'high'), { model: 'qualquer/modelo', effort: '' });
-    assert.deepStrictEqual(pickModel('api', null, '', 'high'), { model: '', effort: '' });
+  await test('pickModel para API: modelo desconhecido é aceito como dado; effort passa como dado', () => {
+    assert.deepStrictEqual(pickModel('api', null, 'qualquer/modelo', 'high'), { model: 'qualquer/modelo', effort: 'high' });
+    assert.deepStrictEqual(pickModel('api', null, '', 'high'), { model: '', effort: 'high' });
     assert.deepStrictEqual(pickModel('api', null, 'default', ''), { model: '', effort: '' });
+    assert.deepStrictEqual(pickModel('api', null, 'default', 'default'), { model: '', effort: '' });
     const list = [{ id: 'GPT-4O', label: 'GPT-4o', efforts: [] }, { id: 'claude-sonnet-5-5', efforts: [] }];
     assert.deepStrictEqual(pickModel('api', list, 'gpt-4o', ''), { model: 'GPT-4O', effort: '' });
     // Parecido não é igual: o id pedido vai como foi dado, nunca trocado por outro modelo.

@@ -26,6 +26,15 @@ const makeProvider = F.providerFactory(tmp, work);
   const openaiAgent = { id: 'ag2', name: 'Compatível', kind: 'openai', baseUrl: api.base + '/oa', apiKey: 'sk-oa-test', model: 'gpt-test' };
 
   console.log('Configuração do pi (pi-config.js)');
+  await test('o modelo declarado sempre permite raciocínio; o nível da sessão decide o envio', () => {
+    const m = providerFor({ kind: 'openai', name: 'Meta', baseUrl: 'https://api.meta.ai/v1', apiKey: 'k' }, 'muse-1');
+    assert.strictEqual(m.config.models[0].reasoning, true);
+    assert.strictEqual(providerFor({ kind: 'anthropic', name: 'A', apiKey: 'k' }, 'claude-x').fallbackModel.reasoning, true);
+    const def = buildHostConfig({ agent: anthropicAgent, meta: { cwd: work, effort: 'default' }, modelId: 'claude-test', toolMode: 'direct', agentDir: 'A', sessionDir: 'S' });
+    assert.strictEqual(def.config.thinkingLevel, 'off', "effort 'default' vira 'off' explícito (o endpoint decide)");
+    const none = buildHostConfig({ agent: anthropicAgent, meta: { cwd: work, effort: 'none' }, modelId: 'claude-test', toolMode: 'direct', agentDir: 'A', sessionDir: 'S' });
+    assert.strictEqual(none.config.thinkingLevel, 'off');
+  });
   await test('URL oficial usa o provedor embutido; outra URL vira mw-api com a API do tipo', () => {
     const off = providerFor({ kind: 'anthropic', name: 'A', apiKey: 'k' }, 'claude-x');
     assert.strictEqual(off.id, 'anthropic');
@@ -322,10 +331,10 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.match(JSON.stringify(api.requests[0].body.messages), /quantas linhas tem hello\.txt/);
     assert.strictEqual(kinds(a.events, 'exit').length, exitsBefore, 'a parada proposital não vira evento exit');
   });
-  await test('esforço: ligar o raciocínio reinicia o pi (modelo declarado); entre níveis, não', async () => {
+  await test('esforço: definir, trocar de nível e voltar ao padrão não reinicia o pi', async () => {
     const pid = a.p.proc.pid;
     await a.p.update({ effort: 'high' });
-    assert.notStrictEqual(a.p.proc.pid, pid, 'reiniciou');
+    assert.strictEqual(a.p.proc.pid, pid, 'sem reinício');
     api.script = [anthropicText('Pensando mais.')];
     api.requests.length = 0;
     await turn(a.p, a.events, 'pense bem');
@@ -388,6 +397,34 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.match(kinds(o.events, 'block.delta').map((e) => e.text).join(''), /compatível/);
     assert.strictEqual(kinds(o.events, 'usage').filter((e) => e.scope === 'request').pop().input, 1000);
     await o.p.dispose();
+  });
+  await test('effort definido vai para a requisição: reasoning_effort no OpenAI-compatível, sem reiniciar ao trocar de nível', async () => {
+    const o = makeProvider(openaiAgent, {});
+    try {
+      await o.p.start();
+      const state = await o.p.command({ type: 'get_state' });
+      assert.strictEqual(state.thinkingLevel, 'off', "effort 'default' inicia no pi como 'off' (endpoint decide)");
+      api.script = [openaiText('Sem nível.')];
+      await turn(o.p, o.events, 'oi');
+      assert.strictEqual(api.requests[0].body.reasoning_effort, undefined, 'padrão: nada é enviado');
+      const pid = o.p.proc.pid;
+      await o.p.update({ effort: 'high' });
+      assert.strictEqual(o.p.proc.pid, pid, 'sem reinício ao definir o effort');
+      api.script = [openaiText('Nível alto.')];
+      api.requests.length = 0;
+      await turn(o.p, o.events, 'pense');
+      assert.strictEqual(api.requests[0].body.reasoning_effort, 'high');
+      await o.p.update({ effort: 'low' });
+      api.script = [openaiText('Nível baixo.')];
+      api.requests.length = 0;
+      await turn(o.p, o.events, 'pense pouco');
+      assert.strictEqual(api.requests[0].body.reasoning_effort, 'low');
+      await o.p.update({ effort: 'default' });
+      api.script = [openaiText('Padrão de novo.')];
+      api.requests.length = 0;
+      await turn(o.p, o.events, 'oi de novo');
+      assert.strictEqual(api.requests[0].body.reasoning_effort, undefined);
+    } finally { await o.p.dispose(); }
   });
   await test('erro da API vira aviso claro e turn.end com erro', async () => {
     const o = makeProvider(openaiAgent);
