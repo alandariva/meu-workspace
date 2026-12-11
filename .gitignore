@@ -5,4 +5,5 @@ out/
 .DS_Store
 Thumbs.db
 release/
+release-*/
 .dev-profile/
