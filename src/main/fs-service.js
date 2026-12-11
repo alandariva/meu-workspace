@@ -1,8 +1,15 @@
 'use strict';
 // File access for the explorer and editor panes.
 
-const fs = require('fs');
 const path = require('path');
+
+// Under Electron, plain `fs` treats every .asar file as a folder: listing a folder that holds one
+// (a build's release/win-unpacked/resources, say) opens the archive and keeps it open for good,
+// which then breaks electron-builder's next build with EBUSY. `original-fs` sees it as a file.
+const fs = (() => {
+  if (!process.versions.electron) return require('fs');
+  try { return require('original-fs'); } catch { return require('fs'); }
+})();
 
 const HEAVY = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.venv', 'venv', '__pycache__', 'target', '.cache']);
 const MAX_READ = 5 * 1024 * 1024;
