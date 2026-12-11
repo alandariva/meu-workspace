@@ -18,6 +18,7 @@
 // stdout é exclusivo do protocolo RPC; diagnósticos vão para stderr.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,7 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { importLegacyConversation } from './pi-legacy.mjs';
+import { checkCommand } from './delete-guard.mjs';
 
 const fail = (msg) => { process.stderr.write(`mw-pi-host: ${msg}\n`); process.exit(2); };
 
@@ -63,6 +65,7 @@ const PERMISSION_TITLE = `${CONTROL_PREFIX}permission `;
 // tool_search): never asked. Everything else follows the session's permission mode.
 const READ_ONLY = new Set(['read', 'grep', 'find', 'ls', 'codemode', 'tool_search', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
 const EDITS = new Set(['edit', 'write']);
+const COMMANDS = new Set(['bash', 'powershell']);
 const MODES = new Set(['ask', 'acceptEdits', 'auto', 'bypass', 'plan']);
 
 const state = {
@@ -75,6 +78,9 @@ const PLAN_TEXT = [
   'Plan mode is on: only read-only tools are allowed.',
   'Investigate, then present a step-by-step plan for the user to approve; do not modify files or run commands.',
 ].join(' ');
+
+const TEMPS = [...new Set([os.tmpdir(), (() => { try { return fs.realpathSync.native(os.tmpdir()); } catch { return os.tmpdir(); } })()])];
+const realRoots = (cwd) => { try { return [fs.realpathSync.native(cwd)]; } catch { return []; } };
 
 function inside(dir, file) {
   const relative = path.relative(dir, file);
@@ -147,6 +153,12 @@ function appExtension(pi) {
     const mode = state.permissionMode;
     const hints = (() => { try { return pi.getAllTools().find((t) => t.name === name)?.annotations; } catch { return undefined; } })();
     if (READ_ONLY.has(name)) return undefined;
+    // Deleting outside the session folder is refused in every mode, with nothing asked
+    // (delete-guard.mjs). The reason goes back to the model, which corrects the command.
+    if (COMMANDS.has(name)) {
+      const blocked = checkCommand(event.input?.command, { cwd: ctx.cwd, roots: realRoots(ctx.cwd), temps: TEMPS, shell: name });
+      if (blocked) return { block: true, reason: blocked };
+    }
     if (mode === 'plan') {
       if (hints?.readOnlyHint === true || name === 'mcp__workspace_ui__ask_user') return undefined;
       return { block: true, reason: 'Modo plano: só leitura. Apresente o plano ao usuário em vez de alterar arquivos ou rodar comandos.' };

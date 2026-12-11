@@ -160,6 +160,31 @@ const makeProvider = F.providerFactory(tmp, work);
       assert.ok(!JSON.stringify(r.events).includes(anthropicAgent.apiKey));
     } finally { await r.p.dispose(); }
   });
+  await test('apagar fora do projeto é bloqueado em qualquer modo, sem perguntar; dentro do projeto roda', async () => {
+    // Nonexistent targets: if the guard ever failed, nothing real would be deleted.
+    const outside = process.platform === 'win32' ? '/c/__mw_guard_inexistente__' : '/__mw_guard_inexistente__';
+    fs.mkdirSync(path.join(work, 'lixo-guard'), { recursive: true });
+    const r = makeProvider(anthropicAgent, { permissionMode: 'bypass' });
+    try {
+      await r.p.start();
+      api.script = [
+        anthropicToolTurn('toolu_guard', 'bash', { command: `git status && rm -rf ${outside} && echo EXECUTOU` }),
+        anthropicToolTurn('toolu_guard_ok', 'bash', { command: 'rm -rf lixo-guard && echo LIMPO' }),
+        anthropicText('Ok.'),
+      ];
+      const end = await turn(r.p, r.events, 'limpe a pasta');
+      assert.ok(!end.isError, end.error);
+      assert.strictEqual(kinds(r.events, 'permission').length, 0, 'nada é perguntado');
+      const blocked = kinds(r.events, 'tool.end').find((e) => e.toolId === 'toolu_guard');
+      assert.ok(blocked && blocked.isError, blocked?.output);
+      assert.match(blocked.output, /Bloqueado pelo Meu Workspace/);
+      assert.ok(!/EXECUTOU/.test(blocked.output));
+      assert.match(JSON.stringify(api.lastBody().messages), /Bloqueado pelo Meu Workspace/);
+      const ok = kinds(r.events, 'tool.end').find((e) => e.toolId === 'toolu_guard_ok');
+      assert.ok(ok && !ok.isError && /LIMPO/.test(ok.output), ok?.output);
+      assert.ok(!fs.existsSync(path.join(work, 'lixo-guard')));
+    } finally { await r.p.dispose(); }
+  });
   await test('modo perguntar: write pede permissão; negar devolve erro ao modelo e não grava', async () => {
     api.script = [anthropicToolTurn('toolu_w', 'write', { path: 'novo.txt', content: 'oi' }), anthropicText('Entendido.')];
     const before = kinds(a.events, 'turn.end').length;
