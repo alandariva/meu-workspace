@@ -5,7 +5,7 @@
 import type { ThemePreference } from '@/theme/preference';
 import type { MessageStyle } from '@/lib/message-style';
 
-export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api';
+export type ProviderId = 'claude' | 'codex' | 'gemini' | 'api' | 'manual';
 /** The official CLIs (subscriptions); 'api' sessions use an API agent instead. */
 export type CliId = 'claude' | 'codex' | 'gemini';
 export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
@@ -52,7 +52,13 @@ export interface SessionMeta {
   /** A worker started by another agent (src/main/orchestrator.js): its link to the coordinator. */
   delegation?: Delegation;
   delegationTargets?: DelegationTargets;
+  connectedSessionIds?: string[];
+  /** provider 'manual': the message waiting for the user's answer (src/main/providers/manual.js). */
+  manualPending?: ManualPending;
 }
+
+/** A manual session's message waiting for the user, who relays it and brings the answer back. */
+export interface ManualPending { requestId: string; text: string; attachments: Attachment[]; at: number }
 
 /**
  * 'waiting': a permission or a question to the user is pending; 'interrupted': the app closed
@@ -332,11 +338,21 @@ export interface TurnStats {
 
 /** A file attached to a prompt (thumb: small data-URL preview for images, made by the main process). */
 export interface Attachment { path: string; name: string; mime: string; size: number; isImage: boolean; thumb?: string }
+export interface ConnectionMessage {
+  id: string;
+  direction: 'incoming' | 'outgoing';
+  type: 'question' | 'reply' | 'message';
+  status: 'queued' | 'delivered' | 'canceled' | 'failed';
+  replyTo?: string | null;
+  epoch: string;
+  detail?: string;
+}
 /** via: 'steer' = sent with Ctrl+Enter into a running turn; 'queue' = sent from the queue. */
 export interface UserItem {
-  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume' | 'agent';
-  /** origin 'agent': the agent that sent it (a worker's report, or the coordinator's message). */
+  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume' | 'agent' | 'connection';
+  /** The sending agent or the other participant in a connected-session exchange. */
   from?: AgentRef;
+  connection?: ConnectionMessage;
   attachments?: Attachment[]; via?: 'steer' | 'queue';
   delivery?: 'sending' | 'waiting' | 'delivered' | 'new-turn' | 'unconfirmed';
   deliveredAt?: number;
@@ -427,6 +443,8 @@ export interface SessionState {
   /** The last turn was refused by the subscription usage limit: waiting for it to reset. */
   limitWait: LimitWait | null;
   limitResumes: number;     // automatic continuations in a row that hit the limit again
+  /** provider 'manual': the message waiting for the user's answer (null: none). */
+  manual: ManualPending | null;
   remote?: { available?: boolean; autoEnable?: boolean; enabled?: boolean; state?: string; url?: string | null; bridgeSessionId?: string | null; ts?: number };
   startup?: { phases: Record<string, number>; readyMs?: number; mcpWaitMs?: number; prepMs?: number; pendingAtStart?: string[] };
   // series for charts

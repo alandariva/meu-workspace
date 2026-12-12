@@ -17,16 +17,17 @@ const http = require('http');
 const SERVER_INFO = {
   name: 'agents',
   title: 'Agentes (Meu Workspace)',
-  description: 'Delega tarefas a outros agentes (Claude, Codex, Gemini e agentes de API) e recebe os relatórios deles.',
+  description: 'Delega tarefas a outros agentes e troca mensagens com sessões conectadas pelo usuário.',
   version: '1.0.0',
 };
 const SUPPORTED_PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL = '2025-06-18';
 const ALL_TOOLS = ['delegate', 'message', 'status', 'stop', 'models'];
+const CONNECTION_TOOLS = ['connected_sessions', 'send_to_session'];
 
 /** The tools of one session, from the spawn environment. */
 function buildTools(env = process.env) {
-  const asked = String(env.MW_AGENTS_TOOLS || 'message').split(',').map((s) => s.trim()).filter((t) => ALL_TOOLS.includes(t));
+  const asked = String(env.MW_AGENTS_TOOLS || 'message').split(',').map((s) => s.trim()).filter((t) => ALL_TOOLS.includes(t) || CONNECTION_TOOLS.includes(t));
   const coordinator = asked.includes('delegate');
   const agents = env.MW_AGENTS_DYNAMIC === '1' ? [] : String(env.MW_AGENTS_AGENTS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const max = Math.max(1, Number(env.MW_AGENTS_MAX) || 3);
@@ -98,6 +99,28 @@ function buildTools(env = process.env) {
       description: "Interrupt a worker's current turn, or cancel the automatic resume of a worker stopped by a usage limit. It can be resumed later with message.",
       inputSchema: { type: 'object', properties: { task }, required: ['task'] },
     },
+    connected_sessions: {
+      name: 'connected_sessions',
+      title: 'List connected sessions',
+      description: 'List the existing sessions directly connected to this conversation by the user. Use their sessionId with send_to_session.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: true },
+    },
+    send_to_session: {
+      name: 'send_to_session',
+      title: 'Message a connected session',
+      description: 'Send a question, reply or information to a connected session. Delivery and any reply are asynchronous. Do not poll or send acknowledgments to replies.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Session id from connected_sessions or from the received question.' },
+          text: { type: 'string', minLength: 1, maxLength: 16000, description: 'Only the context needed for this exchange.' },
+          replyTo: { type: 'string', description: 'For a reply, the question id included in the received message.' },
+          expectReply: { type: 'boolean', description: 'Defaults to true for a question. Use false to share information without asking for a reply.' },
+        },
+        required: ['to', 'text'],
+      },
+    },
   };
   return asked.map((t) => defs[t]);
 }
@@ -105,9 +128,16 @@ function buildTools(env = process.env) {
 const TOOLS = buildTools();
 
 function instructionsFor(tools) {
-  return tools.some((t) => t.name === 'delegate')
-    ? 'agents: start other agents (workers) on self-contained tasks and talk to them. Reports arrive on their own as messages starting with "[agent"; never poll.'
-    : 'agents: you are a worker started by another agent (the coordinator). Your final message of each turn is your report to it; use message only to ask it something.';
+  const instructions = [];
+  if (tools.some((t) => t.name === 'delegate')) {
+    instructions.push('agents: start other agents (workers) on self-contained tasks and talk to them. Reports arrive on their own as messages starting with "[agent"; never poll.');
+  } else if (tools.some((t) => t.name === 'message')) {
+    instructions.push('agents: you are a worker started by another agent (the coordinator). Your final message of each turn is your report to it; use message only to ask it something.');
+  }
+  if (tools.some((t) => t.name === 'connected_sessions')) {
+    instructions.push('Use connected_sessions to discover the sessions the user connected. Use send_to_session with replyTo to answer a specific received question.');
+  }
+  return instructions.join(' ');
 }
 
 // --- bridge client ---------------------------------------------------------
@@ -250,4 +280,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { TOOLS, ALL_TOOLS, buildTools, instructionsFor, SERVER_INFO };
+module.exports = { TOOLS, ALL_TOOLS, CONNECTION_TOOLS, buildTools, instructionsFor, SERVER_INFO };

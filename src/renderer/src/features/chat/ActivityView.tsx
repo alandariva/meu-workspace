@@ -14,6 +14,7 @@ import { openState } from './context';
 import { ASSISTANT_PARTS, ThinkingCard } from './parts';
 import { Pill, Spinner } from './pills';
 import { CATEGORY_ICON, ToolCard } from './ToolCard';
+import { generatedImageToolIds, ToolImages } from './ImageViewer';
 
 /** Re-renders with the app clock (only mounted while something in the group runs). */
 function LiveMs({ from }: { from: number }) {
@@ -102,6 +103,7 @@ function ActivityGroup({ gkey, parts, waiting, ongoing }: { gkey: string; parts:
           </div>
         )}
       </div>
+      {!open && generatedImageToolIds(parts).map((id) => <ToolImages key={id} toolId={id} />)}
       {!open && sum.errors.map((e) => <ErrorLine key={e.toolId} part={e} />)}
     </div>
   );
@@ -121,14 +123,17 @@ export function GroupedParts({ item, mode, waiting, running }: { item: Assistant
       {segs.map((sg, i) => {
         if (sg.kind === 'text') return sg.index < known ? <MessagePrimitive.PartByIndex key={sg.key} index={sg.index} components={ASSISTANT_PARTS} /> : null;
         if (mode === 'compact') return <ActivityGroup key={sg.key} gkey={sg.key} parts={sg.parts} waiting={waiting} ongoing={running && i === segs.length - 1} />;
-        // Minimal: only what the user must see — failures.
-        return relevantErrors(sg.parts).map((e) => <ErrorLine key={e.toolId} part={e} />);
+        return [
+          ...generatedImageToolIds(sg.parts).map((id) => <ToolImages key={id} toolId={id} />),
+          ...relevantErrors(sg.parts).map((e) => <ErrorLine key={e.toolId} part={e} />),
+        ];
       })}
     </>
   );
 }
 
-/** Minimal mode: does this message show anything (text or a relevant error)? */
+/** Minimal mode keeps text, generated images and relevant errors. */
 export function hasMinimalContent(item: AssistantItem): boolean {
-  return item.parts.some((p) => p.type === 'text' && !!(p.text || '').trim()) || relevantErrors(item.parts).length > 0;
+  return item.parts.some((p) => p.type === 'text' && !!(p.text || '').trim())
+    || generatedImageToolIds(item.parts).length > 0 || relevantErrors(item.parts).length > 0;
 }

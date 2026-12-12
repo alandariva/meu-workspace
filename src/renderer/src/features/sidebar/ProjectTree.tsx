@@ -7,7 +7,8 @@
 // Projects and sessions with subagents start collapsed (toggle remembered by hand); a closed
 // header then carries a badge with how many subagents are running. One context menu serves all.
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Link2, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
+import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { delegatedChildCounts, groupSessions, homeOf, projectFor, recentSplit, relativeTo, resolveProjectOpen, resolveSessionOpen, sessionSubagentCounts, sessionsTreeRows, subagentCountsByProject, type SubagentCounts } from '@/lib/projects.js';
@@ -20,6 +21,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, Con
 import { PROV_BG, StateDot, useNow } from '@/features/project/shared';
 import { ATTN_LOOK, AttentionIcon, AttentionPills, countsOf, useAttention, useHoverHold, type Attention } from '@/features/session/attention';
 import { PlanningNotesBadge } from '@/features/planning/PlanningNotes';
+import { canConnect, connectSessions, connectionTarget } from '@/features/session/SessionConnections';
 
 type Target = { kind: 'project'; project: Project } | { kind: 'session'; meta: SessionMeta };
 
@@ -82,6 +84,7 @@ export function useOrphansOpen() {
 // ------------------------------------------------------------------ rows
 
 const rowBase = 'cursor-pointer rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring';
+const SESSION_DRAG_TYPE = 'application/x-meu-workspace-session';
 
 interface SessionRowProps {
   id: string; provider: string; agentName?: string; title: string; cwd: string; sub: string; branch?: string; time: string;
@@ -91,9 +94,15 @@ interface SessionRowProps {
   /** collapsible: has subagents to show/hide under it; open: they are on screen now */
   collapsible: boolean; open?: boolean; subs: { running: number; total: number }; onToggle?: () => void;
   onMenu: (id: string) => void;
+  canDrag: boolean; targetState: ReturnType<typeof connectionTarget>; dragging: boolean; hovered: boolean;
+  onDragSession: (id: string | null) => void;
+  onDragTarget: (id: string, over: boolean) => void;
+  onConnectDrop: (from: string, to: string) => void;
 }
 
-const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, worker, nested, collapsible, open, subs, onToggle, onMenu }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cwd, sub, branch, time, dot, state, active, archived, attn, notes, worker, nested, collapsible, open, subs, onToggle, onMenu, canDrag, targetState, dragging, hovered, onDragSession, onDragTarget, onConnectDrop }: SessionRowProps) {
+  const dropTarget = hovered && targetState;
+  const linked = dropTarget === 'linked';
   const go = () => A.selectSession(id);
   const onRowKey = (e: KeyboardEvent) => {
     if (collapsible && e.key === 'ArrowRight' && !open) { e.preventDefault(); onToggle?.(); return; }
@@ -109,12 +118,37 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       tabIndex={0}
       data-tree-row=""
       aria-current={active ? 'true' : undefined}
-      title={`${title}${subsLine}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}${worker ? '\nDelegada por outro agente' : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}`}
+      title={`${title}${subsLine}\n${prov} · ${cwd}${branch ? `\nworktree ⎇ ${branch}` : ''}${worker ? '\nDelegada por outro agente' : ''}\n${attn ? `${look!.label}: ${attn.text}` : STATE_LABEL[state] || state}${archived ? '\nArquivada (fica na página do projeto)' : ''}${canDrag ? '\nArraste sobre outra sessão para conectar' : ''}`}
       aria-expanded={collapsible ? !!open : undefined}
+      draggable={canDrag}
+      onDragStart={(e) => {
+        if (!canDrag || (e.target instanceof Element && e.target.closest('button'))) { e.preventDefault(); return; }
+        e.dataTransfer.effectAllowed = 'link';
+        e.dataTransfer.setData(SESSION_DRAG_TYPE, id);
+        onDragSession(id);
+      }}
+      onDragEnd={() => onDragSession(null)}
+      onDragOver={(e) => {
+        if (!targetState || !e.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = targetState === 'available' ? 'link' : 'none';
+        onDragTarget(id, true);
+      }}
+      onDragLeave={(e) => {
+        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) onDragTarget(id, false);
+      }}
+      onDrop={(e) => {
+        const from = e.dataTransfer.getData(SESSION_DRAG_TYPE);
+        if (targetState !== 'available' || !from) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onDragSession(null);
+        onConnectDrop(from, id);
+      }}
       onClick={go}
       onKeyDown={onRowKey}
       onContextMenu={() => onMenu(id)}
-      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', nested && 'ml-3', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3')}
+      className={cn(rowBase, 'relative flex items-center gap-2 py-[3px] pr-1.5 pl-2', nested && 'ml-3', look ? look.row : 'hover:bg-surface-2', active && 'bg-surface-3 hover:bg-surface-3', dragging && 'opacity-60', dropTarget && 'ring-1 ring-inset', dropTarget === 'available' && 'bg-info/15 ring-info hover:bg-info/15', linked && 'bg-ok/10 ring-ok hover:bg-ok/10')}
     >
       {/* the active session (or one that wants the user) lights up its piece of the guide line */}
       {(active || look) && <span aria-hidden className={cn('absolute top-1 bottom-1 -left-[7px] w-[2px] rounded-full', look ? look.bar : 'bg-info')} />}
@@ -146,6 +180,7 @@ const SessionRow = memo(function SessionRow({ id, provider, agentName, title, cw
       </div>
       <PlanningNotesBadge count={notes} />
       {attn ? <AttentionIcon kind={attn.kind} /> : dot && <StateDot state={dot} title={STATE_LABEL[dot] || dot} />}
+      {dropTarget && <span className={cn('pointer-events-none inline-flex shrink-0 items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium', linked ? 'text-ok' : 'text-info')}><Link2 className="size-3" aria-hidden />{linked ? 'Já conectadas' : 'Conectar'}</span>}
     </div>
   );
 });
@@ -330,7 +365,17 @@ export function ProjectTree() {
   // On hold (mouse over the tree, or its menu open) the sort keys and the set of rows shown are
   // the ones of that moment; marks, dots and times stay live, and removals still apply.
   const [menuOpen, setMenuOpen] = useState(false);
-  const { hold, bind } = useHoverHold(menuOpen);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const onDragSession = useCallback((id: string | null) => {
+    setDraggingId(id);
+    setDropTargetId(null);
+  }, []);
+  const onDragTarget = useCallback((id: string, over: boolean) => {
+    setDropTargetId((current) => over ? id : current === id ? null : current);
+  }, []);
+  const { hold, bind } = useHoverHold(menuOpen || !!draggingId);
+  const dragSource = draggingId ? metas.find((m) => m.id === draggingId) : undefined;
   const held = useRef<Held | null>(null);
   if (!hold) held.current = null;
   else if (!held.current) {
@@ -365,6 +410,19 @@ export function ProjectTree() {
   const onSessionMenu = useCallback((id: string) => {
     const meta = getApp().metas.find((m) => m.id === id);
     pending.current = meta ? { kind: 'session', meta } : null;
+  }, []);
+  const onConnectDrop = useCallback(async (from: string, to: string) => {
+    const metas = getApp().metas;
+    const source = metas.find((m) => m.id === from);
+    const target = metas.find((m) => m.id === to);
+    if (!source || !target || connectionTarget(source, target) !== 'available') return;
+    const confirmed = await A.confirm('Conectar sessões?', `“${source.title}” e “${target.title}” poderão trocar mensagens nos dois sentidos.`, 'Conectar', false);
+    if (!confirmed) return;
+    try {
+      await connectSessions(from, to);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
   }, []);
   const onProjectMenu = useCallback((id: string) => {
     const project = getApp().projects.find((p) => p.id === id);
@@ -405,6 +463,13 @@ export function ProjectTree() {
         subs={subs}
         onToggle={() => A.toggleSession(m.id)}
         onMenu={onSessionMenu}
+        canDrag={canConnect(m)}
+        targetState={dragSource ? connectionTarget(dragSource, m) : null}
+        dragging={m.id === draggingId}
+        hovered={dropTargetId === m.id}
+        onDragSession={onDragSession}
+        onDragTarget={onDragTarget}
+        onConnectDrop={onConnectDrop}
       />
     );
   };

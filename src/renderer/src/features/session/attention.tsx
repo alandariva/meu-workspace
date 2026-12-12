@@ -25,7 +25,9 @@ function collect(st: AppState): Record<string, Attention> {
   for (const s of sessions.values()) {
     const id = s.meta.id;
     if (id === st.activeId) continue;
-    const a = attentionOf({ permission: s.permissions[0], ui: s.permissions.length ? null : pendingUi(s), unseen: st.unseen[id] });
+    // A manual session's pending message waits on the user like a question does.
+    const ui = s.permissions.length ? null : pendingUi(s) || (s.manual ? { ts: s.manual.at } : null);
+    const a = attentionOf({ permission: s.permissions[0], ui, unseen: st.unseen[id] });
     if (a) out[id] = a;
   }
   return out;

@@ -12,6 +12,7 @@ import type { BgTask, SessionState } from '@/store/types';
 import { Meter, Note, Section } from '@/features/inspector/Section';
 import { useNow } from '@/features/inspector/use-now';
 import { StateDot } from '@/features/session/StateDot';
+import { ConnectedSessionsSection } from '@/features/session/SessionConnections';
 import { BgTaskList, bgStatus, StatusIcon } from '@/features/session/BgTasks';
 import { mcpSummary } from '@/features/session/mcp';
 import { PlanSection } from './PlanSection';
@@ -214,6 +215,7 @@ export function WorkPanel({ s }: { s: SessionState }) {
       <PlanSection s={s} v={v} />
       <SubagentsSection agents={s.subagents} />
       <DelegatedSection s={s} />
+      <ConnectedSessionsSection id={s.meta.id} />
       <ChangesSection cwd={s.meta.cwd} />
       <Background s={s} v={v} />
     </>

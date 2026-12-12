@@ -20,6 +20,7 @@ import { drafts } from './context';
 import { addFiles, AttachmentList, hasFiles, pendingAttachments, pickAttachments, removeAttachment, usePendingAttachments } from './attachments';
 import { QueuePanel } from './QueuePanel';
 import { LimitBanner } from './LimitBanner';
+import { ManualRequest } from './ManualRequest';
 import { matches as isShortcut, useShortcutLabel } from '@/features/shortcuts/keymap';
 import openUi from '../../../../main/providers/openui-instructions.json';
 
@@ -161,7 +162,12 @@ export function Composer({ s }: { s: SessionState }) {
   const sendKey = useShortcutLabel('composer.send');
   const steerKey = useShortcutLabel('composer.steer');
   const stopKey = useShortcutLabel('turn.interrupt');
-  const placeholder = busy
+  // A manual session waiting for the user: the box takes their answer (src/main/providers/manual.js).
+  const manual = s.meta.provider === 'manual';
+  const answering = !!s.manual;
+  const placeholder = answering
+    ? `Escreva ou cole a resposta… (${sendKey ? `${sendKey} envia como resposta, ` : ''}Shift+Enter quebra linha)`
+    : busy
     ? `O agente está trabalhando… ${[
       sendKey && `${sendKey} enfileira`,
       steer && steerKey && `${steerKey} envia agora (redireciona sem cancelar)`,
@@ -173,6 +179,17 @@ export function Composer({ s }: { s: SessionState }) {
   const submit = (how: 'queue' | 'steer') => {
     if (!hasContent) return;
     const t = text.trim();
+    if (answering) {
+      // Kept in the box until the answer is taken: a failure must not lose it.
+      const files = pendingAttachments.get(id);
+      void A.respondManual(s, t, files).then((ok) => {
+        if (!ok) return;
+        drafts.delete(id);
+        if (aui.composer().getState().text.trim() === t) aui.composer().setText('');
+        pendingAttachments.set(id, pendingAttachments.get(id).filter((a) => !files.includes(a)));
+      });
+      return;
+    }
     drafts.delete(id);
     aui.composer().setText('');
     void A.submit(t, pendingAttachments.take(id), how);
@@ -283,6 +300,10 @@ export function Composer({ s }: { s: SessionState }) {
         </button>
       ) : null}
       <LimitBanner s={s} />
+      <ManualRequest s={s} onPaste={(t) => {
+        const current = aui.composer().getState().text.trimEnd();
+        setText(current ? `${current}\n\n${t}` : t);
+      }} />
       <QueuePanel s={s} />
       <ComposerPrimitive.Root
         onSubmit={onSubmit}
@@ -350,7 +371,7 @@ export function Composer({ s }: { s: SessionState }) {
             >
               <Paperclip />
             </Button>
-            <Button type="button" size="icon-xs" variant="ghost" aria-label="Pedir visualização"
+            {!manual && <Button type="button" size="icon-xs" variant="ghost" aria-label="Pedir visualização"
               title="Adicionar ao rascunho um pedido de visualização OpenUI"
               className="text-muted-foreground hover:text-foreground [&_svg:not([class*='size-'])]:size-3.5"
               onClick={() => {
@@ -361,7 +382,8 @@ export function Composer({ s }: { s: SessionState }) {
                 setText([current, request, native ? '' : openUi.instructions].filter(Boolean).join('\n\n'));
               }}>
               <ChartColumn />
-            </Button>
+            </Button>}
+            {!manual && <>
             <BarSelect
               value={s.meta.model}
               heading="Modelo"
@@ -384,17 +406,23 @@ export function Composer({ s }: { s: SessionState }) {
               onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
             />
             {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}
+            </>}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <ContextMini s={s} />
+            {answering ? (
+              <Button size="xs" type="submit" disabled={!hasContent} aria-label="Enviar resposta" title="Enviar como resposta desta sessão (Enter)" className="h-7">
+                <ArrowUp /> <span className="hidden @[560px]:inline">Responder</span>
+              </Button>
+            ) : null}
             {busy ? (
               <>
-                {hasContent && (
+                {hasContent && !answering && (
                   <Button size="xs" variant="secondary" type="submit" aria-label="Enfileirar" title="Enfileirar: vai quando o turno atual terminar (Enter)" className="h-7">
                     <ListPlus /> <span className="hidden @[560px]:inline">Enfileirar</span>
                   </Button>
                 )}
-                {hasContent && steer && (
+                {hasContent && steer && !answering && (
                   <Button size="xs" type="button" aria-label="Enviar agora" title={`Enviar agora para o turno em andamento: o agente recebe a mensagem sem que o turno seja cancelado${steerKey ? ` (${steerKey})` : ''}`} className="h-7" onClick={() => submit('steer')}>
                     <Zap /> <span className="hidden @[560px]:inline">Enviar agora</span>
                   </Button>
@@ -407,7 +435,7 @@ export function Composer({ s }: { s: SessionState }) {
                   </ComposerPrimitive.Cancel>
                 ) : null}
               </>
-            ) : (
+            ) : answering ? null : (
               <Button size="icon-xs" type="submit" disabled={!hasContent} aria-label="Enviar" title="Enviar (Enter)" className="size-7 [&_svg:not([class*='size-'])]:size-4">
                 <ArrowUp />
               </Button>

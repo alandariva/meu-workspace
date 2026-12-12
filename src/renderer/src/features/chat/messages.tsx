@@ -4,7 +4,7 @@
 import { useState, type ReactNode } from 'react';
 import { ActionBarPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
-  Ban, Bot, Brain, Check, Copy, UserRound, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
+  Ban, Bot, Brain, Check, Copy, Link2, UserRound, Hourglass, Info, ListOrdered, Puzzle, RadioTower, Timer, TimerOff, TriangleAlert, Wrench, X, Zap,
 } from 'lucide-react';
 import * as A from '@/store/actions';
 import type { AgentRef, NoticeItem, TurnStats, UiItem, UserItem } from '@/store/types';
@@ -20,6 +20,7 @@ import { sessions, useApp, useMessageStyle, useTranscriptMode } from '@/store/ap
 import { USER_MESSAGE_LOOK } from './user-message-look';
 import { Markdown } from './markdown';
 import { parseAgentMessage, type AgentMessageSection } from '@/lib/agent-message';
+import { CONNECTION_MESSAGE_LABEL, CONNECTION_STATUS_LABEL, exchangeReference } from '@/lib/connection-message';
 
 function CopyMessage() {
   const copied = useAuiState((s) => s.message.isCopied);
@@ -96,12 +97,37 @@ function AgentMessage({ item }: { item: UserItem }) {
   );
 }
 
+function ConnectedSessionMessage({ item }: { item: UserItem }) {
+  const message = item.connection!;
+  const from = item.from;
+  const peer = useApp((s) => s.metas.find((m) => m.id === from?.sessionId));
+  const title = peer?.title || from?.title || 'Sessão';
+  const outgoing = message.direction === 'outgoing';
+  const showStatus = outgoing || message.status === 'failed';
+  return (
+    <MessagePrimitive.Root className="group/msg my-3 min-w-0 rounded-md border border-border border-l-2 border-l-info bg-surface-2 px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+        <Link2 className="size-3.5 shrink-0 text-info" aria-hidden />
+        <span className="font-medium text-foreground">{CONNECTION_MESSAGE_LABEL[message.type]} {outgoing ? 'para' : 'de'} {title}</span>
+        <span className="font-mono" title="Referência da troca">{exchangeReference(message)}</span>
+        <span>{fmtClock(item.ts)}</span>
+        {showStatus && <span role="status" className={cn(message.status === 'queued' && 'text-warn', message.status === 'failed' && 'text-err')}>{CONNECTION_STATUS_LABEL[message.status]}</span>}
+        {peer && <button type="button" className="text-info hover:underline" onClick={() => void A.selectSession(peer.id)}>Abrir conversa</button>}
+        <CopyMessage />
+      </div>
+      <div className="mt-2 min-w-0 break-words"><Markdown text={item.text} allowImages={false} /></div>
+      {message.detail && <p className="mt-1 text-xs text-muted-foreground">{message.detail}</p>}
+    </MessagePrimitive.Root>
+  );
+}
+
 export function UserMessage() {
   const ctx = useItemCtx();
   const look = USER_MESSAGE_LOOK[useMessageStyle()];
   if (!ctx || ctx.item.type !== 'user') return null;
   const item = ctx.item as UserItem;
   if (item.origin === 'agent') return <AgentMessage item={item} />;
+  if (item.connection) return <ConnectedSessionMessage item={item} />;
   const delivery = item.delivery && {
     sending: 'Enviando…',
     waiting: 'Aguardando o Claude Code',

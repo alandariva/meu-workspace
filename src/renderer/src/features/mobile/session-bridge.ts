@@ -14,7 +14,8 @@ export type MobileSession = ReturnType<typeof snapshot>;
 function summary(meta: SessionMeta, state?: SessionState) {
   return {
     id: meta.id, title: meta.title, provider: meta.provider, agentName: meta.agentName,
-    pending: state?.permissions.length ?? 0, busy: state ? isBusy(state) : !!meta.running,
+    pending: (state?.permissions.length ?? 0) + ((state ? state.manual : meta.manualPending) ? 1 : 0),
+    busy: state ? isBusy(state) : !!meta.running,
   };
 }
 

@@ -294,6 +294,14 @@ Uma sessão do Claude, do Codex ou de um agente de API pode pôr outros agentes 
 - **Fechar e abrir o app:** agentes que estavam trabalhando ficam "Interrompidos" e nenhum CLI é iniciado sozinho. Quando você abre a sessão que delegou, ela recebe numa mensagem só o aviso das interrupções e os relatórios que ainda não tinha recebido. O processo de um agente que terminou é encerrado 10 min depois do relatório entregue e volta com a próxima mensagem.
 - O Gemini pode ser delegado, mas não delega nem fala com quem o criou (ele não recebe servidores MCP no modo headless). Uma sessão de API **trabalhadora** (delegada por um CLI ou por outra sessão de API) só recebe `message` ao coordenador, como os demais trabalhadores; em modo plano, `delegate` é negado. Os subagentes nativos dos CLIs (seção "Subagentes" do painel) continuam como antes.
 
+### Conectar sessões existentes
+
+Em **⋯ → Conectar sessão…**, escolha uma conversa do Claude Code, Codex ou de um agente de API aberta por você. O vínculo aparece em **Trabalho → Sessões conectadas** nas duas conversas. Ele fica salvo até você desconectar e funciona com sessões de projetos diferentes.
+
+Na barra lateral, você também pode arrastar uma sessão sobre outra. Quando aparecer **Conectar** no destino, solte e confirme no diálogo.
+
+Peça ao agente para consultar a conversa pelo título. O agente pode listar suas conexões com `connected_sessions` e enviar perguntas, respostas ou informações com `send_to_session`. A mensagem inicia um turno quando o destino estiver livre. Se o destino estiver trabalhando ou aguardando você, ela fica **Na fila**. Os cartões mostram a origem ou o destino e relacionam cada resposta à consulta. **Desconectar** cancela os envios que ainda estão na fila. Cada sessão usa seu próprio histórico, permissões e cota.
+
 ## Agentes de API
 
 Além dos CLIs, o app roda agentes que chamam a API do modelo direto, com chave. Essas sessões rodam no **pi** (`@earendil-works/pi-coding-agent`), um harness de agente de programação: o loop do agente, as ferramentas, a compactação de contexto, o Code Mode e o cliente MCP são os dele. Claude Code e Codex continuam com os CLIs oficiais.

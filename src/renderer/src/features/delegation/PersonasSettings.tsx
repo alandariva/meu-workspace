@@ -88,13 +88,13 @@ export function PersonasSettings() {
               {draft.target !== 'parent' && !choices.some((a) => a.id === draft.target) && <option value={draft.target}>Agente ou perfil indisponível</option>}
             </select>
           </label>
-          {!draft.target.startsWith('profile:') && (
+          {!draft.target.startsWith('profile:') && draft.target !== 'manual' && (
             <PersonaModelFields draft={draft} onChange={(changes) => setDraft({ ...draft, ...changes })} />
           )}
-          <label className="flex items-center gap-2 text-xs">
+          {draft.target !== 'manual' && <label className="flex items-center gap-2 text-xs">
             <Checkbox checked={draft.readOnly} onCheckedChange={(v) => setDraft({ ...draft, readOnly: v === true })} />
             Usar modo plano para revisão sem edições
-          </label>
+          </label>}
           <div className="flex flex-wrap justify-end gap-2">
             {personas.some((p) => p.id === draft.id) && <Button type="button" variant="ghost" size="sm" disabled={busy}
               onClick={() => void save(personas.filter((p) => p.id !== draft.id))}>Excluir</Button>}

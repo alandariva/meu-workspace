@@ -16,6 +16,7 @@ const { ClaudeProvider } = require('./providers/claude');
 const { CodexProvider } = require('./providers/codex');
 const { GeminiProvider } = require('./providers/gemini');
 const { ApiProvider } = require('./providers/api');
+const { ManualProvider } = require('./providers/manual');
 const attach = require('./attachments');
 const { writeFileAtomic, removeLeftovers } = require('./atomic-write');
 const { metadataFile, parseFile, separateResult, validId } = require('./transcript-data');
@@ -28,7 +29,8 @@ const toolModeStats = require('./tool-modes/stats');
 const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude'), api: require('./tool-modes/api') };
 
 // 'api': sessions of an API agent (OpenAI / Anthropic / Ollama with a key), see api-agents.js.
-const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
+// 'manual': the user answers each message (providers/manual.js).
+const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider, manual: ManualProvider };
 
 class SessionManager {
   constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec, agentsServerSpec, providerClasses, thumbFor }) {
@@ -140,7 +142,7 @@ class SessionManager {
       ...(worktree ? { worktree } : {}),
       // A worker started by another agent (orchestrator.js): its link to the coordinator.
       ...(delegation ? { delegation } : {}),
-      ...(delegationTargets && !delegation ? { delegationTargets: cleanSelection(delegationTargets) } : {}),
+      ...(delegationTargets && !delegation && provider !== 'manual' ? { delegationTargets: cleanSelection(delegationTargets) } : {}),
     };
     this.metas.set(id, meta);
     this.writeData(id, { meta, snapshot: null });
@@ -215,6 +217,14 @@ class SessionManager {
     let provider = null;
     const promise = (async () => {
       try {
+        // A manual session runs nothing: no MCP servers, no CLI.
+        if (meta.provider === 'manual') {
+          provider = new Cls({ ...meta }, {});
+          provider.on('event', (ev) => this.onProviderEvent(id, provider, ev));
+          await provider.start();
+          this.providers.set(id, provider);
+          return provider;
+        }
         let uiServer = null;
         if (this.uiBridge) {
           try { await this.uiBridge.start(); uiServer = this.uiBridge.mcpServerSpec(id); } catch { uiServer = null; }
@@ -280,6 +290,12 @@ class SessionManager {
       }
       if (ev.kind === 'info' && ev.model && ev.model !== meta.resolvedModel) { meta.resolvedModel = ev.model; dirty = true; }
       if (ev.kind === 'turn.end') { meta.updatedAt = Date.now(); meta.turns = (meta.turns || 0) + 1; dirty = true; }
+      // A manual session's message waiting for the user: kept so it can be answered after a restart.
+      if (ev.kind === 'manual.awaiting') {
+        meta.manualPending = { requestId: ev.requestId, text: ev.text, attachments: ev.attachments || [], at: ev.at || ev.ts };
+        dirty = true;
+      }
+      if (ev.kind === 'manual.resolved' && meta.manualPending?.requestId === ev.requestId) { delete meta.manualPending; dirty = true; }
       if (toolModes.adapterFor(meta.provider)) {
         let tr = this.trackers.get(id);
         if (!tr) { tr = toolModeStats.createTracker(); this.trackers.set(id, tr); }
@@ -439,6 +455,29 @@ class SessionManager {
     return this.serial(id, () => this.deliverNow(id, [{ text, origin, from }]));
   }
 
+  // A peer exchange gets its own turn and never steers work already in progress.
+  sendWhenIdle(id, text, { canSend, beforeSend }) {
+    return this.serial(id, async () => {
+      const meta = this.metas.get(id);
+      if (!meta || !canSend()) return 'canceled';
+      if (this.providers.get(id)?.busy) return 'held';
+      const provider = await this.ensureProvider(id);
+      if (!canSend()) return 'canceled';
+      if (provider.busy) return 'held';
+      beforeSend();
+      meta.updatedAt = Date.now();
+      void this.writeMeta(id).catch(() => {});
+      let error = null;
+      const onEvent = (ev) => {
+        if (ev.kind === 'turn.end' && (ev.isError || ev.limitReached)) error = ev.error || 'O agente encerrou o turno antes de aceitar a mensagem.';
+      };
+      provider.on('event', onEvent);
+      try { await provider.send(text); } finally { provider.off('event', onEvent); }
+      if (error) throw new Error(error);
+      return 'sent';
+    });
+  }
+
   // Inside serial(). Several held messages go together, as one prompt.
   async deliverNow(id, items) {
     const meta = this.metas.get(id);
@@ -504,6 +543,18 @@ class SessionManager {
     if (p) await p.interrupt();
   }
 
+  /** The user's answer to a manual session's pending message (providers/manual.js). */
+  async respondManual(id, requestId, text, attachments) {
+    const meta = this.metas.get(id);
+    if (!meta || meta.provider !== 'manual') throw new Error('Sessão manual não encontrada.');
+    const files = attach.normalize(attachments);
+    text = typeof text === 'string' ? text : '';
+    if (!text.trim() && !files.length) throw new Error('Resposta vazia.');
+    const p = await this.ensureProvider(id);
+    await p.respond(requestId, text, files);
+    return this.metas.get(id);
+  }
+
   async permission(id, requestId, response) {
     const p = this.providers.get(id);
     if (p) await p.respondPermission(requestId, response);
@@ -524,6 +575,7 @@ class SessionManager {
     if ('archivedAt' in clean && clean.archivedAt !== null && !(Number.isFinite(clean.archivedAt) && clean.archivedAt > 0)) delete clean.archivedAt;
     Object.assign(meta, clean);
     if (meta.archivedAt === null) delete meta.archivedAt;
+    if ('archivedAt' in clean && meta.archivedAt) this.observe(id, { kind: 'session.archived', ts: Date.now() });
     await this.writeMeta(id);
     // Archiving is the app's own business: the CLI never hears about it.
     const { archivedAt: _archived, delegationTargets: _targets, ...forProvider } = clean;
@@ -596,6 +648,7 @@ class SessionManager {
   }
 
   async stop(id, detail = 'Processo parado pelo usuário') {
+    this.observe(id, { kind: 'session.stopping', ts: Date.now() });
     if (this.uiBridge) this.uiBridge.cancelSession(id);
     // Deliveries waiting for the turn to end must not start the process again when it does: the
     // orchestrator hands its reports over once more when the session is next ready.

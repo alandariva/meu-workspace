@@ -12,7 +12,7 @@
     "dev:side": "concurrently -k -n vite,electron -c blue,green \"vite\" \"wait-on tcp:5173 && cross-env-shell MW_DEV_URL=http://localhost:5173 electron . --profile=.dev-profile\"",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json",
-    "precheck": "node --test test/mobile-server.test.js",
+    "precheck": "node --test test/mobile-server.test.js test/session-connections.test.js test/manual-agent.test.js",
     "electron": "electron .",
     "dist": "vite build && electron-builder --win",
     "dist:setup": "npm run dist -- nsis",

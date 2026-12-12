@@ -53,7 +53,13 @@ export interface WorkspaceApi {
   interrupt(id: string): Promise<void>;
   /** Stops a delegated agent (its coordinator is told it was stopped by the user); false if it was not running. */
   stopWorker(id: string): Promise<boolean>;
+  connectSessions(from: string, to: string): Promise<void>;
+  disconnectSessions(from: string, to: string): Promise<void>;
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
+  /** A manual session: the user's answer to its pending message. */
+  respondManual(id: string, requestId: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
+  /** Puts an image file on the clipboard. */
+  copyImage(path: string): Promise<boolean>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
   saveSnapshot(id: string, patch: SnapshotPatch): Promise<CompactedResult[]>;
   toolResult(id: string, ref: string, imageIndex?: number): Promise<{ output?: string; structured?: any; images?: import('./types').StoredImage[] } | null>;

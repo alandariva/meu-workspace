@@ -31,6 +31,7 @@ const os = require('os');
 const path = require('path');
 const { cleanEnv, resolveSpawn, toolKind, toolTitle } = require('../providers/base');
 const toolImages = require('../tool-images');
+const { imageGenerationResult } = require('../codex-generated-images');
 
 const READ_ONLY_METHODS = new Set(['initialize', 'thread/list', 'thread/read', 'thread/turns/list', 'thread/items/list', 'thread/loaded/list']);
 const TOP_LEVEL_KINDS = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
@@ -392,13 +393,10 @@ class TranscriptBuilder {
       case 'imageView':
         return tool({ name: 'ViewImage', category: 'read', input: { path: item.path }, title: toolTitle('ViewImage', { path: item.path }), output: String(item.path || ''), images: toolImages.imagesFor(null, item, this.makeThumb, this.cwd) });
       case 'imageGeneration': {
-        // Never carry the base64 `result` into the transcript.
-        const failed = !!item.failure || item.status === 'failed';
         const prompt = item.revisedPrompt || '';
         return tool({
           name: 'ImageGeneration', category: 'other', input: { prompt: clipText(prompt, 4000) }, title: prompt ? `Gerar imagem: ${oneLine(prompt, 120)}` : 'Gerar imagem',
-          output: failed ? `Falha ao gerar imagem: ${item.failure?.message || JSON.stringify(item.failure || item.status)}` : (item.savedPath ? `Imagem gerada: ${item.savedPath}` : `Imagem gerada (${item.status || 'ok'})`),
-          isError: failed,
+          ...imageGenerationResult(item, this.makeThumb, this.cwd),
         });
       }
       case 'collabAgentToolCall': {

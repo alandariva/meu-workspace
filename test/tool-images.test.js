@@ -10,6 +10,7 @@ const path = require('path');
 const { extractImages, imagesFor, withThumbs, inputPath, isImagePath, parseDataUrl } = require('../src/main/tool-images');
 const { separateResult, separateItems } = require('../src/main/transcript-data');
 const { resultImages } = require('../src/main/providers/api');
+const { CodexProvider } = require('../src/main/providers/codex');
 const { SessionManager } = require('../src/main/session-manager');
 
 let passed = 0;
@@ -81,6 +82,48 @@ const thumb = (src) => (typeof src === 'string' && src.length ? `data:image/png;
   });
 
   console.log('Persistência (transcript-data)');
+  await test('Codex publica imagens geradas em eventos de ferramenta, inclusive sem caminho salvo', () => {
+    const provider = new CodexProvider({ id: 'codex-images', nativeId: 'thread', provider: 'codex', cwd: __dirname }, { makeThumb: thumb });
+    const events = [];
+    provider.on('event', (event) => events.push(event));
+    const notify = (method, item) => provider.onMessage({ method, params: { threadId: 'thread', item } });
+    const item = { id: 'generated', type: 'imageGeneration', status: 'in_progress' };
+    notify('item/started', item);
+    notify('item/completed', { ...item, status: 'completed', result: 'iVBORw0KGgo=' });
+    assert.strictEqual(events.find((event) => event.kind === 'tool.start').name, 'ImageGeneration');
+    const done = events.find((event) => event.kind === 'tool.end');
+    assert.strictEqual(done.toolId, item.id);
+    assert.strictEqual(done.images[0].original, 'data:image/png;base64,iVBORw0KGgo=');
+    assert.ok(done.images[0].thumb);
+    assert.strictEqual(done.isError, false);
+    notify('item/completed', { ...item, status: 'failed', failure: { message: 'falhou' } });
+    assert.strictEqual(events.at(-1).isError, true);
+    assert.strictEqual(events.at(-1).images, undefined);
+  });
+  await test('reabrir sessão antiga do Codex recupera o PNG salvo pelo exec', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-generated-'));
+    const manager = new SessionManager({ userData: root, emit: () => {}, getCommandPath: () => null });
+    try {
+      const folder = path.join(root, 'generated_images', 'thread');
+      const file = path.join(folder, 'exec-generated.png');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(file, Buffer.from('iVBORw0KGgo=', 'base64'));
+      const part = {
+        type: 'tool', toolId: 'cell:call', name: 'exec', done: true,
+        output: `Script completed\nGenerated images are saved to ${folder} as ${file} by default.`,
+      };
+      const meta = manager.createImported({ provider: 'codex', nativeId: 'thread', cwd: root }, {
+        items: [{ type: 'assistant', id: 'a1', parts: [part] }],
+      });
+      for (let i = 0; i < 2; i++) {
+        const { snapshot } = await manager.load(meta.id);
+        assert.deepStrictEqual(snapshot.items[0].parts[0].images, [{ kind: 'path', path: file, mime: 'image/png' }]);
+      }
+    } finally {
+      await manager.disposeAll();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   await test('resultado pequeno com imagens fica inline (sem detailId)', () => {
     const imgs = [{ kind: 'path', path: '/a.png', mime: 'image/png', thumb: 'data:image/png;base64,T' }];
     assert.strictEqual(separateResult('curto', null, () => assert.fail('não deveria separar'), imgs), null);
@@ -143,7 +186,7 @@ const thumb = (src) => (typeof src === 'string' && src.length ? `data:image/png;
     globalThis.window = { api: {} };
     const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
     try {
-      const { ChatImages, ToolImages } = await server.ssrLoadModule('/src/features/chat/ImageViewer.tsx');
+      const { ChatImages, ToolImages, generatedImageToolIds } = await server.ssrLoadModule('/src/features/chat/ImageViewer.tsx');
       const read = (toolId) => ({
         type: 'tool', toolId, name: 'Read', images: [{ kind: 'path', path: `/repo/${toolId}.png` }],
       });
@@ -157,7 +200,11 @@ const thumb = (src) => (typeof src === 'string' && src.length ? `data:image/png;
         read('quinta'),
         { type: 'tool', toolId: 'comando', name: 'Shell' },
         read('sexta'),
+        { ...read('gerada'), name: 'ImageGeneration' },
+        { ...read('recuperada'), name: 'exec' },
+        read('setima'),
       ];
+      assert.deepStrictEqual(generatedImageToolIds(parts), ['gerada', 'recuperada']);
       const rows = parts.map((part) => {
         const id = part.toolId ?? part.blockId;
         return createElement('div', { key: id, 'data-row': id },
@@ -180,7 +227,11 @@ const thumb = (src) => (typeof src === 'string' && src.length ? `data:image/png;
         ['quinta', ['quinta.png']],
         ['comando', []],
         ['sexta', ['sexta.png']],
+        ['gerada', ['gerada.png', 'recuperada.png']],
+        ['recuperada', []],
+        ['setima', ['setima.png']],
       ]);
+      assert.match(html, /aria-label="Imagens geradas"/);
     } finally {
       delete globalThis.window;
       await server.close();

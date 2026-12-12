@@ -90,6 +90,7 @@ export function createSessionState(meta: SessionMeta, snapshot?: any): SessionSt
     autoResumeText: '',
     limitWait: null,
     limitResumes: 0,
+    manual: meta.manualPending || null,
     contextHistory: [],
     limitHistory: {},
     turnHistory: [],
@@ -625,6 +626,15 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
     case 'permission.resolved':
       s.permissions = s.permissions.filter((p) => p.requestId !== ev.requestId);
       return;
+    case 'manual.awaiting':
+      s.manual = { requestId: ev.requestId, text: String(ev.text || ''), attachments: ev.attachments || [], at: ev.at || ev.ts };
+      s.meta.manualPending = s.manual;
+      tl(s, ev, '✋', 'Aguardando sua resposta');
+      return;
+    case 'manual.resolved':
+      if (s.manual?.requestId === ev.requestId) s.manual = null;
+      if (s.meta.manualPending?.requestId === ev.requestId) delete s.meta.manualPending;
+      return;
     case 'plan':
       s.plan = { steps: ev.steps, explanation: ev.explanation, ts: ev.ts };
       return;
@@ -683,6 +693,23 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       s.items.push(item);
       s.current = null;
       tl(s, ev, ev.origin === 'agent' ? '🤝' : '📡', ev.origin === 'remote' ? 'Mensagem via Remote Control' : ev.origin === 'agent' ? `Mensagem do agente ${item.from?.title || ''}`.trim() : 'Mensagem externa');
+      return;
+    }
+    case 'connection.message': {
+      const connection = ev.connection as UserItem['connection'];
+      if (!connection) return;
+      const id = `connection-${connection.id}-${connection.direction}`;
+      const existing = s.items.find((item): item is UserItem => item.type === 'user' && item.id === id);
+      if (existing) {
+        existing.connection = connection;
+        existing.v++;
+        return;
+      }
+      s.items.push({ type: 'user', id, text: ev.text, ts: ev.ts, v: 0, origin: 'connection', from: ev.from, connection });
+      if (connection.direction === 'incoming') {
+        s.current = null;
+        tl(s, ev, '↔', `Mensagem da sessão ${ev.from?.title || ''}`.trim());
+      }
       return;
     }
     case 'delegation.update':

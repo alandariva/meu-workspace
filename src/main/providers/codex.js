@@ -12,6 +12,7 @@ const { BaseProvider, toolKind } = require('./base');
 const { statusDetails } = require('../mcp/status-details');
 const attach = require('../attachments');
 const toolImages = require('../tool-images');
+const { imageGenerationResult } = require('../codex-generated-images');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
 const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
@@ -1202,6 +1203,9 @@ class CodexProvider extends BaseProvider {
       case 'imageView':
         this.event('tool.start', { toolId: item.id, name: 'ViewImage', category: 'read', input: { path: item.path } });
         return;
+      case 'imageGeneration':
+        this.event('tool.start', { toolId: item.id, name: 'ImageGeneration', category: 'other', title: 'Gerar imagem' });
+        return;
       case 'collabAgentToolCall':
       case 'subAgentActivity':
         this.event('tool.start', { toolId: item.id, name: 'Subagente', category: 'task', input: { prompt: item.prompt, model: item.model, kind: item.kind } });
@@ -1265,6 +1269,12 @@ class CodexProvider extends BaseProvider {
         return;
       case 'imageView':
         this.event('tool.end', { toolId: item.id, output: String(item.path || ''), isError: false, images: toolImages.imagesFor(null, item, this.options.makeThumb, this.meta.cwd) });
+        return;
+      case 'imageGeneration':
+        this.event('tool.end', {
+          toolId: item.id, durationMs: dur,
+          ...imageGenerationResult(item, this.options.makeThumb, this.meta.cwd),
+        });
         return;
       case 'collabAgentToolCall':
       case 'subAgentActivity':

@@ -21,7 +21,7 @@ import { themePreference, type ThemePreference } from '@/theme/preference';
 import { messageStyle, type MessageStyle } from '@/lib/message-style';
 import { toOverrides, type Bindings } from '@/lib/keybindings';
 
-export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API' };
+export const PROVIDER_SHORT: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', api: 'API', manual: 'Manual' };
 
 export const active = (): SessionState | null => { const id = getApp().activeId; return id ? sessions.get(id) || null : null; };
 export const activeProject = () => { const st = getApp(); return st.projects.find((p) => p.id === st.activeProjectId) || null; };
@@ -140,6 +140,7 @@ function refreshMetasSoon() {
 export function onEvents(batch: WsEvent[]) {
   let listDirty = false;
   for (const ev of batch) {
+    if (ev.kind === 'connection.update') { refreshMetasSoon(); continue; }
     const s = sessions.get(ev.sessionId);
     if (!s) { adopt(ev); continue; }
     applyEvent(s, ev);
@@ -161,6 +162,7 @@ export function onEvents(batch: WsEvent[]) {
     if (ev.kind === 'ui.request' && ev.tool === 'ask_user') callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
     if (ev.kind === 'user.delivered' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
+    if (ev.kind === 'connection.message') scheduleSave(ev.sessionId);
     if (ev.kind === 'subagent.update' && !s.turn) scheduleSave(ev.sessionId);
     if (ev.kind === 'delegation.update') { refreshMetasSoon(); listDirty = true; }
     if (ev.kind === 'subagent.update') listDirty = true;
@@ -461,6 +463,21 @@ function noteTitle(s: SessionState, meta: SessionMeta | null | undefined) {
   if (meta?.title && meta.title !== s.meta.title) { s.meta.title = meta.title; refreshMetas(); }
 }
 
+/** A manual session: the user's answer to its pending message (it becomes the turn's text). */
+export async function respondManual(s: SessionState, text: string, attachments: Attachment[] = []) {
+  const pending = s.manual;
+  if (!pending || (!text.trim() && !attachments.length)) return false;
+  unarchive(s);
+  try {
+    const files = filesOf(attachments);
+    await api.respondManual(s.meta.id, pending.requestId, text, files.length ? files : undefined);
+    return true;
+  } catch (e: any) {
+    toast.error(`Não foi possível enviar a resposta: ${e.message}`);
+    return false;
+  }
+}
+
 /** Starts a turn with this message (the agent should be idle; see submit for the busy case). */
 export async function send(text: string, attachments: Attachment[] = []) {
   const s = active();
@@ -500,11 +517,13 @@ export const canSteer = (s: SessionState) => STEER_PROVIDERS.has(s.meta.provider
  */
 export async function submit(text: string, attachments: Attachment[], how: 'queue' | 'steer') {
   const s = active();
-  if (s) await submitToSession(s, text, attachments, how);
+  return s ? submitToSession(s, text, attachments, how) : false;
 }
 
 export async function submitToSession(s: SessionState, text: string, attachments: Attachment[], how: 'queue' | 'steer') {
   if (!text.trim() && !attachments.length) return false;
+  // A manual session waiting for the user: what they write is the answer.
+  if (s.manual) return respondManual(s, text, attachments);
   if (!Q.isBusy(s)) return sendTo(s, text, attachments);
   if (how === 'steer') return steerTo(s, text, attachments);
   Q.enqueue(s, text, attachments);

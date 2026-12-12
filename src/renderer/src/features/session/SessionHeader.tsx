@@ -3,7 +3,7 @@
 // the activity view menu and the "⋯" menu with the session actions (refresh, Remote Control,
 // knowledge base capture, continue after the usage limit resets, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlignLeft, ArrowRightLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, Pencil, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
+import { AlignLeft, ArrowRightLeft, BookmarkPlus, Ellipsis, Link2, ListCollapse, ListTree, Pencil, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,8 +27,9 @@ import { CAPTURE_PROMPT } from '@/features/knowledge/kb-store';
 import { SessionDelegationDialog } from '@/features/delegation/SessionDelegationDialog';
 import { shortcutLabel } from '@/features/shortcuts/keymap';
 import { PlanningNotesButton } from '@/features/planning/PlanningNotes';
+import { canConnect, ConnectSessionDialog } from './SessionConnections';
 
-const PROVIDER_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini' };
+const PROVIDER_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini', manual: 'bg-manual' };
 
 function Tip({ tip, children }: { tip: ReactNode; children: ReactNode }) {
   return (
@@ -205,6 +206,7 @@ function SessionMenu({ s }: { s: SessionState }) {
   const m = s.meta;
   const remoteOn = !!s.remote?.enabled;
   const [editDelegation, setEditDelegation] = useState(false);
+  const [connectSession, setConnectSession] = useState(false);
   return (
     <>
     <DropdownMenu>
@@ -220,9 +222,14 @@ function SessionMenu({ s }: { s: SessionState }) {
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.continueInAnotherAgent(m.id)}>
           <ArrowRightLeft /> Continuar em outro agente
         </DropdownMenuItem>
-        {m.provider !== 'gemini' && !m.delegation && (
+        {m.provider !== 'gemini' && m.provider !== 'manual' && !m.delegation && (
           <DropdownMenuItem className={MENU_ITEM} onSelect={() => setEditDelegation(true)}>
             <ListTree /> Delegação da sessão
+          </DropdownMenuItem>
+        )}
+        {canConnect(m) && (
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => setConnectSession(true)}>
+            <Link2 /> Conectar sessão…
           </DropdownMenuItem>
         )}
         {m.provider === 'claude' && (
@@ -262,17 +269,18 @@ function SessionMenu({ s }: { s: SessionState }) {
           <ScrollText /> Eventos brutos
           <DropdownMenuShortcut className="tracking-normal">{shortcutLabel('drawer.toggle')}</DropdownMenuShortcut>
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
+        {m.provider !== 'manual' && <DropdownMenuSeparator />}
+        {m.provider !== 'manual' && <DropdownMenuItem
           className={MENU_ITEM}
           title={m.provider === 'api' ? 'Encerra o agente desta sessão (interrompe o turno em andamento)' : 'Encerra o processo do CLI desta sessão'}
           onSelect={() => void A.stopSession(m.id)}
         >
           <Power /> {m.provider === 'api' ? 'Parar agente' : 'Parar CLI'}
-        </DropdownMenuItem>
+        </DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
     {editDelegation && <SessionDelegationDialog key={m.id} meta={m} close={() => setEditDelegation(false)} />}
+    {connectSession && <ConnectSessionDialog meta={m} close={() => setConnectSession(false)} />}
     </>
   );
 }
@@ -292,7 +300,7 @@ export function SessionHeader() {
         </span>
         <SessionTitle s={s} />
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={m.cwd}>
-          {model} · {m.cwd}
+          {m.provider === 'manual' ? 'você responde' : model} · {m.cwd}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
           <BgPill s={s} />
@@ -309,7 +317,7 @@ export function SessionHeader() {
           <McpPill s={s} open={mcpOpen} />
           <ViewModeMenu />
           <PlanningNotesButton target={{ kind: 'session', id: m.id }} count={m.planningNotes?.length || 0} compact />
-          <SessionMenu s={s} />
+          <SessionMenu key={m.id} s={s} />
         </div>
       </div>
     </div>

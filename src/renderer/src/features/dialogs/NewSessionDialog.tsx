@@ -181,7 +181,8 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const proj = useMemo(() => (folder ? projectFor(folder, projects) : null), [folder, projects]);
   const subOf = proj && folderKey(proj.path) !== folderKey(folder) ? proj : null;
   const recent = (settings.recentFolders || []).slice(0, 8);
-  const p = provider === 'api' ? undefined : providers?.[provider];
+  const manual = provider === 'manual';
+  const p = provider === 'api' || manual ? undefined : providers?.[provider];
   const agent = provider === 'api' ? apiAgents.find((a) => a.id === agentId) || null : null;
 
   // API agents: their model list comes from the API (fetched when the agent is picked).
@@ -222,6 +223,17 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     if (continuation && !transfer && !continuation.draft) { setError('A conversa ainda não tem mensagens de texto para levar como rascunho.'); return; }
     if (!folder) { setInvalid(true); cwdRef.current?.focus(); return; }
     if (provider === 'api' && !agent) { setError('Escolha um agente de API (ou crie um).'); return; }
+    if (manual) {
+      setBusy(true);
+      setError(null);
+      try {
+        await A.createSession({ provider, cwd: folder, addProject, ...(continuation ? { title: `Continuação de ${continuation.source.title}` } : {}) }, continuation?.draft || undefined);
+      } catch (e: any) {
+        setBusy(false);
+        setError(e?.message || String(e));
+      }
+      return;
+    }
     if (provider === 'api' && model === 'default' && !agent?.model) { setError(`O agente "${agent?.name}" não tem modelo padrão: escolha um modelo.`); return; }
     if (wantWorktree && !branchName) { setError('Informe o nome da branch do worktree.'); return; }
     if (wantWorktree && existing?.inUse) { setError(`A branch "${branchName}" já está aberta em outro worktree: escolha outro nome.`); return; }
@@ -251,6 +263,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   else if (p && p.auth?.loggedIn === false) authHint = <>Faça login no terminal: <code>{p.loginHint}</code>.</>;
   else if (provider === 'codex') authHint = 'A lista completa de modelos do Codex aparece no seletor depois que a sessão inicia.';
   else if (provider === 'gemini') authHint = 'Integração experimental: usa o modo headless (stream-json) do Gemini CLI, um processo por mensagem.';
+  else if (manual) authHint = 'Sem modelo por trás: cada mensagem que chega (sua, de um agente que delegou ou de uma sessão conectada) fica aguardando, e você leva a resposta de volta. Quem pergunta sabe que o outro lado não tem acesso ao projeto.';
   else if (agent) {
     authHint = agent.kind === 'ollama'
       ? <>Modelo local via Ollama ({agent.baseUrl || 'localhost:11434'}). O app roda o agente: ler, buscar e editar arquivos e rodar comandos na pasta, pedindo permissão conforme o modo.</>
@@ -345,6 +358,25 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
               <span className="text-[11px]">OpenAI · Anthropic · Ollama</span>
             </button>
           </div>
+          <div className={cn(fieldLabel, 'mt-1')}>Manual</div>
+          <div role="radiogroup" aria-label="Agente manual" className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={manual}
+              disabled={sourceScope === 'manual'}
+              onClick={() => pickProvider('manual')}
+              className={cn(
+                'flex min-w-0 flex-col rounded-[10px] border border-border bg-surface-2 px-3 py-2.5 text-left transition-colors outline-none hover:border-border-strong focus-visible:border-ring',
+                manual && 'border-info shadow-[inset_0_0_0_1px_var(--info)] hover:border-info',
+                sourceScope === 'manual' && 'opacity-55',
+              )}
+            >
+              <span className="flex items-center gap-1.5 font-semibold text-foreground"><ProviderDot provider="manual" />{PROVIDER_META.manual.name}</span>
+              <span className="mt-[3px] truncate text-[11px] text-muted-foreground">você responde</span>
+              <span className="mt-1.5 truncate text-[11.5px] text-ok">pronto</span>
+            </button>
+          </div>
           {authHint && <div className={hintCls}>{authHint}</div>}
         </div>
 
@@ -426,7 +458,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           )}
         </div>
 
-        {repo && (
+        {repo && !manual && (
           <WorktreeField
             repo={repo}
             enabled={wantWorktree}
@@ -439,6 +471,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           />
         )}
 
+        {!manual && <>
         <ProfilePicker
           provider={provider}
           agentId={provider === 'api' ? agentId : undefined}
@@ -471,6 +504,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           </details>
         )}
         {permissionMode === 'bypass' && <BypassWarning />}
+        </>}
         {error && <div className="rounded-md border border-err/40 bg-err/10 px-2.5 py-2 text-xs break-words text-err">Erro: {error}</div>}
       </div>
 

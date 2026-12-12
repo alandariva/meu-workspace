@@ -21,6 +21,23 @@ function session(provider) {
 const tokens = (input, output, extra = {}) => ({ input, output, cacheRead: 0, cacheWrite: 0, reasoning: 0, ...extra });
 const pairs = (s) => s.turnHistory.map((t) => [t.input, t.output]);
 
+check('connected-session status updates keep a single card and preserve the running assistant item', () => {
+  const { s, ev } = session('codex');
+  ev('turn.start', { turnId: 't0' });
+  ev('block.start', { blockId: 'b1', blockType: 'text' });
+  const assistant = s.current;
+  const message = { id: 'q1', type: 'question', direction: 'outgoing', epoch: 'test' };
+  const from = { sessionId: 's2', title: 'Revisão', provider: 'claude' };
+  ev('connection.message', { text: 'Quais contratos?', from, connection: { ...message, status: 'queued' } });
+  ev('connection.message', { text: 'Quais contratos?', from, connection: { ...message, status: 'delivered' } });
+  assert.equal(s.current, assistant);
+  assert.equal(s.items.filter((item) => item.origin === 'connection').length, 1);
+  assert.equal(snapshotOf(s).items.at(-1).connection.status, 'delivered');
+  ev('turn.end', { turnId: 't0' });
+  ev('connection.message', { text: 'Preserve o endpoint.', from, connection: { ...message, id: 'r1', replyTo: 'q1', type: 'reply', direction: 'incoming', status: 'delivered' } });
+  assert.equal(snapshotOf(s).items.at(-1).connection.replyTo, 'q1');
+});
+
 check('output rate: the text streaming now, gone while tools run', () => {
   const s = createSessionState(meta('claude'));
   const ev = (kind, ts, p = {}) => applyEvent(s, { sessionId: 's1', kind, ts, ...p });

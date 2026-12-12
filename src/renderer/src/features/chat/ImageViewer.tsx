@@ -19,6 +19,7 @@ interface GalleryImage extends StoredImage {
 interface ImageGroup {
   firstId: string;
   images: GalleryImage[];
+  generated?: boolean;
 }
 
 type RemoteImageLoader = (kind: 'tool' | 'attachment', id: string, index: number, signal: AbortSignal) => Promise<Blob>;
@@ -37,6 +38,19 @@ export function toolImageSources(part: ToolPart): StoredImage[] {
     && /^(read|read_file|view_image|viewimage)$/i.test(part.name)
     && typeof path === 'string' && /\.(png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i.test(path);
   return part.images || (isOldRead ? [{ kind: 'path', path }] : []);
+}
+
+const hasGeneratedImages = (part: ToolPart) =>
+  (part.name === 'ImageGeneration' || part.name === 'exec') && !!part.images?.length;
+
+export function generatedImageToolIds(parts: readonly Part[]): string[] {
+  const ids: string[] = [];
+  for (const part of parts) {
+    if (part.type !== 'tool') continue;
+    if (hasGeneratedImages(part)) ids.push(part.toolId);
+    if (part.children?.length) ids.push(...generatedImageToolIds(part.children));
+  }
+  return ids;
 }
 
 function toolImages(part: ToolPart): GalleryImage[] {
@@ -61,7 +75,8 @@ function imageGroups(items: readonly Item[], includeAttachments: boolean) {
       }
       const images = toolImages(part);
       if (images.length) {
-        group ??= { firstId: part.toolId, images: [] };
+        const generated = hasGeneratedImages(part);
+        if (!group || group.generated !== generated) group = { firstId: part.toolId, images: [], generated };
         group.images.push(...images);
         groups.set(part.toolId, group);
       } else {
@@ -113,7 +128,9 @@ export function ChatImages({ sessionId, cwd = '', items, children, loadImage }: 
 }
 
 export function ToolImages({ toolId }: { toolId: string }) {
-  return <ChatImageThumbnails id={toolId} label="Imagens lidas em sequência" />;
+  const { groups } = useContext(ImageContext);
+  const label = groups.get(toolId)?.generated ? 'Imagens geradas' : 'Imagens lidas em sequência';
+  return <ChatImageThumbnails id={toolId} label={label} />;
 }
 
 export function AttachmentImages({ itemId }: { itemId: string }) {

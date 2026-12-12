@@ -3,6 +3,7 @@
 const fs = require('fs');
 const { parentPort, workerData: { userData } } = require('worker_threads');
 const { writeFileAtomic } = require('./atomic-write');
+const { recoverGeneratedImages } = require('./codex-generated-images');
 const { validId, transcriptFile, metadataFile, detailsFile, parseFile, separateItems, saveDetails, withDetails } = require('./transcript-data');
 
 function fingerprint(file) {
@@ -28,7 +29,9 @@ const handlers = {
   load: ({ file, detail }) => {
     const data = parseFile(file);
     const entries = [];
-    if (separateItems(data?.snapshot?.items, (ref, body) => entries.push([ref, body]))) {
+    const recovered = data?.meta?.provider === 'codex' && recoverGeneratedImages(data.snapshot?.items);
+    const separated = separateItems(data?.snapshot?.items, (ref, body) => entries.push([ref, body]));
+    if (recovered || separated) {
       saveDetails(detail, entries);
       writeFileAtomic(file, JSON.stringify(data));
     }

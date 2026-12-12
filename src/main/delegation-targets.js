@@ -3,6 +3,8 @@
 const defaultPersonas = require('./default-personas.json');
 
 const text = (value) => typeof value === 'string' ? value.trim() : '';
+// Said of every target answered by the manual agent, so whoever delegates writes for it.
+const MANUAL_NOTE = 'Answered by the user, who relays it to someone or something without access to this project: make the task self-contained and include what it needs.';
 const ids = (values) => Array.isArray(values) ? [...new Set(values.map(text).filter(Boolean))] : [];
 
 function cleanSelection(value) {
@@ -25,7 +27,8 @@ function configuredTargets(settings, parent, direct) {
     profiles.set(key, { name: profile.name, target, model: text(profile.model), effort: text(profile.effort), toolMode: profile.toolMode, readOnly: profile.permissionMode === 'plan', available: direct.includes(target) });
   }
   for (const key of direct) {
-    if (key !== 'api' && selection.agents.includes(key)) targets.set(key, { target: key, available: true });
+    if (key === 'api' || !selection.agents.includes(key)) continue;
+    targets.set(key, key === 'manual' ? { target: key, available: true, name: 'Manual', description: MANUAL_NOTE } : { target: key, available: true });
   }
   for (const [key, profile] of profiles) {
     if (selection.agents.includes(key)) targets.set(key, profile);
@@ -39,9 +42,11 @@ function configuredTargets(settings, parent, direct) {
     const target = source === 'parent'
       ? (parent.provider === 'api' ? `api:${parent.agentId}` : parent.provider)
       : source;
+    const resolved = profile?.target || target;
     targets.set(`persona:${persona.id}`, {
-      ...profile, name: persona.name, description: text(persona.description), instructions: text(persona.instructions),
-      target: profile?.target || target,
+      ...profile, name: persona.name, instructions: text(persona.instructions),
+      description: [text(persona.description), resolved === 'manual' ? MANUAL_NOTE : ''].filter(Boolean).join(' '),
+      target: resolved,
       model: profile ? profile.model : text(persona.model),
       effort: profile ? profile.effort : text(persona.effort),
       readOnly: !!profile?.readOnly || persona.readOnly === true,

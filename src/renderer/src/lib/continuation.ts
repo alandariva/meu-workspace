@@ -15,7 +15,9 @@ export function continuationDraft(items: readonly Item[]): string | null {
       : item.parts.filter((part) => part.type === 'text').map((part) => part.text.trim()).filter(Boolean).join('\n\n');
     if (!body) continue;
 
-    const role = item.type === 'user' ? 'Usuário' : 'Agente anterior';
+    const role = item.type === 'assistant' ? 'Agente anterior' : item.connection
+      ? `Troca ${item.connection.direction === 'incoming' ? 'de' : 'para'} ${item.from?.title || 'sessão conectada'}`
+      : 'Usuário';
     const heading = `${role}:\n`;
     const message = heading + body;
     if (message.length > remaining) {

@@ -239,7 +239,7 @@ function SearchBody() {
           <Within value={within} project={project?.name || null} hasConversation={!!activeId} />
           {!here && (
             <>
-              <Filter name="provider" label="Agente" options={[['all', 'Todos os agentes'], ['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini'], ['api', 'API']]} />
+              <Filter name="provider" label="Agente" options={[['all', 'Todos os agentes'], ['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini'], ['api', 'API'], ['manual', 'Manual']]} />
               <Filter name="origin" label="Origem" options={[['all', 'App e CLIs'], ['app', 'Só do app'], ['cli', 'Só nos CLIs']]} />
               <Filter name="sort" label="Ordem" options={[['relevance', 'Relevância'], ['recent', 'Mais recentes']]} />
             </>

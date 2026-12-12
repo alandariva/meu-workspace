@@ -181,7 +181,7 @@ const PROV_HOVER: Record<string, string> = {
 };
 const PROV_PLUS: Record<string, string> = { claude: 'group-hover:text-claude', codex: 'group-hover:text-codex', gemini: 'group-hover:text-gemini', api: 'group-hover:text-api' };
 /** CLIs plus API agents, for the per-agent session counts. */
-const ALL_PROVIDERS = [...PROVIDERS, 'api'] as const;
+const ALL_PROVIDERS = [...PROVIDERS, 'api', 'manual'] as const;
 
 /** The saved profiles: each opens "Nova sessão" already filled in for this folder. */
 function ProfileShortcuts({ project }: { project: Project }) {
@@ -291,7 +291,7 @@ function Stat({ label, value, sub, subCls, title, wide, children }: {
 }
 
 function Stats({ list }: { list: Summary[] }) {
-  const counts: Record<string, number> = { claude: 0, codex: 0, gemini: 0, api: 0 };
+  const counts: Record<string, number> = { claude: 0, codex: 0, gemini: 0, api: 0, manual: 0 };
   let turns = 0; let anyTurns = false; let cost = 0; let last = 0; let busy = 0; let waiting = 0;
   for (const s of list) {
     if (s.provider in counts) counts[s.provider]++;
@@ -313,7 +313,7 @@ function Stats({ list }: { list: Summary[] }) {
           ))}
         </div>
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-text-2">
-          {ALL_PROVIDERS.filter((id) => id !== 'api' || counts.api).map((id) => (
+          {ALL_PROVIDERS.filter((id) => (id !== 'api' && id !== 'manual') || counts[id]).map((id) => (
             <span key={id} className={cn('inline-flex items-center gap-[5px] whitespace-nowrap', !counts[id] && 'opacity-45')}>
               <ProviderDot provider={id} />{PROVIDER_META[id].short}<b className="font-mono font-semibold text-foreground">{counts[id]}</b>
             </span>

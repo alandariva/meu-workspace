@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, nativeTheme, safeStorage, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, nativeTheme, safeStorage, net, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { fileURLToPath } = require('node:url');
@@ -33,6 +33,7 @@ function thumbFor(src) {
 }
 const { UiBridge } = require('./ui-bridge');
 const { Orchestrator } = require('./orchestrator');
+const { SessionConnections } = require('./session-connections');
 const { ModelCatalog } = require('./model-catalog');
 const { ProjectStore, remapPath, contains } = require('./projects');
 const { ProjectMover } = require('./project-move');
@@ -71,6 +72,7 @@ let win = null;
 let sessions = null;
 let uiBridge = null;
 let orchestrator = null; // delegation between agents (orchestrator.js)
+let connections = null;
 let projects = null;
 let history = null;
 let terminals = null;
@@ -301,7 +303,7 @@ function registerIpc() {
   handle('skills:configureLibrary', (patch) => skills.configureLibrary(patch || {}));
   handle('skills:syncLibrary', () => { const s = skills.syncLibrary('manual'); return s ? s.taskId : null; });
 
-  handle('session:list', () => sessions.list());
+  handle('session:list', () => sessions.list().map((meta) => ({ ...meta, connectedSessionIds: connections.peers(meta.id) })));
   handle('session:create', async (opts) => {
     // remember: false (e.g. organizing the knowledge base) leaves the default/recent folders alone.
     if (opts.remember !== false) {
@@ -432,13 +434,26 @@ function registerIpc() {
   // Rename/move a project's folder (or point it at a folder already moved): preview, then do it.
   handle('projects:planMove', (id, target, mode) => mover.plan(id, target, mode));
   handle('projects:move', (id, target, mode, opts) => mover.execute(id, target, mode, opts || {}));
-  handle('session:load', (id) => sessions.load(id));
+  handle('session:load', async (id) => {
+    const data = await sessions.load(id);
+    connections.reconcileSnapshot(data.snapshot);
+    return data;
+  });
   handle('session:start', async (id) => { await sessions.ensureProvider(id); return true; });
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
   handle('session:steer', (id, text, files, messageId) => sessions.steer(id, text, files, messageId));
   handle('session:interrupt', (id) => sessions.interrupt(id));
   handle('agents:stop', (id) => orchestrator.userStop(id));
+  handle('session:connect', (from, to) => connections.connect(from, to));
+  handle('session:disconnect', (from, to) => connections.disconnect(from, to));
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
+  handle('session:manualRespond', (id, requestId, text, files) => sessions.respondManual(id, requestId, text, files));
+  handle('clipboard:copyImage', (p) => {
+    const image = nativeImage.createFromPath(String(p || ''));
+    if (image.isEmpty()) throw new Error('Não foi possível ler a imagem.');
+    clipboard.writeImage(image);
+    return true;
+  });
   handle('session:update', (id, patch) => sessions.update(id, patch));
   handle('session:saveSnapshot', (id, snapshot) => sessions.saveSnapshot(id, snapshot));
   handle('session:toolResult', (id, ref, imageIndex) => sessions.toolResult(id, ref, imageIndex));
@@ -526,8 +541,10 @@ app.whenReady().then(() => {
     agentsServerSpec: (id) => (orchestrator ? orchestrator.agentsServerSpec(id) : null),
     thumbFor,
   });
+  connections = new SessionConnections({ sessions, file: path.join(app.getPath('userData'), 'session-connections.json') });
   orchestrator = new Orchestrator({
     sessions,
+    connections,
     uiBridge,
     getSettings: readSettings,
     createWorktree: (o) => gitWorktree.create(o),
@@ -644,6 +661,7 @@ app.on('window-all-closed', async () => {
   // Before the processes end: a worker killed by the shutdown is not a report to deliver (it is
   // marked interrupted at the next start).
   if (orchestrator && quitting) orchestrator.dispose();
+  if (!quitting) connections?.cancelQueued();
   if (sessions) await sessions.disposeAll();
   if (process.platform !== 'darwin') app.quit();
 });

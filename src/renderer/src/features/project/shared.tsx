@@ -8,8 +8,8 @@ import type { CliId, ProviderInfo } from '@/store/types';
 export const PROVIDERS: CliId[] = ['claude', 'codex', 'gemini'];
 
 // Static class names (Tailwind only sees literal strings).
-export const PROV_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini', api: 'bg-api' };
-export const PROV_TEXT: Record<string, string> = { claude: 'text-claude', codex: 'text-codex', gemini: 'text-gemini', api: 'text-api' };
+export const PROV_BG: Record<string, string> = { claude: 'bg-claude', codex: 'bg-codex', gemini: 'bg-gemini', api: 'bg-api', manual: 'bg-manual' };
+export const PROV_TEXT: Record<string, string> = { claude: 'text-claude', codex: 'text-codex', gemini: 'text-gemini', api: 'text-api', manual: 'text-manual' };
 
 /** Colored status dot: blue pulsing while working, yellow pulsing when waiting for the user. */
 export function StateDot({ state, className, title }: { state: string | null | undefined; className?: string; title?: string }) {

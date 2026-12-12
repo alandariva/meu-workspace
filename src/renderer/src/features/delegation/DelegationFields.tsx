@@ -23,11 +23,13 @@ export function useAgentChoices() {
     }),
     ...clis.filter((a) => providers?.[a.id]?.installed).map((a) => ({ ...a })),
     ...apiAgents.map((a) => ({ id: `api:${a.id}`, name: a.name })),
+    // Always available: the user answers it (src/main/providers/manual.js).
+    { id: 'manual', name: 'Manual (você responde)' },
   ];
 }
 
 export function initialTargets(meta: SessionMeta, choices: { id: string }[]): DelegationTargets {
-  return meta.delegationTargets ?? { personas: [], agents: choices.filter((a) => !a.id.startsWith('profile:')).map((a) => a.id) };
+  return meta.delegationTargets ?? { personas: [], agents: choices.filter((a) => !a.id.startsWith('profile:') && a.id !== 'manual').map((a) => a.id) };
 }
 
 function toggle(ids: string[], id: string, checked: boolean) {

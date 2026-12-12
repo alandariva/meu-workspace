@@ -12,6 +12,7 @@ import { ThinkingCard } from '@/features/chat/parts';
 import { Pill } from '@/features/chat/pills';
 import { ToolCard, ToolResultLoader } from '@/features/chat/ToolCard';
 import { AttachmentImages, ChatImages } from '@/features/chat/ImageViewer';
+import { CONNECTION_MESSAGE_LABEL, CONNECTION_STATUS_LABEL, exchangeReference } from '@/lib/connection-message';
 import { PROVIDER_SHORT } from '@/store/actions';
 import type { WorkspaceApi } from '@/store/api';
 import type { Item } from '@/store/types';
@@ -94,6 +95,18 @@ function TranscriptItem({ item, loadMarkdownImage }: {
       {part.type === 'thinking' && <ThinkingCard part={part} text={part.text} v={part.v} />}
     </Fragment>)}
   </article>;
+  if (item.type === 'user' && item.connection) {
+    const message = item.connection;
+    const outgoing = message.direction === 'outgoing';
+    return <article className="rounded-xl border border-l-2 border-l-info bg-surface-2 px-3 py-2">
+      <p className="text-xs font-medium text-muted-foreground">
+        {CONNECTION_MESSAGE_LABEL[message.type]} {outgoing ? 'para' : 'de'} {item.from?.title || 'Sessão'} · {exchangeReference(message)}
+        {(outgoing || message.status === 'failed') && ` · ${CONNECTION_STATUS_LABEL[message.status]}`}
+      </p>
+      <Markdown text={item.text} allowImages={false} />
+      {message.detail && <p className="text-xs text-muted-foreground">{message.detail}</p>}
+    </article>;
+  }
   if (item.type === 'user') return <article className="ml-auto max-w-[92%] rounded-xl border bg-surface-2 px-3 py-2">
     <p className="text-xs font-medium text-muted-foreground">{item.from?.title || 'Você'}</p>
     <p className="text-sm break-words whitespace-pre-wrap">{item.text}</p>

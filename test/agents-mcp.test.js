@@ -73,6 +73,22 @@ function startServer(env) {
     return { text: `ok ${body.tool}`, isError: false };
   });
 
+  await test('a connection-only session exposes its peer tools over stdio', async () => {
+    const spec = bridge.mcpServerSpec('peer-a', AGENTS_MCP_SCRIPT, { MW_AGENTS_TOOLS: 'connected_sessions,send_to_session' });
+    const server = startServer(spec.env);
+    try {
+      const init = await server.request('initialize', { protocolVersion: '2025-06-18' });
+      assert.match(init.result.instructions, /replyTo/);
+      assert.doesNotMatch(init.result.instructions, /coordinator/);
+      const list = await server.request('tools/list', {});
+      assert.deepStrictEqual(list.result.tools.map((tool) => tool.name), ['connected_sessions', 'send_to_session']);
+      const args = { to: 'peer-b', text: 'Resposta', replyTo: 'question-1' };
+      const response = await server.request('tools/call', { name: 'send_to_session', arguments: args });
+      assert.strictEqual(response.result.isError, false);
+      assert.deepStrictEqual(seen.pop(), { sessionId: 'peer-a', tool: 'send_to_session', args });
+    } finally { await server.close(); }
+  });
+
   await test('stdio round trip: initialize, tools/list per role, tools/call forwarded to the app', async () => {
     const spec = bridge.mcpServerSpec('sessao-1', AGENTS_MCP_SCRIPT, { MW_AGENTS_TOOLS: 'delegate,message,status,stop', MW_AGENTS_AGENTS: 'codex', MW_AGENTS_MAX: '3' });
     assert.strictEqual(spec.args[0], AGENTS_MCP_SCRIPT);

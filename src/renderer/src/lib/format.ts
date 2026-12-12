@@ -79,6 +79,7 @@ export const PROVIDER_META: Record<string, { name: string; short: string; color:
   codex: { name: 'ChatGPT · Codex', short: 'Codex', color: 'var(--codex)' },
   gemini: { name: 'Gemini', short: 'Gemini', color: 'var(--gemini)' },
   api: { name: 'Agente de API', short: 'API', color: 'var(--api)' },
+  manual: { name: 'Manual', short: 'Manual', color: 'var(--manual)' },
 };
 
 /** Kinds of API connection for API agents. */
@@ -93,7 +94,7 @@ export const sessionAgentLabel = (m: { provider: string; agentName?: string }) =
   (m.provider === 'api' ? m.agentName || 'API' : PROVIDER_META[m.provider]?.short || m.provider);
 
 /** Providers without MCP servers to show (Gemini headless, API agents). */
-export const NO_MCP = new Set(['gemini', 'api']);
+export const NO_MCP = new Set(['gemini', 'api', 'manual']);
 
 export const STATE_LABEL: Record<string, string> = {
   idle: 'Inativa', starting: 'Iniciando', ready: 'Pronto', running: 'Trabalhando', thinking: 'Pensando',
@@ -116,6 +117,7 @@ export const DEFAULT_MODELS: Record<string, { id: string; label: string }[]> = {
   codex: [{ id: 'default', label: 'Padrão do Codex' }],
   gemini: [{ id: 'default', label: 'Padrão do CLI' }, { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }, { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }],
   api: [{ id: 'default', label: 'Padrão do agente' }],
+  manual: [{ id: 'default', label: 'Você responde' }],
 };
 
 export const EFFORTS: Record<string, string[]> = {
@@ -123,4 +125,5 @@ export const EFFORTS: Record<string, string[]> = {
   codex: ['default', 'low', 'medium', 'high', 'xhigh'],
   gemini: ['default'],
   api: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+  manual: ['default'],
 };
