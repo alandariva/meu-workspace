@@ -1,7 +1,7 @@
 // Tool call card: collapsible summary (icon, name, title, sub-events, exit code, duration,
 // status) and a lazily rendered body (command, file link, diff, input, live/final output,
 // stderr, subagent activity, id).
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useState, type ReactNode } from 'react';
 import {
   Bot, Brain, Braces, ChevronRight, FilePen, FileText, Globe, ListChecks, Plug, Search,
   SquareTerminal, Wrench, type LucideIcon,
@@ -106,19 +106,21 @@ function BgSection({ part }: { part: ToolPart }) {
 }
 
 type Result = Awaited<ReturnType<typeof api.toolResult>>;
+export const ToolResultLoader = createContext<((ref: string) => Promise<Result>) | null>(null);
 
 function useToolResult(ref?: string) {
   const sessionId = useChatSession()?.meta.id;
+  const load = useContext(ToolResultLoader);
   const [loaded, setLoaded] = useState<{ ref: string; detail: Result; error?: string }>();
   useEffect(() => {
-    if (!sessionId || !ref) return;
+    if (!ref || (!load && !sessionId)) return;
     let live = true;
-    api.toolResult(sessionId, ref).then(
+    (load ? load(ref) : api.toolResult(sessionId!, ref)).then(
       (detail) => { if (live) setLoaded({ ref, detail }); },
       (e: Error) => { if (live) setLoaded({ ref, detail: null, error: e.message }); },
     );
     return () => { live = false; };
-  }, [sessionId, ref]);
+  }, [sessionId, ref, load]);
   return ref && loaded?.ref === ref ? loaded : undefined;
 }
 

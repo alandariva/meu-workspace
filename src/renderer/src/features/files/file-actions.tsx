@@ -118,15 +118,17 @@ function cachedLocation(base: string | null, p: string): Located | undefined {
 
 /** The file or folder a path written in the chat names (undefined: still asking the disk). */
 export function useLocated(p: string | null, base: string | null): Located | undefined {
-  const [value, setValue] = useState<Located | undefined>(() => (p ? cachedLocation(base, p) : null));
+  // The browser renders the same chat and tool cards without Electron's file bridge.
+  const path = api ? p : null;
+  const [value, setValue] = useState<Located | undefined>(() => (path ? cachedLocation(base, path) : null));
   useEffect(() => {
-    if (!p) { setValue(null); return; }
+    if (!path) { setValue(null); return; }
     let live = true;
-    const now = cachedLocation(base, p);
+    const now = cachedLocation(base, path);
     if (now !== undefined) setValue(now);
-    else locate(base, p).then((v) => { if (live) setValue(v); });
+    else locate(base, path).then((v) => { if (live) setValue(v); });
     return () => { live = false; };
-  }, [p, base]);
+  }, [path, base]);
   return value;
 }
 

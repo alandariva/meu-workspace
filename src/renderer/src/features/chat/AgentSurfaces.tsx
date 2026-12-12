@@ -66,35 +66,47 @@ function CardHead({ p }: { p: Permission }) {
 
 const CARD = 'mx-auto my-2 max-w-[872px] rounded-[10px] border border-attention-line bg-attention px-3.5 py-3';
 
-const PermissionCard = memo(function PermissionCard({ p }: { p: Permission }) {
+type RemoteResponse = (p: Permission, action: SurfaceAction) => Promise<void>;
+
+const PermissionCard = memo(function PermissionCard({ p, onResponse }: { p: Permission; onResponse?: RemoteResponse }) {
   const [failed, setFailed] = useState(false);
+  const [error, setError] = useState('');
   const answered = useRef(false);
   const request = useMemo(() => permissionToOpenUi(p), [p]);
-  const view = useMemo(() => ({ state: {} }), [p]);
-  const respond = (action: SurfaceAction) => {
+  const view = useMemo(() => ({ state: {} }), []);
+  const respond = async (action: SurfaceAction) => {
     if (answered.current) return;
     const response = responseFromAction(p, action);
     if (!response) return;
     answered.current = true;
-    if (p.permKind === 'url' && response.decision === 'allow' && p.input?.url) void api.openExternal(p.input.url);
-    void A.respondPermission(p, response);
+    setError('');
+    try {
+      if (onResponse) await onResponse(p, action);
+      else {
+        if (p.permKind === 'url' && response.decision === 'allow' && p.input?.url) void api.openExternal(p.input.url);
+        await A.respondPermission(p, response);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'A resposta falhou.');
+    } finally { answered.current = false; }
   };
   return <div className={CARD}>
     <CardHead p={p} />
     <SurfaceBoundary fallback={failedSurface}>
       {failed ? failedSurface : <OpenUiForm source={request.source} validate={request.validate}
-        view={view} readOnly={false} onAction={respond}
+        view={view} readOnly={false} onAction={(action) => { void respond(action); }}
         onError={(errors) => { if (errors.some((error) => error.severity !== 'warning')) setFailed(true); }} />}
     </SurfaceBoundary>
+    {error && <p role="alert" className="mt-2 text-xs text-err">{error}</p>}
   </div>;
 });
 
 /** Pending approvals / questions of the session, above the composer. */
-export const PermissionArea = memo(function PermissionArea({ permissions }: { permissions: Permission[] }) {
+export const PermissionArea = memo(function PermissionArea({ permissions, onResponse }: { permissions: Permission[]; onResponse?: RemoteResponse }) {
   if (!permissions.length) return null;
   return (
     <div className="max-h-[50%] flex-none overflow-y-auto px-6" data-mw-permissions="">
-      {permissions.map((p) => <PermissionCard key={p.requestId} p={p} />)}
+      {permissions.map((p) => <PermissionCard key={p.requestId} p={p} onResponse={onResponse} />)}
     </div>
   );
 });

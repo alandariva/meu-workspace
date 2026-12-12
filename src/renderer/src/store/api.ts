@@ -7,6 +7,8 @@ export interface WorkspaceApi {
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
   getSettings(): Promise<Settings>;
   setSettings(patch: Partial<Settings>): Promise<Settings>;
+  mobileStatus(): Promise<MobileStatus>;
+  enableMobile(enabled: boolean, options?: { mode: MobileMode; address?: string }): Promise<MobileStatus>;
   detectProviders(force?: boolean): Promise<Providers>;
   /** A CLI was detected again (e.g. after an update). */
   onProvidersChanged(cb: (p: Providers) => void): () => void;
@@ -165,4 +167,9 @@ declare global {
   interface Window { api: WorkspaceApi; __ws?: any; __capture?: (file: string) => Promise<string> }
 }
 
+export type MobileMode = 'lan' | 'proxy';
+export interface MobileStatus {
+  enabled: boolean; port: number; code: string | null;
+  mode: MobileMode | null; url: string | null; networks: { name: string; address: string }[];
+}
 export const api: WorkspaceApi = window.api;

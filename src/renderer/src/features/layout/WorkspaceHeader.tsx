@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { openSettings } from '@/store/actions';
 import { useWithShortcut } from '@/features/shortcuts/keymap';
 import { IconButton } from '@/features/sidebar/IconButton';
+import { MobileAccessDialog } from '@/features/mobile/MobileAccessDialog';
 
 export function WorkspaceHeader({ children, className }: { children?: ReactNode; className?: string }) {
   const settingsTip = useWithShortcut('Configurações', 'settings.open');
@@ -15,6 +16,7 @@ export function WorkspaceHeader({ children, className }: { children?: ReactNode;
         <IconButton className="workspace-settings" tip={settingsTip} onClick={() => openSettings()}>
           <Settings />
         </IconButton>
+        <MobileAccessDialog />
       </div>
       {children}
     </div>

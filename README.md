@@ -26,6 +26,18 @@ npm start
 
 Só abre **uma instância por pasta de dados**: abrir de novo traz a janela existente para a frente. Isso vale também entre o app instalado e o `npm start` / `npm run dev`, que usam os mesmos dados. Para rodar os dois ao mesmo tempo, dê outra pasta ao de desenvolvimento: `npm run build` e depois `npx electron . --profile=<pasta>`.
 
+### Acompanhar sessões pelo celular
+
+1. Conecte o computador e o celular à mesma rede local de confiança.
+2. No desktop, abra **Acesso pelo celular**, escolha **Mesma rede local** e clique em **Ativar acesso**.
+3. No celular, escaneie o QR code e toque em **Conectar**. Você também pode digitar o endereço HTTP exibido e inserir o código de pareamento.
+
+O navegador lista as sessões, destaca as que estão em andamento ou aguardam aprovação e mostra o histórico da conversa e os detalhes das ferramentas. Mensagens enviadas durante um turno entram na mesma fila do desktop. Use **Desativar acesso** para desconectar os navegadores pareados e revogar o código.
+
+Toque em um anexo de imagem, em uma imagem lida pelo agente ou em **Abrir imagem** na conversa para visualizá-la no celular.
+
+Para conectar via Tailscale, selecione **Tailscale** no diálogo e siga o comando exibido.
+
 ### Gerar o executável (Windows)
 
 ```powershell

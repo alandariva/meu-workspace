@@ -13,27 +13,34 @@ interface GalleryImage extends StoredImage {
   label: string;
   detailId?: string;
   index: number;
+  attachment?: boolean;
 }
 
 interface ImageGroup {
-  firstToolId: string;
+  firstId: string;
   images: GalleryImage[];
 }
+
+type RemoteImageLoader = (kind: 'tool' | 'attachment', id: string, index: number, signal: AbortSignal) => Promise<Blob>;
 
 const ImageContext = createContext({
   sessionId: '',
   cwd: '',
+  loadImage: undefined as RemoteImageLoader | undefined,
   groups: new Map<string, ImageGroup>(),
   open: (_image: GalleryImage, _trigger: HTMLButtonElement) => {},
 });
 
-function toolImages(part: ToolPart): GalleryImage[] {
+export function toolImageSources(part: ToolPart): StoredImage[] {
   const path = part.input?.file_path || part.input?.path || part.input?.filePath;
   const isOldRead = part.done && !part.interrupted && !part.isError
     && /^(read|read_file|view_image|viewimage)$/i.test(part.name)
     && typeof path === 'string' && /\.(png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i.test(path);
-  const images: StoredImage[] = part.images || (isOldRead ? [{ kind: 'path', path }] : []);
-  return images.map((image, index) => ({
+  return part.images || (isOldRead ? [{ kind: 'path', path }] : []);
+}
+
+function toolImages(part: ToolPart): GalleryImage[] {
+  return toolImageSources(part).map((image, index) => ({
     ...image,
     key: `${part.toolId}:${index}`,
     toolId: part.toolId,
@@ -43,7 +50,7 @@ function toolImages(part: ToolPart): GalleryImage[] {
   }));
 }
 
-function imageGroups(items: readonly Item[]) {
+function imageGroups(items: readonly Item[], includeAttachments: boolean) {
   const groups = new Map<string, ImageGroup>();
   function visit(parts: readonly Part[]) {
     let group: ImageGroup | undefined;
@@ -54,7 +61,7 @@ function imageGroups(items: readonly Item[]) {
       }
       const images = toolImages(part);
       if (images.length) {
-        group ??= { firstToolId: part.toolId, images: [] };
+        group ??= { firstId: part.toolId, images: [] };
         group.images.push(...images);
         groups.set(part.toolId, group);
       } else {
@@ -66,19 +73,31 @@ function imageGroups(items: readonly Item[]) {
       }
     }
   }
-  for (const item of items) if (item.type === 'assistant') visit(item.parts);
+  for (const item of items) {
+    if (item.type === 'assistant') visit(item.parts);
+    if (includeAttachments && item.type === 'user' && item.attachments) {
+      const images = item.attachments.flatMap((file, index): GalleryImage[] => file.isImage ? [{
+        kind: 'path', label: file.name, path: file.path, thumb: file.thumb, attachment: true,
+        toolId: item.id, key: `${item.id}:${index}`, index,
+      }] : []);
+      if (images.length) groups.set(item.id, { firstId: item.id, images });
+    }
+  }
   return groups;
 }
 
-export function ChatImages({ sessionId, cwd, items, children }: { sessionId: string; cwd: string; items: readonly Item[]; children: ReactNode }) {
-  const groups = useMemo(() => imageGroups(items), [items]);
+export function ChatImages({ sessionId, cwd = '', items, children, loadImage }: {
+  sessionId: string; cwd?: string; items: readonly Item[]; children: ReactNode; loadImage?: RemoteImageLoader;
+}) {
+  const groups = useMemo(() => imageGroups(items, !!loadImage), [items, loadImage]);
   const [viewer, setViewer] = useState<{ key: string; toolId: string; trigger: HTMLButtonElement } | null>(null);
   const context = useMemo(() => ({
     sessionId,
     cwd,
+    loadImage,
     groups,
     open: ({ key, toolId }: GalleryImage, trigger: HTMLButtonElement) => setViewer({ key, toolId, trigger }),
-  }), [sessionId, cwd, groups]);
+  }), [sessionId, cwd, groups, loadImage]);
   const group = viewer && groups.get(viewer.toolId);
   const index = group ? group.images.findIndex((image) => image.key === viewer?.key) : -1;
   const select = ({ key, toolId }: GalleryImage) => setViewer((current) => current && { ...current, key, toolId });
@@ -94,11 +113,19 @@ export function ChatImages({ sessionId, cwd, items, children }: { sessionId: str
 }
 
 export function ToolImages({ toolId }: { toolId: string }) {
+  return <ChatImageThumbnails id={toolId} label="Imagens lidas em sequência" />;
+}
+
+export function AttachmentImages({ itemId }: { itemId: string }) {
+  return <ChatImageThumbnails id={itemId} label="Imagens anexadas" />;
+}
+
+function ChatImageThumbnails({ id, label }: { id: string; label: string }) {
   const { groups } = useContext(ImageContext);
-  const group = groups.get(toolId);
-  if (!group || group.firstToolId !== toolId) return null;
+  const group = groups.get(id);
+  if (!group || group.firstId !== id) return null;
   return (
-    <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Imagens lidas em sequência" role="group">
+    <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label={label} role="group">
       {group.images.map((image, i) => <ImageButton key={image.key} image={image} position={i + 1} large />)}
     </div>
   );
@@ -107,23 +134,23 @@ export function ToolImages({ toolId }: { toolId: string }) {
 function ImageButton({ image, position, large, selected, onSelect }: {
   image: GalleryImage; position: number; large?: boolean; selected?: boolean; onSelect?: () => void;
 }) {
-  const { open } = useContext(ImageContext);
+  const { open, loadImage } = useContext(ImageContext);
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
   const [visible, setVisible] = useState(false);
   const source = image.thumb || image.url;
   useEffect(() => {
-    if (!button || visible || source) return;
+    if (!button || visible || source || loadImage) return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) setVisible(true);
     });
     observer.observe(button);
     return () => observer.disconnect();
-  }, [button, visible, source]);
+  }, [button, visible, source, loadImage]);
 
-  const needsDetail = visible && !source && !!image.detailId;
+  const needsDetail = !loadImage && visible && !source && !!image.detailId;
   const detail = useImageDetail(image, needsDetail);
   const thumb = source || detail?.image?.thumb;
-  const file = useLocalImage(visible && !thumb && (!needsDetail || detail) ? image.path : undefined);
+  const file = useLocalImage(!loadImage && visible && !thumb && (!needsDetail || detail) ? image.path : undefined);
   const src = thumb || file?.url;
   const [failedSrc, setFailedSrc] = useState<string>();
   return (
@@ -201,28 +228,43 @@ function useLocalImage(path?: string) {
 }
 
 function FullImage({ image }: { image: GalleryImage }) {
+  const { loadImage } = useContext(ImageContext);
+  const [remote, setRemote] = useState<{ url?: string; error?: string }>();
+  const { toolId, index, attachment } = image;
   const { kind, path } = image;
-  const needsOriginal = kind === 'data' && !image.original && !!image.detailId;
+  useEffect(() => {
+    if (!loadImage || kind === 'url') return;
+    const abort = new AbortController();
+    let url: string | undefined;
+    loadImage(attachment ? 'attachment' : 'tool', toolId, index, abort.signal).then((blob) => {
+      if (abort.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setRemote({ url });
+    }, (error: Error) => { if (!abort.signal.aborted) setRemote({ error: error.message }); });
+    return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [loadImage, kind, toolId, index, attachment]);
+  const needsOriginal = !loadImage && kind === 'data' && !image.original && !!image.detailId;
   const detail = useImageDetail(image, needsOriginal, true);
-  const file = useLocalImage(kind === 'path' ? path : undefined);
+  const file = useLocalImage(!loadImage && kind === 'path' ? path : undefined);
   const [failedSrc, setFailedSrc] = useState<string>();
   const original = image.original || detail?.image?.original;
   const thumb = image.thumb || detail?.image?.thumb;
-  const src = kind === 'path' ? file?.url : kind === 'url' ? image.url : original || thumb;
+  const src = loadImage && kind !== 'url' ? remote?.url || thumb
+    : kind === 'path' ? file?.url : kind === 'url' ? image.url : original || thumb;
   if (src && src !== failedSrc) return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1">
         <ZoomableImage key={src} src={src} alt={image.label} onError={() => setFailedSrc(src)} />
       </div>
-      {kind === 'data' && !original && (!needsOriginal || detail) ? (
+      {(loadImage ? remote?.error && !remote.url : kind === 'data' && !original && (!needsOriginal || detail)) ? (
         <span className="shrink-0 p-1 text-center text-xs text-muted-foreground">Somente a miniatura está disponível.</span>
       ) : null}
     </div>
   );
-  const loading = (kind === 'path' && path && !file) || (needsOriginal && !detail);
+  const loading = loadImage ? kind !== 'url' && !remote : (kind === 'path' && path && !file) || (needsOriginal && !detail);
   return (
     <p role="status" className="self-center px-10 py-4 text-center text-sm text-muted-foreground">
-      {loading ? 'Carregando imagem…' : file?.error || 'Não foi possível abrir a imagem.'}
+      {loading ? 'Carregando imagem…' : remote?.error || file?.error || 'Não foi possível abrir a imagem.'}
     </p>
   );
 }
@@ -230,7 +272,7 @@ function FullImage({ image }: { image: GalleryImage }) {
 function ImageViewer({ images, index, select, close, trigger }: {
   images: GalleryImage[]; index: number; select: (image: GalleryImage) => void; close: () => void; trigger: HTMLButtonElement;
 }) {
-  const { cwd } = useContext(ImageContext);
+  const { cwd, loadImage } = useContext(ImageContext);
   const image = images[index];
   const openFile = async (path: string) => {
     const location = await api.locate(cwd, path);
@@ -261,7 +303,7 @@ function ImageViewer({ images, index, select, close, trigger }: {
         <div className="flex items-center gap-3">
           <DialogTitle title={image.label} className="min-w-0 flex-1 truncate text-sm">{image.label}</DialogTitle>
           <span aria-live="polite" className="shrink-0 text-xs text-muted-foreground tabular-nums">{index + 1} de {images.length}</span>
-          {image.path && (
+          {!loadImage && image.path && (
             <button type="button" aria-label="Abrir no sistema" title="Abrir no sistema" className="rounded p-1 hover:bg-surface-hover"
               onClick={() => { if (image.path) void openFile(image.path).catch((error) => toast.error(error.message)); }}>
               <ExternalLink className="size-4" />

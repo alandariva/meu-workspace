@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, nativeThe
 const path = require('path');
 const fs = require('fs');
 const { SessionManager } = require('./session-manager');
+const { MobileServer, RequestError } = require('./mobile-server');
 const { detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
 const { spawnLogged } = require('./providers/base');
 const { TaskRegistry } = require('./app-tasks');
@@ -224,6 +225,18 @@ function sendToWindow(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+const mobile = new MobileServer({
+  directory: path.join(__dirname, '..', '..', 'dist', 'renderer'),
+  async dispatch(action, id, payload) {
+    if (!win || win.isDestroyed()) throw new RequestError(503, 'Abra o Meu Workspace no computador.');
+    const args = JSON.stringify(JSON.stringify([action, id, payload]));
+    const reply = await win.webContents.executeJavaScript(`window.__mobileSession?.(...JSON.parse(${args}))`);
+    if (!reply) throw new RequestError(503, 'O Meu Workspace está iniciando.');
+    if (!reply.ok) throw new RequestError(409, reply.error);
+    return reply.data;
+  },
+});
+
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
 const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'history:transfer', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'git:discard', 'git:undoDiscard', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
 
@@ -241,6 +254,8 @@ function registerIpc() {
     osRelease: require('os').release(), // xterm uses the Windows build number to tune ConPTY handling
   }));
   handle('settings:get', () => readSettings());
+  handle('mobile:status', () => mobile.status());
+  handle('mobile:enable', (enabled, options) => mobile.setEnabled(enabled === true, options));
   handle('settings:set', (patch) => {
     const s = { ...readSettings(), ...patch };
     if ('theme' in patch) { s.theme = normalizeTheme(s.theme); applyTheme(nativeTheme, s.theme); }
@@ -607,6 +622,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', async () => {
   quitting = process.platform !== 'darwin';
+  await mobile.setEnabled(false);
   // Before the processes end: a worker killed by the shutdown is not a report to deliver (it is
   // marked interrupted at the next start).
   if (orchestrator && quitting) orchestrator.dispose();
@@ -617,6 +633,7 @@ app.on('window-all-closed', async () => {
 let kbFlushed = false;
 app.on('before-quit', (e) => {
   quitting = true;
+  void mobile.setEnabled(false);
   clearInterval(storageTimer);
   // Pending knowledge-base commits are written before the app exits (at most a few seconds),
   // and the search worker closes its index.

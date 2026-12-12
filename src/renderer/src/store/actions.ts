@@ -500,12 +500,17 @@ export const canSteer = (s: SessionState) => STEER_PROVIDERS.has(s.meta.provider
  */
 export async function submit(text: string, attachments: Attachment[], how: 'queue' | 'steer') {
   const s = active();
-  if (!s || (!text.trim() && !attachments.length)) return;
-  if (!Q.isBusy(s)) { await sendTo(s, text, attachments); return; }
-  if (how === 'steer') { await steerTo(s, text, attachments); return; }
+  if (s) await submitToSession(s, text, attachments, how);
+}
+
+export async function submitToSession(s: SessionState, text: string, attachments: Attachment[], how: 'queue' | 'steer') {
+  if (!text.trim() && !attachments.length) return false;
+  if (!Q.isBusy(s)) return sendTo(s, text, attachments);
+  if (how === 'steer') return steerTo(s, text, attachments);
   Q.enqueue(s, text, attachments);
   bumpSessions([s.meta.id]);
   scheduleSave(s.meta.id);
+  return true;
 }
 
 async function steerTo(s: SessionState, text: string, attachments: Attachment[], fromQueue?: QueuedMessage): Promise<boolean> {
@@ -644,9 +649,16 @@ export const moveQueuedTo = (id: string, to: number) => withQueue((s) => Q.moveQ
 export const editQueued = (id: string, text: string) => withQueue((s) => Q.editQueued(s, id, text));
 export const clearQueue = () => withQueue((s) => { s.queue = []; s.queuePaused = false; s.version++; });
 export function resumeQueue() {
-  withQueue((s) => { s.queuePaused = false; s.version++; });
   const s = active();
-  if (s) drainQueue(s);
+  if (s) resumeSessionQueue(s);
+}
+
+export function resumeSessionQueue(s: SessionState) {
+  s.queuePaused = false;
+  s.version++;
+  bumpSessions([s.meta.id]);
+  scheduleSave(s.meta.id);
+  drainQueue(s);
 }
 
 /**
@@ -666,10 +678,13 @@ export async function sendQueuedNow(id: string) {
 
 export async function interrupt() {
   const s = active();
-  if (!s) return;
+  if (s) await interruptSession(s).catch((e) => toast.error(e.message));
+}
+
+export async function interruptSession(s: SessionState) {
   // Esc stops the work: queued messages wait for the user instead of starting the next turn.
   if (s.queue.length && !s.queuePaused) { s.queuePaused = true; s.version++; bumpSessions([s.meta.id]); }
-  await api.interrupt(s.meta.id).catch((e) => toast.error(e.message));
+  await api.interrupt(s.meta.id);
 }
 
 // ------------------------------------------------------------------ archive
@@ -735,11 +750,19 @@ export async function updateSession(patch: Partial<SessionMeta>) {
 
 export async function respondPermission(p: Permission, response: any) {
   const s = active();
-  if (!s) return;
+  if (s) await respondPermissionForSession(s, p, response).catch((e) => toast.error(e.message));
+}
+
+const answering = new WeakSet<Permission>();
+
+export async function respondPermissionForSession(s: SessionState, p: Permission, response: any) {
+  if (answering.has(p) || !s.permissions.includes(p)) throw new Error('O pedido já foi respondido ou expirou.');
+  answering.add(p);
+  try { await api.respondPermission(s.meta.id, p.requestId, response); }
+  finally { answering.delete(p); }
   s.permissions = s.permissions.filter((x) => x.requestId !== p.requestId);
   s.version++;
   bumpSessions([s.meta.id]);
-  await api.respondPermission(s.meta.id, p.requestId, response).catch((e) => toast.error(e.message));
 }
 
 // The user answered or dismissed a workspace_ui question.

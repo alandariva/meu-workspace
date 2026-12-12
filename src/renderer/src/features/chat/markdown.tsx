@@ -3,8 +3,8 @@
 // memoizes the parse); elsewhere (plan approvals) through react-markdown directly. Code blocks
 // are highlighted by shiki once complete, with a copy button; links open in the browser. Paths of
 // files (in text, inline code or a link target) become file links once found on disk (FileRef).
-import { Component, createContext, lazy, memo, Suspense, useContext, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
-import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
+import { Component, createContext, lazy, memo, Suspense, useContext, useEffect, useMemo, useState, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react';
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MarkdownTextPrimitive, type SyntaxHighlighterProps } from '@assistant-ui/react-markdown';
 import { Check, Copy } from 'lucide-react';
@@ -12,6 +12,8 @@ import { api } from '@/store/api';
 import { cn } from '@/lib/utils';
 import { looksLikePath, remarkFileRefs } from '@/lib/file-refs.js';
 import { FileRef, InLinkContext } from '@/features/files/file-actions';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { ZoomableImage } from '@/features/files/ZoomableImage';
 import { useHighlight } from './highlight';
 
 const REMARK = [remarkGfm, remarkFileRefs];
@@ -38,6 +40,7 @@ function blockIsOpen(text: string, done: boolean, node: any): boolean {
 
 export function CopyButton({ text, className, label }: { text: string; className?: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  if (!navigator.clipboard) return null;
   return (
     <button
       type="button"
@@ -45,7 +48,7 @@ export function CopyButton({ text, className, label }: { text: string; className
       title="Copiar"
       onClick={(e) => {
         e.stopPropagation();
-        void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); });
+        void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }, () => {});
       }}
     >
       {copied ? <Check className="size-3 text-ok" /> : <Copy className="size-3" />}
@@ -90,6 +93,11 @@ function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutR
   if (typeof marked === 'string') return <FileRef raw={marked} variant="text">{children}</FileRef>;
   if (href && !/^(https?:|mailto:|#)/i.test(href) && looksLikePath(decode(href))) {
     return <FileRef raw={decode(href)} variant="text"><InLinkContext.Provider value={true}>{children}</InLinkContext.Provider></FileRef>;
+  }
+  if (!api) {
+    return href && /^(https?:|mailto:)/i.test(href)
+      ? <a className="text-info underline" href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+      : <>{children}</>;
   }
   return (
     <InLinkContext.Provider value={true}>
@@ -219,12 +227,64 @@ function StandaloneCode({ className, children, node, ...rest }: ComponentPropsWi
 }
 const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre as any, code: StandaloneCode as any };
 const TEXT_ONLY_COMPONENTS: Components = { ...STANDALONE_COMPONENTS, img: ({ alt }) => <>{alt}</> };
+const INLINE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,[a-z0-9+/=\s]+$/i;
+const mobileUrlTransform: UrlTransform = (url, key, node) =>
+  key === 'src' && node.tagName === 'img' ? url : urlTransform(url);
+type MarkdownImageLoader = (source: string, signal: AbortSignal) => Promise<Blob>;
+const MarkdownImageContext = createContext<MarkdownImageLoader | undefined>(undefined);
 
-export const Markdown = memo(function Markdown({ text, className, allowImages = true }: { text: string; className?: string; allowImages?: boolean }) {
+function LocalMarkdownImage({ source, label, load }: { source: string; label: string; load: MarkdownImageLoader }) {
+  const [open, setOpen] = useState(false);
+  const [result, setResult] = useState<{ url?: string; error?: string }>();
+  useEffect(() => {
+    if (!open) return;
+    const abort = new AbortController();
+    let url: string | undefined;
+    setResult(undefined);
+    load(source, abort.signal).then((blob) => {
+      if (abort.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setResult({ url });
+    }, (error: Error) => { if (!abort.signal.aborted) setResult({ error: error.message }); });
+    return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [open, source, load]);
+  return <Dialog open={open} onOpenChange={setOpen}>
+    <DialogTrigger asChild>
+      <button type="button" className="my-1 inline-flex rounded-md border bg-surface-2 px-2 py-1 text-info">Abrir imagem · {label}</button>
+    </DialogTrigger>
+    <DialogContent aria-describedby={undefined} className="w-[94vw] sm:max-w-4xl">
+      <DialogTitle className="mr-5 break-all">{label}</DialogTitle>
+      <div className="h-[60dvh] overflow-hidden rounded-md bg-black/40">
+        {result?.url ? <ZoomableImage src={result.url} alt={label} onError={() => setResult({ error: 'Não foi possível abrir a imagem.' })} />
+          : <p role="status" className="p-4 text-sm text-muted-foreground">{result?.error || 'Carregando imagem…'}</p>}
+      </div>
+    </DialogContent>
+  </Dialog>;
+}
+
+const MOBILE_COMPONENTS: Components = {
+  ...STANDALONE_COMPONENTS,
+  img: function MobileImage({ src, alt }) {
+    const load = useContext(MarkdownImageContext);
+    if (src && (/^https:\/\//i.test(src) || INLINE_IMAGE.test(src))) {
+      return <img src={src} alt={alt || 'Imagem'} loading="lazy" referrerPolicy="no-referrer" className="my-2 max-h-[70dvh] max-w-full rounded-md object-contain" />;
+    }
+    if (load && src && /\.(png|jpe?g|gif|webp|bmp|avif|ico|svg)$/i.test(src) && !/^(?:[a-z][\w+.-]+:|\/\/)/i.test(src.replace(/^file:\/\/|^[a-z]:[\\/]/i, ''))) {
+      return <LocalMarkdownImage source={src} label={alt || src.split(/[\\/]/).pop() || 'Imagem'} load={load} />;
+    }
+    return <>{alt}</>;
+  },
+};
+
+export const Markdown = memo(function Markdown({ text, className, allowImages = true, imageLoader }: {
+  text: string; className?: string; allowImages?: boolean; imageLoader?: MarkdownImageLoader;
+}) {
   return (
     <div className={cn('mw-md', className)}>
-      <ReactMarkdown remarkPlugins={REMARK} urlTransform={urlTransform}
-        components={allowImages ? STANDALONE_COMPONENTS : TEXT_ONLY_COMPONENTS}>{text}</ReactMarkdown>
+      <MarkdownImageContext.Provider value={imageLoader}>
+        <ReactMarkdown remarkPlugins={REMARK} urlTransform={api ? urlTransform : mobileUrlTransform}
+          components={allowImages ? (api ? STANDALONE_COMPONENTS : MOBILE_COMPONENTS) : TEXT_ONLY_COMPONENTS}>{text}</ReactMarkdown>
+      </MarkdownImageContext.Provider>
     </div>
   );
 });

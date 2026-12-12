@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('api', {
   appInfo: () => call('app:info'),
   getSettings: () => call('settings:get'),
   setSettings: (patch) => call('settings:set', patch),
+  mobileStatus: () => call('mobile:status'),
+  enableMobile: (enabled, options) => call('mobile:enable', enabled, options),
   detectProviders: (force) => call('providers:detect', force),
   onProvidersChanged: (cb) => listen('providers:changed', cb),
 

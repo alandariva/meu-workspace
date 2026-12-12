@@ -22,6 +22,7 @@ function csp(): Plugin {
     name: 'mw-csp',
     configResolved(c) { dev = c.command === 'serve'; },
     transformIndexHtml(html) {
+      if (!html.includes('%CSP%')) return html;
       const policy = [
         "default-src 'self'",
         dev ? "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" : `script-src 'self' 'wasm-unsafe-eval' ${THEME_BOOT_HASH}`,
@@ -47,7 +48,13 @@ export default defineConfig({
     outDir: path.resolve(import.meta.dirname, 'dist/renderer'),
     emptyOutDir: true,
     chunkSizeWarningLimit: 8000,
-    target: 'chrome140',
+    target: ['chrome140', 'safari17.4', 'firefox128'],
+    rolldownOptions: {
+      input: {
+        desktop: path.resolve(import.meta.dirname, 'src/renderer/index.html'),
+        mobile: path.resolve(import.meta.dirname, 'src/renderer/mobile.html'),
+      },
+    },
   },
   worker: { format: 'es' },
 });
