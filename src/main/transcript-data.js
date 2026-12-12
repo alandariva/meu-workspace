@@ -14,14 +14,34 @@ const parseFile = (file) => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
 };
 
-/** Keep a bounded preview in the transcript. Queue the full result separately. */
-function separateResult(output, structured, keepDetails) {
+/** Keep previews inline when their total size is small. Originals always live in details. */
+const INLINE_IMAGES_MAX = 60000;
+
+function inlineImages(images, keepThumbs = false) {
+  if (!Array.isArray(images)) return undefined;
+  const out = images.map(({ original, thumb, ...image }) =>
+    keepThumbs && thumb ? { ...image, thumb } : image);
+  return out.length ? out : undefined;
+}
+
+const imagesBytes = (images) => (Array.isArray(images) ? images : []).reduce((n, i) => n + (i?.thumb?.length || 0), 0);
+
+/**
+ * Keep a bounded preview in the transcript. Queue the full result separately.
+ * `images` (stored {kind,path?,url?,mime?,thumb?}) travel with the details when the result is
+ * separated (thumbs can be tens of KB each); a small result keeps them inline so the card
+ * shows the picture without a fetch. Returns null when nothing needs separating.
+ */
+function separateResult(output, structured, keepDetails, images) {
   const length = typeof output === 'string' ? output.length : 0;
-  if (length <= PREVIEW_LIMIT && structured == null) return null;
+  const imgs = Array.isArray(images) && images.length ? images : null;
+  const bytes = imgs ? imagesBytes(imgs) : 0;
+  if (length <= PREVIEW_LIMIT && structured == null && bytes <= INLINE_IMAGES_MAX && !imgs?.some((image) => image?.original)) return null;
   const result = { output: (output || '').slice(0, PREVIEW_LIMIT), outputLength: length };
+  if (imgs) result.images = inlineImages(imgs, bytes <= INLINE_IMAGES_MAX);
   if (keepDetails) {
     result.detailId = randomUUID();
-    keepDetails(result.detailId, { output: length > PREVIEW_LIMIT ? output : undefined, structured });
+    keepDetails(result.detailId, { output: length > PREVIEW_LIMIT ? output : undefined, structured, ...(imgs ? { images: imgs } : {}) });
   } else {
     result.detailsRemoved = true;
   }
@@ -39,7 +59,7 @@ function separateItems(items, keepDetails, onChange) {
         part.detailsRemoved = true;
         changed = true;
       } else if (!part.detailId && !part.detailsRemoved) {
-        const result = separateResult(part.output || part.liveOutput, part.structured, keepDetails);
+        const result = separateResult(part.output || part.liveOutput, part.structured, keepDetails, part.images);
         if (result) {
           Object.assign(part, result);
           delete part.structured;
@@ -84,4 +104,4 @@ function withDetails(file, fn) {
   } finally { db?.close(); }
 }
 
-module.exports = { validId, transcriptFile, metadataFile, detailsFile, parseFile, separateResult, separateItems, saveDetails, withDetails };
+module.exports = { validId, transcriptFile, metadataFile, detailsFile, parseFile, separateResult, separateItems, saveDetails, withDetails, INLINE_IMAGES_MAX, inlineImages };

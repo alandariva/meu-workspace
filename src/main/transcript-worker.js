@@ -55,7 +55,15 @@ const handlers = {
     return compacted;
   },
   store: ({ detail, entries }) => saveDetails(detail, entries),
-  result: ({ detail, ref }) => withDetails(detail, (read) => read(ref)),
+  result: ({ detail, ref, imageIndex }) => withDetails(detail, (read) => {
+    const result = read(ref);
+    if (!result?.images) return result;
+    return {
+      ...result,
+      images: result.images.map(({ original, ...image }, index) =>
+        index === imageIndex && original ? { ...image, original } : image),
+    };
+  }),
   preview: ({ file, detail }) => {
     const { stamp, bytes } = prunePlan(file, detail);
     return { stamp, bytes };

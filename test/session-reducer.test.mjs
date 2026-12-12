@@ -117,6 +117,17 @@ check('claude: turn usage is reported per turn and summed into the session', () 
   assert.ok(Math.abs(s.usage.session.costUsd - 0.02) < 1e-9);
 });
 
+check('tool.end com imagens: a parte guarda as imagens lidas', () => {
+  const { s, ev } = session('claude');
+  ev('turn.start', { turnId: 't1' });
+  ev('tool.start', { toolId: 'r1', name: 'Read', input: { file_path: '/shots/tela.png' } });
+  ev('tool.end', { toolId: 'r1', output: '[imagem]', isError: false, images: [{ kind: 'path', path: '/shots/tela.png', mime: 'image/png', thumb: 'data:image/png;base64,T' }] });
+  ev('turn.end', { turnId: 't1' });
+  const tool = s.items.find((i) => i.type === 'assistant')?.parts.find((p) => p.type === 'tool');
+  assert.equal(tool.images?.length, 1);
+  assert.equal(tool.images[0].path, '/shots/tela.png');
+});
+
 check('streaming text and a tool end up in one assistant item', () => {
   const { s, ev } = session('claude');
   ev('turn.start', { turnId: 't1' });

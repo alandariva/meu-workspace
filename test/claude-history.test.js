@@ -362,6 +362,14 @@ try {
   t.user('caminho longo', { origin: { kind: 'human' } }); t.assistant([text('x')]);
   S.long = t;
   files.long = writeTranscript(cfg, enc(longCwd).slice(0, 200) + '-1a2b3c', t);
+{
+  const it = new Transcript(app, { t0: BASE_T + 90 * HOUR });
+  it.user('Olhe a captura', { origin: { kind: 'human' }, turnPosition: { promptIndex: 1, turnIndex: 1 } });
+  it.assistant([toolUse('toolu_IMG2', 'Read', { file_path: '/repo/tela.png' })]);
+  it.toolResult('toolu_IMG2', [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'SYNTHETICIMG' } }]);
+  files.img = writeTranscript(cfg, enc(app), it, 'img-session.jsonl');
+  S.img = it;
+}
 } catch (e) {
   console.log(`skip long-path fixture (${e.code || e.message})`);
 }
@@ -510,6 +518,12 @@ async function synthetic() {
     let missing = null;
     try { await H.loadTranscript({ nativeId: '00000000-0000-0000-0000-000000000000', cwd: app }); } catch (e) { missing = e; }
     check('unknown session id rejected', !!missing && /não encontrada/.test(missing.message));
+    {
+      const rr = await H.loadTranscript({ nativeId: S.img.id, cwd: app, file: files.img });
+      const part = rr.items.flatMap((i) => i.parts || []).find((pp) => pp.type === 'tool');
+      check('Read de imagem (histórico): original disponível para importar, sem base64 na saída',
+        part?.images?.[0]?.original === 'data:image/png;base64,SYNTHETICIMG' && part.output === '[imagem]', part?.images);
+    }
   } finally {
     unguard();
     if (prevEnv === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prevEnv;

@@ -30,6 +30,7 @@ const { pipeline } = require('stream/promises');
 const os = require('os');
 const path = require('path');
 const { cleanEnv, resolveSpawn, toolKind, toolTitle } = require('../providers/base');
+const toolImages = require('../tool-images');
 
 const READ_ONLY_METHODS = new Set(['initialize', 'thread/list', 'thread/read', 'thread/turns/list', 'thread/items/list', 'thread/loaded/list']);
 const TOP_LEVEL_KINDS = ['cli', 'vscode', 'exec', 'appServer', 'unknown'];
@@ -227,14 +228,14 @@ function contentItemsText(items) {
   return items.map((c) => {
     if (!c || typeof c !== 'object') return String(c);
     if (typeof c.text === 'string') return c.text;
-    if (c.type === 'inputImage' || c.type === 'input_image') return `[imagem${c.imageUrl && !isDataUrl(c.imageUrl) ? ': ' + c.imageUrl : ''}]`;
+    if (c.type === 'image' || c.type === 'inputImage' || c.type === 'input_image') return `[imagem${c.imageUrl && !isDataUrl(c.imageUrl) ? ': ' + c.imageUrl : ''}]`;
     if (c.type === 'inputAudio' || c.type === 'input_audio') return '[áudio]';
     return JSON.stringify(c);
   }).join('\n');
 }
 
 class TranscriptBuilder {
-  constructor() { this.ids = new Set(); this.skipped = {}; }
+  constructor(makeThumb = null, cwd) { this.ids = new Set(); this.skipped = {}; this.makeThumb = makeThumb; this.cwd = cwd; }
 
   uid(base) {
     let id = base;
@@ -321,6 +322,7 @@ class TranscriptBuilder {
       type: 'tool', toolId: this.uid(`h_${item.id}`), name: fields.name, input: fields.input, title: fields.title || fields.name,
       category: fields.category || toolKind(fields.name), output: clipOutput(fields.output), isError: !!fields.isError,
       exitCode: fields.exitCode ?? null, done: true, v: 0, startedAt: started, endedAt: ended, durationMs: dur, structured: fields.structured ?? null,
+      ...(fields.images?.length ? { images: fields.images } : {}),
     });
     const stillRunning = turn && turn.status === 'inProgress';
     switch (item.type) {
@@ -365,15 +367,19 @@ class TranscriptBuilder {
         return tool({
           name: `${item.server}.${item.tool}`, category: 'mcp', input: clipJson(item.arguments), title: `MCP ${item.server}.${item.tool}`,
           output: mcpOutput(item), isError: !!item.error || item.status === 'failed',
+          images: toolImages.imagesFor(item.result?.content, null, this.makeThumb, this.cwd),
         });
       case 'dynamicToolCall': {
         const name = item.tool || 'ferramenta';
         const input = clipJson(item.arguments);
-        return tool({ name, category: toolKind(name), input, title: toolTitle(name, input), output: contentItemsText(item.contentItems), isError: item.success === false || item.status === 'failed' });
+        const category = toolKind(name);
+        const isError = item.success === false || item.status === 'failed';
+        const images = toolImages.imagesFor(item.contentItems, !isError && category === 'read' ? item.arguments : null, this.makeThumb, this.cwd);
+        return tool({ name, category, input, title: toolTitle(name, input), output: contentItemsText(item.contentItems), isError, images });
       }
       case 'functionCallOutput': {
         const name = item.namespace ? `${item.namespace}.${item.name}` : (item.name || 'ferramenta');
-        return tool({ name, category: toolKind(name), input: {}, title: name, output: contentItemsText(item.output) });
+        return tool({ name, category: toolKind(name), input: {}, title: name, output: contentItemsText(item.output), images: toolImages.imagesFor(item.output, null, this.makeThumb, this.cwd) });
       }
       case 'webSearch': {
         const a = item.action || {};
@@ -384,7 +390,7 @@ class TranscriptBuilder {
         return tool({ name: 'WebSearch', category: 'web', input, title: `Busca web: ${oneLine(query, 140)}`, output, isError: false });
       }
       case 'imageView':
-        return tool({ name: 'ViewImage', category: 'read', input: { path: item.path }, title: toolTitle('ViewImage', { path: item.path }), output: String(item.path || '') });
+        return tool({ name: 'ViewImage', category: 'read', input: { path: item.path }, title: toolTitle('ViewImage', { path: item.path }), output: String(item.path || ''), images: toolImages.imagesFor(null, item, this.makeThumb, this.cwd) });
       case 'imageGeneration': {
         // Never carry the base64 `result` into the transcript.
         const failed = !!item.failure || item.status === 'failed';
@@ -750,11 +756,10 @@ class CodexCatalog {
     }
   }
 
-  async loadTranscript({ nativeId, cwd, maxItems = 600 } = {}) {
-    void cwd; // thread ids are global in Codex
+  async loadTranscript({ nativeId, cwd, maxItems = 600, makeThumb = null } = {}) {
     if (!nativeId) throw new Error('codex-history: nativeId é obrigatório');
     maxItems = Math.max(1, Number(maxItems) || 600);
-    const builder = new TranscriptBuilder();
+    const builder = new TranscriptBuilder(makeThumb, cwd);
     const convertedDesc = []; // per turn, newest first
     const knownIds = new Set();
     let built = 0;

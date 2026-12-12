@@ -17,6 +17,7 @@ const fs = require('fs');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
 const { statusDetails } = require('../mcp/status-details');
 const attach = require('../attachments');
+const toolImages = require('../tool-images');
 const { TOOL_NAMES: KB_TOOLS } = require('../kb/schema');
 const TM = require('../tool-modes/claude');
 const { VALIDATED } = require('../validated-versions');
@@ -53,6 +54,7 @@ class ClaudeProvider extends BaseProvider {
     this.toolNames = new Map();      // toolId -> name
     this.taskOutputs = new Map();    // background task id -> output file (from the CLI, never from the renderer)
     this.agentCalls = new Map();     // tool use id -> latest task identity and lifecycle state
+    this.toolInputs = new Map();     // tool use id -> last input seen (fallback image path on tool.end)
     this.agentTasks = new Map();     // task id -> tool use id, if known
     this.agentMessages = new Map();  // tool use id -> current streamed message id
     this.currentMsgId = null;
@@ -461,6 +463,9 @@ class ClaudeProvider extends BaseProvider {
       payload = { ...payload, parentToolId: pid };
     }
     if (!payload.parentToolId) this.notePart(kind, payload);
+    if (kind === 'tool.start' && payload.toolId && payload.input != null) this.toolInputs.set(payload.toolId, payload.input);
+    if (kind === 'tool.end') this.attachImages(payload);
+    if (kind === 'turn.end') this.toolInputs.clear();
     super.event(kind, payload);
     if (kind === 'tool.start') this.onAgentToolStart(payload);
     if (kind === 'tool.end' && payload.parentToolId && this.agentCalls.has(payload.parentToolId)) {
@@ -468,6 +473,18 @@ class ClaudeProvider extends BaseProvider {
         activity: { id: payload.toolId, status: payload.isError ? 'failed' : 'completed', detail: payload.output?.slice(0, 1200) },
       });
     }
+  }
+
+  /** Images in a finished tool result (inline base64 or the file it opened) ride the tool.end event. */
+  attachImages(payload) {
+    try {
+      const name = this.toolNames.get(payload.toolId);
+      const input = !payload.isError && name && toolKind(name) === 'read' ? this.toolInputs.get(payload.toolId) : null;
+      const images = toolImages.imagesFor(payload._content ?? payload.output, input, this.options.makeThumb, this.meta.cwd);
+      if (images?.length) payload.images = images;
+    } catch { /* a thumbnail/extraction hiccup never breaks the turn */ }
+    delete payload._content;
+    this.toolInputs.delete(payload.toolId);
   }
 
   /** Remembers which model message a top-level part came from (block ids start with it). */
@@ -1207,7 +1224,7 @@ class ClaudeProvider extends BaseProvider {
           this.event('block.end', { blockId: id });
         }
       } else if (c.type?.endsWith('_tool_result')) {
-        this.event('tool.end', { toolId: c.tool_use_id, output: stringify(c.content), isError: false, parentToolId });
+        this.event('tool.end', { toolId: c.tool_use_id, output: stringify(c.content), isError: false, parentToolId, _content: c.content });
       }
     }
     if (msg.usage && !m.parent_tool_use_id) {
@@ -1242,6 +1259,7 @@ class ClaudeProvider extends BaseProvider {
           toolId: c.tool_use_id,
           output,
           isError: !!c.is_error,
+          _content: c.content,
           structured: m.tool_use_result && typeof m.tool_use_result === 'object' ? trimStructured(m.tool_use_result) : undefined,
           parentToolId: m.parent_tool_use_id || null,
         });

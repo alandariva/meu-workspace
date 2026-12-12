@@ -19,6 +19,7 @@ const { BaseProvider, toolKind, toolTitle, killTree } = require('../base');
 const toolModes = require('../../tool-modes');
 const apiToolMode = require('../../tool-modes/api');
 const attach = require('../../attachments');
+const toolImages = require('../../tool-images');
 const { KINDS, listModels, ollamaContext, knownWindow, priceFor } = require('./catalog');
 const { buildHostConfig, thinkingFor } = require('./pi-config');
 
@@ -29,6 +30,11 @@ const START_TIMEOUT_MS = 60000;
 const COMMAND_TIMEOUT_MS = 30000;
 const MAX_INLINE_BYTES = 5 * 1024 * 1024;
 const estTokens = (chars) => Math.ceil(chars / 4);
+/** Images of a pi tool result (inline base64 blocks or image paths), thumbed for the transcript. */
+function resultImages(result, input, makeThumb, cwd) {
+  try { return toolImages.imagesFor(result?.content, input, makeThumb, cwd); } catch { return undefined; }
+}
+
 /** Text of a pi tool result (content blocks), images named instead of inlined. */
 function resultText(result) {
   if (!result) return '';
@@ -315,6 +321,7 @@ class ApiProvider extends BaseProvider {
       blocks: new Map(), // contentIndex -> { kind, id }
       partial: new Map(), // toolCallId -> accumulated arguments JSON
       outputs: new Map(), // toolCallId -> last partial output text
+      toolInputs: new Map(), // toolCallId -> last args seen (fallback image path)
     };
     this.busy = true;
     this.event('turn.start', { turnId: id });
@@ -383,6 +390,7 @@ class ApiProvider extends BaseProvider {
         if (t && ev.message && ev.message.role === 'assistant') this.onAssistantEnd(t, ev.message);
         return;
       case 'tool_execution_start': {
+        if (t) t.toolInputs.set(ev.toolCallId, ev.args ?? {});
         const program = ev.toolName === 'codemode';
         this.event('tool.start', {
           toolId: ev.toolCallId, name: ev.toolName, input: ev.args ?? {},
@@ -403,8 +411,11 @@ class ApiProvider extends BaseProvider {
       }
       case 'tool_execution_end': {
         const exitCode = exitCodeOf(ev.result);
+        const input = !ev.isError && toolKind(ev.toolName) === 'read' ? t?.toolInputs.get(ev.toolCallId) : null;
+        const endImages = resultImages(ev.result, input, this.options.makeThumb, this.meta.cwd);
+        if (t) t.toolInputs.delete(ev.toolCallId);
         this.event('tool.end', {
-          toolId: ev.toolCallId, output: resultText(ev.result), isError: !!ev.isError,
+          toolId: ev.toolCallId, output: resultText(ev.result), isError: !!ev.isError, ...(endImages ? { images: endImages } : {}),
           ...(ev.durationMs != null ? { durationMs: ev.durationMs } : {}),
           ...(exitCode !== undefined ? { exitCode } : {}),
         });
@@ -672,4 +683,4 @@ class ApiProvider extends BaseProvider {
   }
 }
 
-module.exports = { ApiProvider, resultText, scriptTitle, HOST_SCRIPT };
+module.exports = { ApiProvider, resultText, resultImages, scriptTitle, HOST_SCRIPT };

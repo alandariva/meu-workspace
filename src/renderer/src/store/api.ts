@@ -53,7 +53,7 @@ export interface WorkspaceApi {
   respondPermission(id: string, requestId: string, response: any): Promise<void>;
   updateSession(id: string, patch: Partial<SessionMeta>): Promise<SessionMeta>;
   saveSnapshot(id: string, patch: SnapshotPatch): Promise<CompactedResult[]>;
-  toolResult(id: string, ref: string): Promise<{ output?: string; structured?: any } | null>;
+  toolResult(id: string, ref: string, imageIndex?: number): Promise<{ output?: string; structured?: any; images?: import('./types').StoredImage[] } | null>;
   storageUsage(): Promise<StorageUsage>;
   storagePlan(opts: { kind: StorageKind; days?: number; sessionId?: string }): Promise<StoragePlan>;
   storageClean(token: string): Promise<StorageCleanup>;

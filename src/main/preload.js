@@ -55,7 +55,7 @@ contextBridge.exposeInMainWorld('api', {
   respondPermission: (id, requestId, response) => call('session:permission', id, requestId, response),
   updateSession: (id, patch) => call('session:update', id, patch),
   saveSnapshot: (id, snapshot) => call('session:saveSnapshot', id, snapshot),
-  toolResult: (id, ref) => call('session:toolResult', id, ref),
+  toolResult: (id, ref, imageIndex) => call('session:toolResult', id, ref, imageIndex),
   storageUsage: () => call('storage:usage'),
   storagePlan: (options) => call('storage:plan', options),
   storageClean: (token) => call('storage:clean', token),

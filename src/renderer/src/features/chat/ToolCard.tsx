@@ -12,6 +12,7 @@ import type { Part, ToolPart } from '@/store/types';
 import { fmtMs, pretty, truncate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { expandedOutputs, openState, useChatSession } from './context';
+import { ToolImages } from './ImageViewer';
 import { Pill, Spinner } from './pills';
 import { BgOutputView, bgStatus } from '@/features/session/BgTasks';
 import { FileRef } from '@/features/files/file-actions';
@@ -285,8 +286,12 @@ const ProgramCard = memo(function ProgramCard({ part }: { part: ToolPart; v: num
 
 /** One tool call. `v` is the part version: the card re-renders only when it changes. */
 export const ToolCard = memo(function ToolCard({ part, v }: { part: ToolPart; v: number }) {
-  if (part.category === 'program') return <ProgramCard part={part} v={v} />;
-  return <ToolCallCard part={part} v={v} />;
+  return (
+    <>
+      <ToolImages toolId={part.toolId} />
+      {part.category === 'program' ? <ProgramCard part={part} v={v} /> : <ToolCallCard part={part} v={v} />}
+    </>
+  );
 });
 
 const ToolCallCard = memo(function ToolCallCard({ part, v }: { part: ToolPart; v: number }) {

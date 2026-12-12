@@ -11,8 +11,9 @@ const { folderKey, contains, remapPath } = require('../projects');
 const CACHE_MS = 20000;
 
 class HistoryService {
-  constructor({ getCommandPath }) {
+  constructor({ getCommandPath, makeThumb = null }) {
     this.getCommandPath = getCommandPath;
+    this.makeThumb = makeThumb;
     this.cache = new Map(); // folder -> { at, result }
     this.codex = null;
   }
@@ -61,10 +62,10 @@ class HistoryService {
     };
   }
 
-  async transcript(desc) {
+  async transcript(desc, makeThumb = this.makeThumb) {
     // A search result older than the usual window asks for enough items to include it.
     const maxItems = Math.min(100000, Math.max(600, Math.floor(Number(desc.maxItems) || 0)));
-    const opts = { nativeId: desc.nativeId, cwd: desc.cwd, maxItems };
+    const opts = { nativeId: desc.nativeId, cwd: desc.cwd, maxItems, makeThumb };
     if (desc.provider === 'claude') return claudeHistory.loadTranscript(opts);
     if (desc.provider === 'codex') return this.codexCatalog().loadTranscript(opts);
     throw new Error(`Histórico não suportado para ${desc.provider}`);
@@ -74,7 +75,7 @@ class HistoryService {
     if (source.provider === 'claude' && provider === 'codex') {
       const sourcePath = await claudeHistory.findTranscriptFile(source.nativeId, source.cwd);
       const nativeId = await codexHistory.importClaudeSession({ codexPath: this.getCommandPath('codex'), sourcePath, cwd: source.cwd });
-      const transcript = await this.transcript({ provider, nativeId, cwd: source.cwd });
+      const transcript = await this.transcript({ provider, nativeId, cwd: source.cwd }, this.makeThumb);
       return { nativeId, transcript };
     }
     if (source.provider === 'codex' && provider === 'claude') {

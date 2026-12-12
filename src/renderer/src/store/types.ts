@@ -244,9 +244,11 @@ export interface Unseen { kind: 'done' | 'error'; ts: number; detail?: string }
 // ---- transcript -------------------------------------------------------------------------
 export interface TextPart { type: 'text'; blockId: string; text: string; label?: string | null; startedAt: number; endedAt?: number; done: boolean; v: number; parent?: string }
 export interface ThinkingPart { type: 'thinking'; blockId: string; text: string; startedAt: number; endedAt?: number; durationMs?: number; estTokens?: number; redacted?: boolean; done: boolean; interrupted?: boolean; v: number; parent?: string }
+/** An image the model read through a tool, as stored (path/url to load on demand, thumb for the card). */
+export interface StoredImage { kind: 'path' | 'data' | 'url'; path?: string; url?: string; mime?: string; thumb?: string; original?: string }
 export interface ToolPart {
   type: 'tool'; toolId: string; name: string; input?: any; partial?: string; title?: string; category?: string;
-  liveOutput?: string; output?: string; isError?: boolean; exitCode?: number | null; structured?: any;
+  liveOutput?: string; output?: string; isError?: boolean; exitCode?: number | null; structured?: any; images?: StoredImage[];
   outputLength?: number; detailId?: string; detailsRemoved?: boolean;
   startedAt: number; endedAt?: number; durationMs?: number; done: boolean; interrupted?: boolean; v: number;
   children?: Part[]; parent?: string;
@@ -307,7 +309,7 @@ export interface SnapshotPatch {
   changed: [number, Item][];
   fields: Record<string, unknown>;
 }
-export interface CompactedResult { itemId: string; toolId: string; version?: number; detailId: string; output: string; outputLength: number }
+export interface CompactedResult { itemId: string; toolId: string; version?: number; detailId: string; output: string; outputLength: number; images?: StoredImage[] }
 export type StorageKind = 'logs' | 'details' | 'search';
 export type LogRetentionDays = 0 | 7 | 30 | 90;
 export interface StorageUsage {

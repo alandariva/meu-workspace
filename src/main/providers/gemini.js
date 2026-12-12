@@ -12,6 +12,7 @@
 const path = require('path');
 const { BaseProvider, toolKind, toolTitle } = require('./base');
 const attach = require('../attachments');
+const toolImages = require('../tool-images');
 
 const APPROVAL = { ask: 'default', acceptEdits: 'auto_edit', auto: 'auto_edit', plan: 'plan', bypass: 'yolo' };
 const DEFAULT_WINDOW = 1048576;
@@ -44,6 +45,7 @@ class GeminiProvider extends BaseProvider {
     this.textBlock = null;
     this.thoughtBlock = null;
     this.turnStartedAt = 0;
+    this.imageReadInputs = new Map();
   }
 
   async start() {
@@ -64,6 +66,7 @@ class GeminiProvider extends BaseProvider {
     this.busy = true;
     this.turnId = `g${++this.turnSeq}`;
     this.turnStartedAt = Date.now();
+    this.imageReadInputs.clear();
     this.textBlock = null;
     this.thoughtBlock = null;
     this.event('turn.start', { turnId: this.turnId });
@@ -128,13 +131,19 @@ class GeminiProvider extends BaseProvider {
         return this.thought(m.content || m.text || m.subject || '');
       case 'tool_use':
         this.closeBlocks();
+        if (toolKind(m.tool_name) === 'read') this.imageReadInputs.set(m.tool_id, m.parameters);
         this.event('tool.start', { toolId: m.tool_id, name: m.tool_name, input: m.parameters, title: toolTitle(m.tool_name, m.parameters), category: toolKind(m.tool_name) });
         this.status('tool', `Executando ${toolTitle(m.tool_name, m.parameters)}`);
         return;
-      case 'tool_result':
-        this.event('tool.end', { toolId: m.tool_id, output: m.output ?? (m.error ? m.error.message : ''), isError: m.status !== 'success' });
+      case 'tool_result': {
+        const isError = m.status !== 'success';
+        const input = isError ? null : this.imageReadInputs.get(m.tool_id);
+        this.imageReadInputs.delete(m.tool_id);
+        const images = toolImages.imagesFor([m.output, m.images], input, this.options.makeThumb, this.meta.cwd);
+        this.event('tool.end', { toolId: m.tool_id, output: m.output ?? m.error?.message ?? '', isError, images });
         this.status('running', 'Processando resultado…');
         return;
+      }
       case 'error':
         this.event('notice', { level: m.severity === 'warning' ? 'warn' : 'error', text: m.message || JSON.stringify(m) });
         return;

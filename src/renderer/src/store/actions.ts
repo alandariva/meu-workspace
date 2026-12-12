@@ -291,8 +291,8 @@ export function saveNow(id: string): Promise<void> {
         visitTools(mark.item.parts, (part) => {
           const update = updates.get(`${mark.item.id}/${part.toolId}`);
           if (!update || part.v !== update.version) return false;
-          const { detailId, output, outputLength } = update;
-          Object.assign(part, { detailId, output, outputLength });
+          const { detailId, output, outputLength, images } = update;
+          Object.assign(part, { detailId, output, outputLength, ...(images ? { images } : {}) });
           delete part.structured;
           delete part.liveOutput;
           return true;

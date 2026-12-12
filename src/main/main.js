@@ -14,6 +14,21 @@ const gitService = require('./git-service');
 const gitWorktree = require('./git-worktree');
 const gitDiscard = require('./git-discard');
 const attachments = require('./attachments');
+const { THUMB_MAX } = require('./tool-images');
+
+// Thumbnail for an image a model read through a tool: from its file path or its data URL,
+// 320px on the longest side as a PNG/JPEG data URL (null when Electron cannot decode it).
+function thumbFor(src) {
+  try {
+    const img = typeof src === 'string' && /^data:/i.test(src) ? nativeImage.createFromDataURL(src) : nativeImage.createFromPath(src);
+    if (!img || img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    if (!width || !height) return null;
+    const r = Math.min(1, THUMB_MAX / Math.max(width, height));
+    const t = r < 1 ? img.resize({ width: Math.max(1, Math.round(width * r)), height: Math.max(1, Math.round(height * r)), quality: 'good' }) : img;
+    return t.toDataURL();
+  } catch { return null; }
+}
 const { UiBridge } = require('./ui-bridge');
 const { Orchestrator } = require('./orchestrator');
 const { ModelCatalog } = require('./model-catalog');
@@ -393,7 +408,7 @@ function registerIpc() {
   handle('session:permission', (id, requestId, response) => sessions.permission(id, requestId, response));
   handle('session:update', (id, patch) => sessions.update(id, patch));
   handle('session:saveSnapshot', (id, snapshot) => sessions.saveSnapshot(id, snapshot));
-  handle('session:toolResult', (id, ref) => sessions.toolResult(id, ref));
+  handle('session:toolResult', (id, ref, imageIndex) => sessions.toolResult(id, ref, imageIndex));
   handle('session:refresh', (id) => sessions.refresh(id));
   handle('session:action', (id, name, arg) => sessions.action(id, name, arg));
   handle('session:stop', (id) => sessions.stop(id));
@@ -476,6 +491,7 @@ app.whenReady().then(() => {
     getCommandPath: commandPathFor,
     kbServerSpec: (id) => kbHost.kbServerSpec(id),
     agentsServerSpec: (id) => (orchestrator ? orchestrator.agentsServerSpec(id) : null),
+    thumbFor,
   });
   orchestrator = new Orchestrator({
     sessions,
@@ -495,7 +511,7 @@ app.whenReady().then(() => {
   // Workers that were running when the app closed: marked interrupted, their coordinators told
   // once they are opened again (nothing is started now).
   orchestrator.reconcile();
-  history = new HistoryService({ getCommandPath: commandPathFor });
+  history = new HistoryService({ getCommandPath: commandPathFor, makeThumb: thumbFor });
   terminals = new TerminalManager({
     onData: (id, data) => sendToWindow('term:data', { id, data }),
     onExit: (id, exitCode, signal) => sendToWindow('term:exit', { id, exitCode, signal }),

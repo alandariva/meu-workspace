@@ -546,6 +546,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       t.output = ev.output || t.liveOutput || '';
       t.outputLength = ev.outputLength || undefined;
       t.detailId = ev.detailId;
+      if (ev.images) t.images = ev.images;
       t.detailsRemoved = undefined;
       delete t.liveOutput;
       t.isError = !!ev.isError;

@@ -30,7 +30,7 @@ const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./t
 const PROVIDER_CLASSES = { claude: ClaudeProvider, codex: CodexProvider, gemini: GeminiProvider, api: ApiProvider };
 
 class SessionManager {
-  constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec, agentsServerSpec, providerClasses }) {
+  constructor({ userData, emit, getCommandPath, uiBridge, getSettings, apiAgents, kbServerSpec, agentsServerSpec, providerClasses, thumbFor }) {
     this.userData = userData;
     this.dir = path.join(userData, 'sessions');
     this.logDir = path.join(userData, 'logs');
@@ -48,6 +48,7 @@ class SessionManager {
     this.agentsServerSpec = agentsServerSpec || (() => null);
     // Tests swap in fake adapters; the app always uses the real ones.
     this.providerClasses = { ...PROVIDER_CLASSES, ...(providerClasses || {}) };
+    this.thumbFor = thumbFor || null; // (pathOrDataUrl) -> thumbnail data URL, made with Electron's nativeImage
     // One observer of every session's events (the orchestrator), called before the renderer gets
     // them. It also hears app-only events: 'interrupt.requested', 'session.removed', 'held.dropped'
     // (deliveries dropped by stop()) and 'ui.resolved' (an ask_user answered).
@@ -183,9 +184,9 @@ class SessionManager {
     return this.transcripts.call('save', id, { meta, patch });
   }
 
-  toolResult(id, ref) {
+  toolResult(id, ref, imageIndex) {
     if (!this.metas.has(id) || !validId(ref)) throw new Error('Resultado inválido.');
-    return this.transcripts.call('result', id, { ref });
+    return this.transcripts.call('result', id, { ref, imageIndex });
   }
 
   async updatePlanningNote(id, change) {
@@ -220,15 +221,17 @@ class SessionManager {
         let agentsServer = null;
         try { agentsServer = await this.agentsServerSpec(id); } catch { agentsServer = null; }
         const settings = this.getSettings() || {};
+        const thumbOpt = this.thumbFor ? { makeThumb: this.thumbFor } : {};
         // API sessions run on pi (providers/api): the same MCP servers as the CLIs, connected by pi.
         const extra = meta.provider === 'api'
           ? {
+            ...thumbOpt,
             agent: this.apiAgents ? this.apiAgents.resolve(meta.agentId) : null,
             agentDir: path.join(this.piDir, 'agent'), sessionDir: this.apiSessionDir(id),
             legacyConversationFile: this.apiConversationFile(id),
             uiServer, kbServer, agentsServer,
           }
-          : { commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, agentsServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
+          : { ...thumbOpt, commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, agentsServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
         provider = new Cls({ ...meta }, extra);
         provider.on('event', (ev) => this.onProviderEvent(id, provider, ev));
         await provider.start();
@@ -304,8 +307,9 @@ class SessionManager {
       const compact = separateResult(event.output, event.structured, (ref, body) => {
         if (!entries.has(id)) entries.set(id, []);
         entries.get(id).push([ref, body]);
-      });
-      return compact ? { ...event, ...compact, structured: undefined } : event;
+      }, event.images);
+      if (!compact) return event;
+      return { ...event, ...compact, structured: undefined };
     };
     const cooked = batch.map((ev) => {
       if (ev.kind === 'tool.end') return preview(ev.sessionId, ev);

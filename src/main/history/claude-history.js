@@ -46,6 +46,7 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const { toolKind, toolTitle } = require('../providers/base');
+const toolImages = require('../tool-images');
 
 const WIN = process.platform === 'win32';
 const HEAD_BYTES = 64 * 1024;
@@ -803,7 +804,7 @@ function slimStructured(tur) {
  * Convert one Claude Code session into transcript items.
  * @returns {Promise<{ items: object[], totalMessages: number, truncated: boolean }>}
  */
-async function loadTranscript({ nativeId, cwd, maxItems = 600, file: known } = {}) {
+async function loadTranscript({ nativeId, cwd, maxItems = 600, file: known, makeThumb = null } = {}) {
   const file = known || await findTranscriptFile(nativeId, cwd);
   const keep = Math.max(1, Number.isFinite(maxItems) ? Math.floor(maxItems) : 600);
 
@@ -865,6 +866,9 @@ async function loadTranscript({ nativeId, cwd, maxItems = 600, file: known } = {
     tools.delete(toolUseId);
     const raw = toolOutputText(content);
     part.output = clip(raw, MAX_OUTPUT, outputNote);
+    const imageInput = !isError && part.category === 'read' ? part.input : null;
+    const images = toolImages.imagesFor(content, imageInput, makeThumb, cwd);
+    if (images) part.images = images;
     part.isError = !!isError;
     part.endedAt = Math.max(ts, part.startedAt);
     part.durationMs = part.endedAt - part.startedAt;

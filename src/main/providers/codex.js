@@ -11,9 +11,20 @@
 const { BaseProvider, toolKind } = require('./base');
 const { statusDetails } = require('../mcp/status-details');
 const attach = require('../attachments');
+const toolImages = require('../tool-images');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
 const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
+
+function toolResultText(content) {
+  if (!Array.isArray(content)) return typeof content === 'string' ? content : JSON.stringify(content ?? []);
+  return content.map((block) => {
+    if (typeof block?.text === 'string') return block.text;
+    if (['image', 'inputImage', 'input_image'].includes(block?.type)) return '[imagem]';
+    if (block?.type === 'resource' && block.resource?.blob) return '[recurso]';
+    return JSON.stringify(block);
+  }).join('\n');
+}
 const { instructions: openUiInstructions } = require('./openui-instructions.json');
 const BACKGROUND_POLL_MS = 2000;
 const AGENT_STATUS = {
@@ -1238,16 +1249,23 @@ class CodexProvider extends BaseProvider {
       case 'mcpToolCall':
         this.event('tool.end', {
           toolId: item.id, durationMs: dur, isError: !!item.error || item.status === 'failed',
-          output: item.error ? item.error.message : (item.result?.content || []).map((c) => (c.type === 'text' ? c.text : JSON.stringify(c))).join('\n'),
+          output: item.error ? item.error.message : toolResultText(item.result?.content),
+          images: toolImages.imagesFor(item.result?.content, null, this.options.makeThumb, this.meta.cwd),
         });
         return;
-      case 'dynamicToolCall':
-        this.event('tool.end', { toolId: item.id, durationMs: dur, isError: item.success === false, output: JSON.stringify(item.contentItems || [], null, 2) });
+      case 'dynamicToolCall': {
+        const isError = item.success === false || item.status === 'failed';
+        const input = !isError && toolKind(item.tool) === 'read' ? item.arguments : null;
+        const images = toolImages.imagesFor(item.contentItems, input, this.options.makeThumb, this.meta.cwd);
+        this.event('tool.end', { toolId: item.id, durationMs: dur, isError, output: toolResultText(item.contentItems), images });
         return;
+      }
       case 'webSearch':
         this.event('tool.end', { toolId: item.id, output: item.results ? JSON.stringify(item.results, null, 2) : (item.query || ''), isError: false });
         return;
       case 'imageView':
+        this.event('tool.end', { toolId: item.id, output: String(item.path || ''), isError: false, images: toolImages.imagesFor(null, item, this.options.makeThumb, this.meta.cwd) });
+        return;
       case 'collabAgentToolCall':
       case 'subAgentActivity':
         this.event('tool.end', { toolId: item.id, output: JSON.stringify(item, null, 2), isError: false });

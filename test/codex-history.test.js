@@ -350,6 +350,8 @@ async function offline() {
     const img = findTool(items, 'ig1');
     assert.strictEqual(img.output, 'Imagem gerada: C:\\Fake\\out.png');
     assert.strictEqual(findTool(items, 'iv1').category, 'read');
+    assert.strictEqual(findTool(items, 'iv1').images?.[0]?.path, String.raw`C:\Fake\out.png`);
+    assert.strictEqual(img.images, undefined);
     assert.deepStrictEqual(items[4], { type: 'notice', id: items[4].id, level: 'info', text: 'Contexto compactado pelo Codex.', ts: 1790000110000, v: 0 });
     assert.deepStrictEqual(items[5].parts.map((p) => p.text), ['Corrigido.']);
     const blob = JSON.stringify(items);
