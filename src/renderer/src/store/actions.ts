@@ -337,8 +337,8 @@ export async function refreshMetas() {
   for (const m of metas) {
     const s = sessions.get(m.id);
     if (!s) continue;
-    const { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, worktree, resolvedModel } = m;
-    Object.assign(s.meta, { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, worktree, resolvedModel });
+    const { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, delegationTargets, worktree, resolvedModel } = m;
+    Object.assign(s.meta, { title, nativeId, updatedAt, turns, costUsd, cwd, planningNotes, delegation, delegationTargets, worktree, resolvedModel });
   }
   setApp((st) => ({ metas, listTick: st.listTick + 1 }));
 }

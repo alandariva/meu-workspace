@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   mobileStatus: () => call('mobile:status'),
   enableMobile: (enabled, options) => call('mobile:enable', enabled, options),
   detectProviders: (force) => call('providers:detect', force),
+  getProviderModels: (provider) => call('providers:models', provider),
   onProvidersChanged: (cb) => listen('providers:changed', cb),
 
   // App tasks (bottom drawer "Tarefas") and CLI updates (src/main/app-tasks.js, cli-updates.js).
@@ -115,6 +116,7 @@ contextBridge.exposeInMainWorld('api', {
   termWrite: (id, data) => call('term:write', id, data),
   termResize: (id, cols, rows) => call('term:resize', id, cols, rows),
   termKill: (id) => call('term:kill', id),
+  termOpenLink: (url) => call('term:openLink', url),
   onTermData: (cb) => {
     const listener = (_e, msg) => cb(msg);
     ipcRenderer.on('term:data', listener);

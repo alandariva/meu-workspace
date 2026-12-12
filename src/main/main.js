@@ -2,6 +2,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeImage, nativeTheme, safeStorage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { fileURLToPath } = require('node:url');
 const { SessionManager } = require('./session-manager');
 const { MobileServer, RequestError } = require('./mobile-server');
 const { detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
@@ -270,6 +271,11 @@ function registerIpc() {
   });
 
   handle('providers:detect', (force) => getProviders(!!force));
+  handle('providers:models', async (provider) => {
+    if (provider !== 'claude' && provider !== 'codex') return [];
+    await shellPathReady;
+    return await orchestrator.modelsOf(provider) || [];
+  });
 
   // App tasks (bottom drawer "Tarefas") and CLI updates: checked at startup, installed only on request.
   handle('tasks:list', () => tasks.list());
@@ -309,14 +315,14 @@ function registerIpc() {
       try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
     }
     // delegation: only the orchestrator links sessions (a window cannot make a worker).
-    const { addProject, remember, worktree, delegation, ...rest } = opts;
-    if (!worktree) return sessions.create(rest);
+    const { addProject, remember, worktree, delegation, delegationTargets = { personas: 'all', agents: [] }, ...rest } = opts;
+    if (!worktree) return sessions.create({ ...rest, delegationTargets });
     // Worktree: the session works in a checkout of its own (a branch of its own, beside the
     // repository); the project, the recent folders and the default folder stay the original ones.
     const wt = await gitWorktree.create({ cwd: opts.cwd, branch: worktree.branch, base: worktree.base });
     try {
       return sessions.create({
-        ...rest, cwd: wt.cwd,
+        ...rest, cwd: wt.cwd, delegationTargets,
         worktree: { path: wt.path, branch: wt.branch, base: wt.base, newBranch: wt.newBranch, repo: wt.repo, from: wt.from, createdAt: Date.now() },
       });
     } catch (e) {
@@ -402,6 +408,18 @@ function registerIpc() {
   handle('term:write', (id, data) => terminals.write(id, data));
   handle('term:resize', (id, cols, rows) => terminals.resize(id, cols, rows));
   handle('term:kill', (id) => terminals.kill(id));
+  handle('term:openLink', async (value) => {
+    if (typeof value !== 'string' || !/^(https?|file):\/\//i.test(value)) {
+      throw new Error('URL não permitida');
+    }
+    const url = new URL(value);
+    if (url.protocol === 'file:') {
+      const error = await shell.openPath(fileURLToPath(url));
+      if (error) throw new Error(error);
+    } else {
+      await shell.openExternal(url.href);
+    }
+  });
   handle('projects:list', () => projects.list());
   handle('projects:add', (folder, name) => projects.add(folder, name));
   handle('projects:update', (id, patch) => projects.update(id, patch));

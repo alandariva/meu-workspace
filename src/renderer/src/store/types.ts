@@ -51,6 +51,7 @@ export interface SessionMeta {
   worktree?: SessionWorktree;
   /** A worker started by another agent (src/main/orchestrator.js): its link to the coordinator. */
   delegation?: Delegation;
+  delegationTargets?: DelegationTargets;
 }
 
 /**
@@ -63,6 +64,8 @@ export interface Delegation {
   parentId: string | null;
   /** First 8 characters of the worker's session id: what the agents call it. */
   taskId: string;
+  targetName?: string;
+  readOnly?: boolean;
   status: DelegationStatus;
   workspace: 'shared' | 'worktree';
   createdAt: number;
@@ -127,6 +130,7 @@ export interface ApiAgent {
 export interface ApiAgentDraft { id?: string; name: string; kind: ApiKind; baseUrl?: string; model?: string; systemPrompt?: string; apiKey?: string | null; contextWindow?: number | null; maxOutput?: number | null }
 export interface ApiKindInfo { label: string; defaultBaseUrl: string; needsKey: boolean }
 export interface ApiModel { id: string; label: string; contextWindow?: number | null; maxOutput?: number | null; description?: string }
+export interface ProviderModel { id: string; label?: string; resolved?: string; isDefault?: boolean; efforts: string[] }
 
 export interface Project {
   id: string; name: string; path: string; createdAt: number; pinned?: boolean;
@@ -496,6 +500,16 @@ export interface SessionProfile {
   isDefault?: boolean; // applied when "Nova sessão" opens on its provider
 }
 
+export interface AgentPersona {
+  id: string; name: string; description: string; instructions?: string;
+  target: string; model?: string; effort?: string; readOnly: boolean;
+}
+
+export interface DelegationTargets {
+  personas: 'all' | string[];
+  agents: string[];
+}
+
 /** What "Nova sessão" opens with. */
 export interface NewSessionPreset {
   provider?: ProviderId; cwd?: string; agentId?: string; profileId?: string;
@@ -514,6 +528,7 @@ export interface Settings {
   toolModes?: Partial<Record<ProviderId, ToolModeId>>; // Tool Execution Mode preference, per provider
   theme?: ThemePreference; // light, dark (default) or the operating system's (theme/)
   sessionProfiles?: SessionProfile[]; // "Nova sessão" profiles (lib/profiles.ts)
+  agentPersonas?: AgentPersona[];
   messageStyle?: MessageStyle; // how the user's own messages look (lib/message-style.ts)
   keybindings?: Record<string, string[]>; // shortcuts changed by the user, by command id (lib/keybindings.ts)
   orchestration?: { enabled?: boolean; maxWorkers?: number }; // delegation between agents (Configurações → Agentes)

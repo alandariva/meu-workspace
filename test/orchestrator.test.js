@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { SessionManager } = require('../src/main/session-manager');
-const { Orchestrator, closest, RESUME_TEXT, MAX_AUTO_RESUMES } = require('../src/main/orchestrator');
+const { Orchestrator, closest, PREAMBLE, RESUME_TEXT, MAX_AUTO_RESUMES } = require('../src/main/orchestrator');
 const { ModelCatalog } = require('../src/main/model-catalog');
 const gitWorktree = require('../src/main/git-worktree');
 const { FakeProvider, FakeNoSteer, tick } = require('./fake-provider');
@@ -95,6 +95,58 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
 
 (async () => {
   console.log('orquestração de agentes');
+
+  await test('the session catalog starts with personas; disabled targets cannot be delegated', async () => {
+    const env = setup();
+    const parent = env.coordinator({ delegationTargets: { personas: 'all', agents: [] } });
+    const catalog = await env.call(parent.id, 'models');
+    assert.match(catalog.text, /persona:junior · Júnior/);
+    assert.match(catalog.text, /persona:senior-revisor · Sênior Revisor/);
+    assert.doesNotMatch(catalog.text, /codex/);
+    assert.strictEqual((await env.call(parent.id, 'delegate', { agent: 'codex', prompt: 'Revise o diff' })).isError, true);
+    const worker = await delegate(env, parent, { agent: 'persona:senior-revisor' });
+    assert.strictEqual(worker.permissionMode, 'plan');
+    assert.strictEqual(worker.delegation.targetName, 'Sênior Revisor');
+    assert.match(texts(worker.id)[0], /Role: Sênior Revisor[\s\S]*Revise o diff e os testes sem modificar arquivos/);
+    await env.sm.update(worker.id, { permissionMode: 'bypass' });
+    assert.strictEqual(worker.permissionMode, 'plan');
+    await env.sm.update(parent.id, { delegationTargets: { personas: [], agents: [] } });
+    assert.match((await env.call(parent.id, 'models')).text, /No delegation target/);
+    assert.strictEqual((await env.call(parent.id, 'delegate', { agent: 'persona:senior-revisor', prompt: 'Revise o diff' })).isError, true);
+    assert.strictEqual((await env.call(parent.id, 'message', { to: worker.delegation.taskId, text: 'Verifique também os testes.' })).isError, false);
+  });
+
+  await test('delegation by profile and persona uses the saved profile settings at dispatch', async () => {
+    const env = setup();
+    const parent = env.coordinator({ delegationTargets: { personas: ['custom'], agents: ['profile:low'] } });
+    env.settings.sessionProfiles = [{ id: 'low', name: 'Low', provider: 'codex', model: 'first', effort: 'low', permissionMode: 'bypass' }];
+    env.settings.agentPersonas = [{ id: 'custom', name: 'Implementador', target: 'profile:low', instructions: 'Teste a mudança.' }];
+    const direct = await delegate(env, parent, { agent: 'profile:low', model: 'override', effort: 'high' });
+    assert.strictEqual(direct.model, 'first');
+    assert.strictEqual(direct.effort, 'low');
+    assert.strictEqual(direct.permissionMode, parent.permissionMode);
+    env.settings.sessionProfiles[0].model = 'updated';
+    const worker = await delegate(env, parent, { agent: 'persona:custom' });
+    assert.strictEqual(worker.model, 'updated');
+    assert.match(texts(worker.id)[0], /Teste a mudança/);
+    env.settings.sessionProfiles = [];
+    assert.strictEqual((await env.call(parent.id, 'delegate', { agent: 'persona:custom', prompt: 'Implemente' })).isError, true);
+  });
+
+  await test('personas keep their saved order and delegate without additional instructions', async () => {
+    const env = setup();
+    const parent = env.coordinator({ delegationTargets: { personas: ['first', 'second'], agents: [] } });
+    env.settings.agentPersonas = [
+      { id: 'second', name: 'Revisor', target: 'codex', instructions: '   ' },
+      { id: 'first', name: 'Implementador', target: 'claude' },
+    ];
+    const catalog = await env.call(parent.id, 'models');
+    assert.deepStrictEqual(catalog.text.split('\n'), ['persona:second · Revisor', 'persona:first · Implementador']);
+    for (const id of ['second', 'first']) {
+      const worker = await delegate(env, parent, { agent: `persona:${id}`, prompt: 'Confira o resultado.' });
+      assert.strictEqual(texts(worker.id)[0], `${PREAMBLE}\nConfira o resultado.`);
+    }
+  });
 
   // ---- models ---------------------------------------------------------------------------------
   const CODEX_MODELS = [

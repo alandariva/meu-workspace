@@ -4,12 +4,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { ThreadPrimitive } from '@assistant-ui/react';
-import { ArrowDown } from 'lucide-react';
-import { useActiveSession, useApp, useClock } from '@/store/app-store';
+import { ArrowDown, ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronUp } from 'lucide-react';
+import { getApp, setApp, useActiveSession, useApp, useClock } from '@/store/app-store';
 import type { Item, Part, SessionState } from '@/store/types';
 import { fmtMs, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
 import { ShortcutKeys } from '@/features/shortcuts/ShortcutKeys';
 import { useShortcutKeys } from '@/features/shortcuts/keymap';
+import { IconButton } from '@/features/sidebar/IconButton';
 import { ItemCtx, partKey } from './context';
 import { MESSAGE_COMPONENTS } from './messages';
 import type { ItemRef } from './runtime';
@@ -31,7 +32,7 @@ function innerTakes(target: EventTarget | null, list: HTMLElement, deltaY: numbe
   return false;
 }
 
-const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: number }) {
+const Row = memo(function Row({ item, id, sig, index }: { item: Item; id: string; sig: number; index: number }) {
   const value = useMemo(
     () => ({ item, sig, parts: item.type === 'assistant' ? new Map(item.parts.map((p) => [partKey(p), p] as const)) : NO_PARTS }),
     [item, sig],
@@ -41,7 +42,7 @@ const Row = memo(function Row({ item, id, sig }: { item: Item; id: string; sig: 
   return (
     // flow-root: the margins of the message stay inside the row. Outside it, Virtuoso does not
     // measure them, the total height keeps changing and the text jumps up and down.
-    <div className="mx-auto flow-root min-h-px max-w-[920px] px-6" data-mw-item={item.id}>
+    <div className="mx-auto flow-root min-h-px max-w-[920px] px-6" data-mw-transcript-content="" data-mw-item={item.id} data-mw-index={index}>
       <ItemCtx.Provider value={value}>
         <ThreadPrimitive.Unstable_MessageById key={jumped} messageId={id} components={MESSAGE_COMPONENTS} />
       </ItemCtx.Provider>
@@ -76,7 +77,7 @@ function LiveStrip({ context }: { context?: ListCtx }) {
   const rate = outputRate(turn.burst, now);
   return (
     // One line, always: a strip that wraps with a long detail would push the text up and down.
-    <div className="mx-auto flex max-w-[920px] items-center gap-2.5 overflow-hidden px-6 pt-2.5 pb-5 text-xs whitespace-nowrap text-muted-foreground">
+    <div className="mx-auto flex max-w-[920px] items-center gap-2.5 overflow-hidden px-6 pt-2.5 pb-5 text-xs whitespace-nowrap text-muted-foreground" data-mw-transcript-content="">
       <Spinner />
       <b className="shrink-0 font-semibold text-text-2">{STATE_LABEL[state] || state}</b>
       <span className="shrink-0 tabular-nums">{fmtMs(now - turn.startedAt)}</span>
@@ -98,8 +99,24 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
   const stick = useRef(openAt < 0);
   const held = useRef(false);
   const [away, setAway] = useState(false); // released and far enough to offer the way back
+  const [visibleIndex, setVisibleIndex] = useState(openAt < 0 ? Infinity : openAt);
+  const [navigationJump, setNavigationJump] = useState<number | null>(null);
 
   const lastTop = useRef(0);
+  const updatePosition = useCallback((el: HTMLElement) => {
+    setAway(!stick.current && below(el) >= STICK_PX);
+    if (stick.current) {
+      setVisibleIndex(Infinity);
+      return;
+    }
+    // Virtuoso renders beyond the viewport, so a rendered range can start offscreen.
+    const top = el.getBoundingClientRect().top;
+    for (const row of el.querySelectorAll<HTMLElement>('[data-mw-index]')) {
+      if (row.getBoundingClientRect().bottom <= top + 1) continue;
+      setVisibleIndex(Number(row.dataset.mwIndex));
+      break;
+    }
+  }, []);
   const follow = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
@@ -107,8 +124,8 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
       el.scrollTop = el.scrollHeight;
       lastTop.current = el.scrollTop; // so a step up before the next scroll event reads as up
     }
-    setAway(!stick.current && below(el) >= STICK_PX);
-  }, []);
+    updatePosition(el);
+  }, [updatePosition]);
 
   // Only the user's own scrolling (wheel, keys, pointer drag) releases the stickiness — Virtuoso
   // also moves scrollTop while it measures rows. Scrolling down to the end restores it (lib/stick).
@@ -117,18 +134,23 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
     const onScroll = () => {
       const el = scroller.current;
       if (!el) return;
+      if (held.current && el.scrollTop !== lastTop.current) setNavigationJump(null);
       stick.current = onScrolled(stick.current, { top: el.scrollTop, lastTop: lastTop.current, dist: below(el), held: held.current, down: towardsEnd.current });
       lastTop.current = el.scrollTop;
-      setAway(!stick.current && below(el) >= STICK_PX);
+      updatePosition(el);
     };
     const onWheel = (e: WheelEvent) => {
       const el = scroller.current;
       if (e.deltaY) towardsEnd.current = e.deltaY > 0;
-      if (el) stick.current = onWheeled(stick.current, { deltaY: e.deltaY, top: el.scrollTop, dist: below(el), inner: innerTakes(e.target, el, e.deltaY) });
+      if (!el || !e.deltaY) return;
+      const inner = innerTakes(e.target, el, e.deltaY);
+      if (!inner) setNavigationJump(null);
+      stick.current = onWheeled(stick.current, { deltaY: e.deltaY, top: el.scrollTop, dist: below(el), inner });
+      if (stick.current) updatePosition(el);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) { stick.current = false; towardsEnd.current = false; }
-      else if (['PageDown', 'ArrowDown', 'End'].includes(e.key)) towardsEnd.current = true;
+      if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) { stick.current = false; towardsEnd.current = false; setNavigationJump(null); }
+      else if (['PageDown', 'ArrowDown', 'End'].includes(e.key)) { towardsEnd.current = true; setNavigationJump(null); }
     };
     const onUp = () => { held.current = false; window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
     // The scrollbar, a text selection dragged past the edge, or the middle button's autoscroll.
@@ -140,7 +162,7 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
       window.addEventListener('pointercancel', onUp);
     };
     return { scroll: onScroll, wheel: onWheel, keydown: onKey, pointerdown: onDown } as unknown as Record<string, EventListener>;
-  }, []);
+  }, [updatePosition]);
 
   // Virtuoso reports a new height before the DOM has it, so look again once it is painted.
   const frame = useRef(0);
@@ -187,10 +209,36 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
   useEffect(() => () => { revealing.current?.stop(); revealing.current = null; }, []);
 
   const context = useMemo<ListCtx>(() => ({ follow }), [follow]);
-  const itemContent = useCallback((_: number, ref: ItemRef) => <Row item={ref.item} id={ref.id} sig={ref.sig} />, []);
+  const itemContent = useCallback((index: number, ref: ItemRef) => <Row item={ref.item} id={ref.id} sig={ref.sig} index={index} />, []);
+  const messages = useMemo(() => {
+    const entries: { index: number; id: string }[] = [];
+    refs.forEach(({ item }, index) => {
+      if (item.type === 'user' && item.origin !== 'auto-resume') entries.push({ index, id: item.id });
+    });
+    return entries;
+  }, [refs]);
+  const selected = jump && jump.nonce === navigationJump ? messages.find((message) => message.id === jump.itemId) : undefined;
+  const anchor = selected?.index ?? visibleIndex;
+  const current = messages.findIndex((message) => message.index === anchor);
+  const previous = messages.findLast((message) => message.index < anchor);
+  const next = messages.find((message) => message.index > anchor);
+  const last = messages.at(-1);
+  const goTo = (itemId: string) => {
+    const nonce = Math.max(Date.now(), (getApp().jump?.nonce || 0) + 1);
+    setNavigationJump(nonce);
+    setApp({ jump: { sessionId: s.meta.id, itemId, partKey: null, parents: [], column: 'msg', terms: [], nonce } });
+  };
+  const goToEnd = () => {
+    revealing.current?.stop();
+    setNavigationJump(null);
+    stick.current = true;
+    virtuoso.current?.scrollToIndex({ index: 'LAST', align: 'end' });
+    requestAnimationFrame(follow);
+  };
 
   return (
-    <div className="relative min-h-0 flex-1" data-mw-transcript="">
+    <div className="relative min-h-0 min-w-0 flex-1 data-[message-nav]:[&_[data-mw-transcript-content]]:pr-16"
+      data-mw-transcript="" data-message-nav={last ? '' : undefined}>
       <Virtuoso<ItemRef, ListCtx>
         ref={virtuoso}
         className="h-full"
@@ -212,15 +260,36 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
           type="button"
           title="Ir para o fim"
           className="absolute right-6 bottom-3 inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface-2 px-2.5 py-1 text-xs text-text-2 shadow-lg hover:bg-surface-hover hover:text-foreground"
-          onClick={() => {
-            revealing.current?.stop();
-            stick.current = true;
-            virtuoso.current?.scrollToIndex({ index: 'LAST', align: 'end' });
-            requestAnimationFrame(follow);
-          }}
+          onClick={goToEnd}
         >
           <ArrowDown className="size-3.5" /> Ir para o fim
         </button>
+      )}
+      {last && (
+        <div className="pointer-events-none absolute inset-x-0 top-2 bottom-11 mx-auto max-w-[920px]">
+          <nav aria-label="Navegação pelas mensagens enviadas" className="pointer-events-auto absolute top-1/2 right-5 flex max-h-full w-10 -translate-y-1/2 flex-col items-center gap-0.5 overflow-y-auto rounded-lg border border-border bg-surface-2 p-0.5 [scrollbar-width:none]">
+            <IconButton className="size-7" side="left" tip="Última mensagem enviada" onClick={() => goTo(last.id)}>
+              <ArrowUpToLine aria-hidden />
+            </IconButton>
+            <div className="my-0.5 w-4 shrink-0 border-t border-border" />
+            <IconButton className="size-7" side="left" tip="Mensagem enviada anterior" disabled={!previous} onClick={() => previous && goTo(previous.id)}>
+              <ChevronUp aria-hidden />
+            </IconButton>
+            <span className="max-w-full shrink-0 truncate text-[10px] text-muted-foreground tabular-nums">
+              <span aria-hidden title={current >= 0 ? `${current + 1}/${messages.length}` : String(messages.length)}>{current >= 0 ? `${current + 1}/${messages.length}` : messages.length}</span>
+              <span role="status" className="sr-only">
+                {current >= 0 ? `Mensagem ${current + 1} de ${messages.length}` : `${messages.length} mensagens enviadas`}
+              </span>
+            </span>
+            <IconButton className="size-7" side="left" tip="Próxima mensagem enviada" disabled={!next} onClick={() => next && goTo(next.id)}>
+              <ChevronDown aria-hidden />
+            </IconButton>
+            <div className="my-0.5 w-4 shrink-0 border-t border-border" />
+            <IconButton className="size-7" side="left" tip="Ir para o fim" onClick={goToEnd}>
+              <ArrowDownToLine aria-hidden />
+            </IconButton>
+          </nav>
+        </div>
       )}
     </div>
   );

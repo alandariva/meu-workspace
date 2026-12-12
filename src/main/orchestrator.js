@@ -26,6 +26,7 @@ const crypto = require('crypto');
 const { AGENTS_MCP_SCRIPT } = require('./ui-bridge');
 const { ALL_TOOLS } = require('./mcp/agents-mcp');
 const { KINDS } = require('./providers/api/catalog'); // which API agent kinds need a key
+const { configuredTargets } = require('./delegation-targets');
 
 const ACTIVE = new Set(['starting', 'running', 'waiting']);
 // Providers whose sessions can run the agents MCP server (as coordinators, or as workers to reach
@@ -357,6 +358,9 @@ class Orchestrator {
     if (!MCP_CLIS.has(meta.provider)) return null;
     const worker = !!meta.delegation;
     const tools = worker ? ['message'] : [...ALL_TOOLS];
+    if (!worker && meta.delegationTargets) {
+      return { worker, tools, agents: [], maxWorkers: cfg.maxWorkers, hint: 'Use the agents MCP models tool to discover the delegation targets enabled in this session, including personas and saved profiles. Pass the returned target id as agent to delegate. Reports arrive asynchronously; do not poll.' };
+    }
     const { all: agents, apiAgents } = await this.targets();
     const apiNames = Object.fromEntries(apiAgents.map((a) => [a.id, a.name || a.id]));
     return { worker, tools, agents, maxWorkers: cfg.maxWorkers, hint: hintFor(worker, meta.provider, agents, apiNames) };
@@ -374,6 +378,7 @@ class Orchestrator {
     await this.uiBridge.start();
     const spec = this.uiBridge.mcpServerSpec(id, AGENTS_MCP_SCRIPT, {
       MW_AGENTS_TOOLS: offer.tools.join(','), MW_AGENTS_AGENTS: offer.agents.join(','), MW_AGENTS_MAX: String(offer.maxWorkers),
+      MW_AGENTS_DYNAMIC: '1',
     });
     return { ...spec, tools: offer.tools, hint: offer.hint };
   }
@@ -466,15 +471,23 @@ class Orchestrator {
     if (parent.delegation) return fail('workers cannot delegate (depth limit 1). If you need more help, ask your coordinator with message(to="parent").');
     const cfg = this.config();
     if (!cfg.enabled) return fail('delegation between agents is turned off in the app settings.');
-    const target = await this.resolveTarget(args.agent, parent);
-    if (target.error) return fail(target.error);
-    const agent = target.provider;
     const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
     if (!prompt) return fail('prompt is required: the whole task, self-contained.');
     if (args.workspace !== undefined && args.workspace !== 'shared' && args.workspace !== 'worktree') return fail('workspace must be "shared" or "worktree".');
+    const selection = parent.delegationTargets;
+    const key = String(args.agent || '').trim();
+    const direct = selection ? (await this.targets()).all : null;
+    const choice = direct ? configuredTargets(this.getSettings() || {}, parent, direct).get(key) : undefined;
+    if (direct && !choice) return fail('This target is not enabled in the session. Call models to list its delegation targets.');
+    if (choice && !choice.available) return fail(`${choice.name || key}: its agent or saved profile is unavailable. Update the target in Meu Workspace.`);
+    const target = await this.resolveTarget(choice?.target || args.agent, parent);
+    if (target.error) return fail(choice ? `${choice.name || key}: its agent is unavailable.` : target.error);
+    const agent = target.provider;
+    if (choice?.readOnly && args.workspace === 'worktree') return fail('Read-only targets use the shared workspace.');
     // Checked against what the target offers, so a wrong CLI model name fails here, with the
     // valid ones, instead of in the worker's first turn. API workers take the model as given.
-    const picked = pickModel(agent, await this.modelsOf(target.agentId ? `api:${target.agentId}` : agent), args.model, args.effort);
+    const picked = pickModel(agent, await this.modelsOf(target.agentId ? `api:${target.agentId}` : agent),
+      choice?.name ? choice.model : args.model, choice?.name ? choice.effort : args.effort);
     if (picked.error) return fail(picked.error);
     // Model and effort go to the CLI as arguments: names only.
     for (const k of ['model', 'effort']) {
@@ -496,9 +509,15 @@ class Orchestrator {
     }
     // Checked again: another delegation may have started while the worktree was being made.
     const active = this.activeWorkers(parent.id);
-    if (active.length >= cfg.maxWorkers) {
+    const current = direct ? configuredTargets(this.getSettings() || {}, parent, direct).get(key) : undefined;
+    const latest = this.config();
+    if (parent.delegationTargets !== selection || this.sessions.metas.get(parent.id) !== parent || !latest.enabled || JSON.stringify(current) !== JSON.stringify(choice)) {
       if (wt) await this.discardWorktree(wt).catch(() => {});
-      return fail(this.limitText(active, cfg.maxWorkers));
+      return fail('Delegation settings changed. Call models and try again.');
+    }
+    if (active.length >= latest.maxWorkers) {
+      if (wt) await this.discardWorktree(wt).catch(() => {});
+      return fail(this.limitText(active, latest.maxWorkers));
     }
     const now = this.clock.now();
     let meta;
@@ -507,9 +526,13 @@ class Orchestrator {
         provider: agent, ...(target.agentId ? { agentId: target.agentId } : {}),
         cwd: wt ? wt.cwd : parent.cwd, title,
         model: picked.model || undefined, effort: picked.effort || undefined,
-        permissionMode: parent.permissionMode, // D10: the worker asks the user as its coordinator would
+        permissionMode: choice?.readOnly ? 'plan' : parent.permissionMode,
+        toolMode: choice?.toolMode,
         ...(wt ? { worktree: { path: wt.path, branch: wt.branch, base: wt.base, newBranch: wt.newBranch, repo: wt.repo, from: parent.worktree?.from || parent.cwd, createdAt: now } } : {}),
-        delegation: { parentId: parent.id, taskId, status: 'starting', workspace, createdAt: now, updatedAt: now, startedAt: now, runs: 1 },
+        delegation: { parentId: parent.id, taskId, status: 'starting', workspace, createdAt: now, updatedAt: now, startedAt: now, runs: 1,
+          ...(choice?.name ? { targetName: choice.name } : {}),
+          ...(choice?.readOnly ? { readOnly: true } : {}),
+        },
       }, { id });
     } catch (e) {
       if (wt) await this.discardWorktree(wt).catch(() => {});
@@ -518,9 +541,11 @@ class Orchestrator {
     this.track(meta.id);
     this.emitUpdate(meta);
     // In the background: the CLI may take seconds to start, the coordinator goes on meanwhile.
-    void this.run(meta, `${PREAMBLE}\n${prompt}`, parent);
+    const role = choice?.instructions ? `\n\nRole: ${choice.name}\n${choice.instructions}` : '';
+    void this.run(meta, role ? `${PREAMBLE}${role}\n\nTask:\n${prompt}` : `${PREAMBLE}\n${prompt}`, parent);
     return ok(JSON.stringify({
-      task: taskId, agent, ...(target.agentId ? { agentId: target.agentId, agentName: target.agentRecord?.name } : {}),
+      task: taskId, agent, ...(choice?.name ? { target: key, targetName: choice.name } : {}),
+      ...(target.agentId ? { agentId: target.agentId, agentName: target.agentRecord?.name } : {}),
       status: 'started', ...(wt ? { workspace: 'worktree', branch: wt.branch, path: wt.cwd } : {}),
       note: `Do not poll: the report arrives as a message starting with "[agent ${taskId}".`,
     }));
@@ -577,8 +602,29 @@ class Orchestrator {
     try { return await this.models.get(agent); } catch { return null; }
   }
 
+  async configuredChoices(parent) {
+    const { all } = await this.targets();
+    return configuredTargets(this.getSettings() || {}, parent, all);
+  }
+
   async listModels(caller, args) {
     if (caller.delegation) return fail('workers cannot delegate (depth limit 1).');
+    if (caller.delegationTargets) {
+      if (!this.config().enabled) return fail('delegation between agents is turned off in the app settings.');
+      const choices = await this.configuredChoices(caller);
+      const key = String(args.agent || '').trim();
+      if (!key) {
+        const list = [...choices].map(([id, choice]) => [id, choice.name, choice.description, !choice.available && 'unavailable'].filter(Boolean).join(' · '));
+        return ok(list.join('\n') || 'No delegation target is enabled in this session.');
+      }
+      const choice = choices.get(key);
+      if (!choice) return fail('This target is not enabled in the session. Call models without agent to list targets.');
+      if (!choice.available) return fail(`${choice.name || key}: its agent or saved profile is unavailable. Update the target in Meu Workspace.`);
+      const resolved = await this.resolveTarget(choice.target, caller);
+      if (resolved.error) return fail(`${choice.name || key}: its agent is unavailable.`);
+      if (choice.name) return ok([key, choice.name, choice.description, `model: ${choice.model || 'default'}, effort: ${choice.effort || 'default'}`].filter(Boolean).join(' · '));
+      return ok(modelLines(key, await this.modelsOf(key), resolved.agentRecord?.model));
+    }
     const { clis, apiAgents, all } = await this.targets();
     const asked = String(args.agent || '').trim().toLowerCase();
     const out = [];
@@ -614,7 +660,8 @@ class Orchestrator {
         const pending = d.deliveredAt === null ? ' (report not delivered yet)' : '';
         const resume = d.resumeAt ? ` (resumes on its own at ${localTime(d.resumeAt)})` : '';
         const ctx = contextText(this.live.get(m.id)?.context);
-        return `${d.taskId} · ${m.provider} · ${effortOf(m)} · ${d.status}${resume}${pending}${ctx ? ` · ${ctx}` : ''} · ${m.title} · ${age(now - d.createdAt)}`;
+        const label = d.targetName ? `${d.targetName} · ${m.provider}` : m.provider;
+        return `${d.taskId} · ${label} · ${effortOf(m)} · ${d.status}${resume}${pending}${ctx ? ` · ${ctx}` : ''} · ${m.title} · ${age(now - d.createdAt)}`;
       }).join('\n'));
     }
     const worker = this.findWorker(caller.id, args.task);

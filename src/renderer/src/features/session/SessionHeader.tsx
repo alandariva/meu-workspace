@@ -3,7 +3,7 @@
 // the activity view menu and the "⋯" menu with the session actions (refresh, Remote Control,
 // knowledge base capture, continue after the usage limit resets, raw events, stop CLI).
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlignLeft, ArrowRightLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, MessageSquare, Pencil, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
+import { AlignLeft, ArrowRightLeft, BookmarkPlus, Ellipsis, ListCollapse, ListTree, Pencil, Power, RadioTower, RefreshCw, ScrollText, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,6 +24,7 @@ import { mcpSummary, mcpTone, toggleMcp } from './mcp';
 import { McpStateDot } from './StateDot';
 import { Spinner } from '@/features/chat/pills';
 import { CAPTURE_PROMPT } from '@/features/knowledge/kb-store';
+import { SessionDelegationDialog } from '@/features/delegation/SessionDelegationDialog';
 import { shortcutLabel } from '@/features/shortcuts/keymap';
 import { PlanningNotesButton } from '@/features/planning/PlanningNotes';
 
@@ -203,7 +204,9 @@ function captureToKb(s: SessionState) {
 function SessionMenu({ s }: { s: SessionState }) {
   const m = s.meta;
   const remoteOn = !!s.remote?.enabled;
+  const [editDelegation, setEditDelegation] = useState(false);
   return (
+    <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <IconButton tip="Ações da sessão" className={ICON_BUTTON}>
@@ -217,6 +220,11 @@ function SessionMenu({ s }: { s: SessionState }) {
         <DropdownMenuItem className={MENU_ITEM} onSelect={() => A.continueInAnotherAgent(m.id)}>
           <ArrowRightLeft /> Continuar em outro agente
         </DropdownMenuItem>
+        {m.provider !== 'gemini' && !m.delegation && (
+          <DropdownMenuItem className={MENU_ITEM} onSelect={() => setEditDelegation(true)}>
+            <ListTree /> Delegação da sessão
+          </DropdownMenuItem>
+        )}
         {m.provider === 'claude' && (
           <DropdownMenuItem
             className={MENU_ITEM}
@@ -264,6 +272,8 @@ function SessionMenu({ s }: { s: SessionState }) {
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    {editDelegation && <SessionDelegationDialog key={m.id} meta={m} close={() => setEditDelegation(false)} />}
+    </>
   );
 }
 
@@ -274,30 +284,17 @@ export function SessionHeader() {
   const m = s.meta;
   const remoteOn = !!s.remote?.enabled;
   const model = s.info.model || m.resolvedModel || m.model;
-  const lastUser = s.items.findLast((item) => item.type === 'user' && item.origin !== 'auto-resume');
   return (
     <div className="shrink-0 border-b border-border bg-background">
       <div className="flex min-h-11 items-center gap-2.5 px-4 py-1.5">
         <span className={cn('shrink-0 rounded px-2 py-px text-[11px] font-semibold text-white', PROVIDER_BG[m.provider] || 'bg-surface-3')}>
-          {sessionAgentLabel(m)}
+          {[m.delegation?.targetName, sessionAgentLabel(m)].filter(Boolean).join(' · ')}
         </span>
         <SessionTitle s={s} />
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={m.cwd}>
           {model} · {m.cwd}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
-          {lastUser && (
-            <Tip tip="Ir para a última mensagem que você enviou">
-              <Button variant="ghost" size="xs" className="h-7 gap-1.5 px-2 text-xs text-text-2"
-                aria-label="Ir para a última mensagem enviada"
-                onClick={() => setApp((st) => ({
-                  activeTab: 'chat',
-                  jump: { sessionId: m.id, itemId: lastUser.id, partKey: null, parents: [], column: 'msg', terms: [], nonce: Math.max(Date.now(), (st.jump?.nonce || 0) + 1) },
-                }))}>
-                <MessageSquare aria-hidden /> <span className="hidden xl:inline">Última mensagem</span>
-              </Button>
-            </Tip>
-          )}
           <BgPill s={s} />
           {remoteOn && (
             <IconButton

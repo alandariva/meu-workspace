@@ -15,6 +15,7 @@
     "precheck": "node --test test/mobile-server.test.js",
     "electron": "electron .",
     "dist": "vite build && electron-builder --win",
+    "dist:setup": "npm run dist -- nsis",
     "dist:dir": "vite build && electron-builder --win --dir",
     "dist:linux": "vite build && electron-builder --linux",
     "dist:linux:dir": "vite build && electron-builder --linux --dir",

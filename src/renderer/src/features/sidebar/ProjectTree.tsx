@@ -387,7 +387,7 @@ export function ProjectTree() {
         id={m.id}
         provider={m.provider}
         agentName={m.agentName}
-        title={m.title}
+        title={m.delegation?.targetName ? `${m.delegation.targetName} · ${m.title}` : m.title}
         cwd={m.cwd}
         sub={project ? relativeTo(project.path, homeOf(m)) : ''}
         branch={m.worktree?.branch}

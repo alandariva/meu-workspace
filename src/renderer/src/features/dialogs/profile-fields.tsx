@@ -8,7 +8,7 @@ import { profileWarnings, readProfiles, toolModesFor } from '@/lib/profiles';
 import { TOOL_MODE_HINT, TOOL_MODE_LABEL } from '@/lib/toolmode';
 import { api } from '@/store/api';
 import { sessions, useApp } from '@/store/app-store';
-import type { ApiModel, ProviderId, SessionProfile, ToolModeId } from '@/store/types';
+import type { ApiModel, ProviderId, ProviderModel, SessionProfile, ToolModeId } from '@/store/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -57,7 +57,7 @@ export function useApiModels(agentId: string | null) {
 }
 
 /** Aliases, then what is known from the API, running sessions and saved profiles. */
-function useModelOptions(provider: ProviderId, agentId: string, current: string, apiModels: ApiModel[] | undefined) {
+export function useModelOptions(provider: ProviderId, agentId: string, current: string, apiModels?: ApiModel[], catalog?: ProviderModel[]) {
   const agent = useApp((s) => (provider === 'api' ? s.apiAgents.find((a) => a.id === agentId) || null : null));
   const metas = useApp((s) => s.metas);
   const saved = useApp((s) => s.settings.sessionProfiles);
@@ -69,6 +69,7 @@ function useModelOptions(provider: ProviderId, agentId: string, current: string,
       for (const m of apiModels || []) if (m.id !== agent?.model) add(m.id, m.label && m.label !== m.id ? `${m.label} · ${m.id}` : m.id);
     } else {
       for (const m of DEFAULT_MODELS[provider]) add(m.id, m.label);
+      for (const m of catalog || []) { add(m.id, m.label); add(m.resolved); }
       if (provider === 'claude') for (const id of CLAUDE_IDS) add(id);
       for (const s of sessions.values()) if (s.meta.provider === provider) for (const m of s.info.models || []) add(m.id, m.label);
       for (const m of metas) if (m.provider === provider) add(m.model);
@@ -76,7 +77,7 @@ function useModelOptions(provider: ProviderId, agentId: string, current: string,
     }
     add(current);
     return [...out].map(([id, label]) => ({ id, label }));
-  }, [provider, agent, current, apiModels, metas, saved]);
+  }, [provider, agent, current, apiModels, catalog, metas, saved]);
 }
 
 export function ModelField({ provider, agentId, value, onChange, apiModels }: {

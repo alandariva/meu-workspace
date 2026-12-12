@@ -5,6 +5,7 @@ import { Switch } from '@/components/ui/switch';
 import { useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import { SettingGroup, SettingRow } from './settings-ui';
+import { PersonasSettings } from '@/features/delegation/PersonasSettings';
 
 const MAX_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -18,7 +19,7 @@ export function AgentsSection() {
         <SettingRow
           id="agents-delegation"
           title="Permitir que agentes deleguem a outros agentes"
-          description="Sessões do Claude e do Codex ganham ferramentas para pôr outro agente (Claude, Codex ou Gemini) numa tarefa separada e receber o relatório dele. Cada agente delegado vira uma sessão na barra lateral, que você pode abrir e parar."
+          description="Sessões do Claude, Codex e agentes de API podem delegar a personas, perfis ou agentes habilitados na sessão. Cada tarefa delegada aparece na barra lateral."
         >
           <Switch checked={enabled} onCheckedChange={(on) => void A.setOrchestration({ enabled: on })} aria-label="Permitir que agentes deleguem a outros agentes" />
         </SettingRow>
@@ -37,6 +38,7 @@ export function AgentsSection() {
         Cada agente delegado consome a cota da assinatura do provedor dele, como uma sessão aberta por você; vários em paralelo gastam a cota mais rápido.
         As mudanças valem para as sessões iniciadas depois delas; nas que já estão abertas, desligar a delegação faz as ferramentas recusarem novos pedidos.
       </p>
+      <PersonasSettings />
     </>
   );
 }

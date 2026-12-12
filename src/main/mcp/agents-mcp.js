@@ -28,7 +28,7 @@ const ALL_TOOLS = ['delegate', 'message', 'status', 'stop', 'models'];
 function buildTools(env = process.env) {
   const asked = String(env.MW_AGENTS_TOOLS || 'message').split(',').map((s) => s.trim()).filter((t) => ALL_TOOLS.includes(t));
   const coordinator = asked.includes('delegate');
-  const agents = String(env.MW_AGENTS_AGENTS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const agents = env.MW_AGENTS_DYNAMIC === '1' ? [] : String(env.MW_AGENTS_AGENTS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const max = Math.max(1, Number(env.MW_AGENTS_MAX) || 3);
   const task = { type: 'string', description: 'Task id returned by delegate (8 characters).' };
   const defs = {
@@ -46,7 +46,7 @@ function buildTools(env = process.env) {
       inputSchema: {
         type: 'object',
         properties: {
-          agent: { type: 'string', ...(agents.length ? { enum: agents } : {}), description: `Which agent runs the worker: a CLI id or "api" / "api:<agentId>"${agents.length ? ` (available: ${agents.join(', ')})` : ''}.` },
+          agent: { type: 'string', ...(agents.length ? { enum: agents } : {}), description: 'Delegation target id. Call models to see the targets currently enabled in this session.' },
           prompt: { type: 'string', description: 'The whole task, self-contained.' },
           title: { type: 'string', description: 'Short title shown to the user.' },
           model: { type: 'string', description: "Model id (the models tool lists them). Omit for the agent's default." },
@@ -88,7 +88,7 @@ function buildTools(env = process.env) {
     models: {
       name: 'models',
       title: 'Models of an agent',
-      description: "The model ids and reasoning efforts each agent offers to the user's account, as its CLI reports them (API agents: their configured defaults and any ids their sessions reported). Use it when you need a model or effort other than the default.",
+      description: 'Without agent, list the targets enabled for delegation, including personas and saved profiles. With a target id, show its model and effort settings.',
       inputSchema: { type: 'object', properties: { agent: { type: 'string', ...(agents.length ? { enum: agents } : {}) } } },
       annotations: { readOnlyHint: true },
     },

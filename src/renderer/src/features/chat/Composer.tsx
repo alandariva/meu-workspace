@@ -380,7 +380,7 @@ export function Composer({ s }: { s: SessionState }) {
               heading="Modo de permissão"
               icon={s.meta.permissionMode === 'bypass' ? <ShieldAlert className="text-warn" /> : <ShieldCheck />}
               className={s.meta.permissionMode === 'bypass' ? 'text-warn hover:text-warn' : undefined}
-              options={PERMISSION_MODES.map((p) => ({ ...p, short: PERMISSION_SHORT[p.id] }))}
+              options={PERMISSION_MODES.filter((p) => !s.meta.delegation?.readOnly || p.id === 'plan').map((p) => ({ ...p, short: PERMISSION_SHORT[p.id] }))}
               onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
             />
             {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}

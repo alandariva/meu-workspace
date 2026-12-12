@@ -1,4 +1,5 @@
 'use strict';
+const { cleanSelection } = require('./delegation-targets');
 // Owns sessions: creates provider adapters, persists metadata and transcripts,
 // writes every raw protocol line to a per-session log file, and forwards the
 // normalized event stream to the renderer in small batches.
@@ -117,7 +118,7 @@ class SessionManager {
 
   // internal.id: the id to use (the orchestrator names a worker's worktree branch after it before
   // the session exists). Kept out of the first argument, which comes from the renderer.
-  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId, toolMode: askedMode, worktree, delegation }, internal = {}) {
+  create({ provider, cwd, model, effort, permissionMode, title, remoteControl, agentId, toolMode: askedMode, worktree, delegation, delegationTargets }, internal = {}) {
     if (!this.providerClasses[provider]) throw new Error(`Provedor desconhecido: ${provider}`);
     let agent = null;
     if (provider === 'api') {
@@ -139,6 +140,7 @@ class SessionManager {
       ...(worktree ? { worktree } : {}),
       // A worker started by another agent (orchestrator.js): its link to the coordinator.
       ...(delegation ? { delegation } : {}),
+      ...(delegationTargets && !delegation ? { delegationTargets: cleanSelection(delegationTargets) } : {}),
     };
     this.metas.set(id, meta);
     this.writeData(id, { meta, snapshot: null });
@@ -156,6 +158,7 @@ class SessionManager {
     const meta = {
       id, provider: desc.provider, cwd: desc.cwd, title: (desc.title || 'Sessão importada').slice(0, 100),
       model: options.model || 'default', effort: options.effort || 'default', permissionMode: options.permissionMode || 'ask',
+      delegationTargets: cleanSelection(options.delegationTargets ?? { personas: 'all' }),
       ...(toolModes.isMode(options.toolMode) ? { toolMode: options.toolMode } : {}),
       ...(desc.provider === 'claude' && options.remoteControl ? { remoteControl: true } : {}),
       nativeId: desc.nativeId, forkOnResume: !!desc.fork,
@@ -509,8 +512,13 @@ class SessionManager {
   async update(id, patch) {
     const meta = this.metas.get(id);
     if (!meta) return null;
-    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl', 'toolMode', 'archivedAt'];
+    const allowed = ['title', 'model', 'effort', 'permissionMode', 'cwd', 'pinned', 'remoteControl', 'toolMode', 'archivedAt', 'delegationTargets'];
     const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => allowed.includes(k)));
+    if (meta.delegation?.readOnly) delete clean.permissionMode;
+    if ('delegationTargets' in clean) {
+      if (meta.delegation) delete clean.delegationTargets;
+      else clean.delegationTargets = cleanSelection(clean.delegationTargets);
+    }
     if ('toolMode' in clean && (!toolModes.adapterFor(meta.provider) || !toolModes.isMode(clean.toolMode))) delete clean.toolMode;
     // Archived (out of the sidebar, listed on the project page): when it was, or null to bring it back.
     if ('archivedAt' in clean && clean.archivedAt !== null && !(Number.isFinite(clean.archivedAt) && clean.archivedAt > 0)) delete clean.archivedAt;
@@ -518,7 +526,7 @@ class SessionManager {
     if (meta.archivedAt === null) delete meta.archivedAt;
     await this.writeMeta(id);
     // Archiving is the app's own business: the CLI never hears about it.
-    const { archivedAt: _archived, ...forProvider } = clean;
+    const { archivedAt: _archived, delegationTargets: _targets, ...forProvider } = clean;
     // A provider still starting was built from the old metadata: it gets the patch once ready.
     let p = this.providers.get(id);
     if (!p && this.starting?.has(id)) p = await this.starting.get(id).catch(() => null);

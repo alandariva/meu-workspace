@@ -1,9 +1,10 @@
 // Typed access to the preload bridge (src/main/preload.js). Every call rejects with the main
 // process error message on failure.
 import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, SkillItem, SkillOp, SkillPreviewItem, SkillScope, SkillSearchResult, SkillsLibraryConfig, SkillsLibraryStatus, SkillsPreflight, SkillsState, UpdatePreflight, UpdatesState, WsEvent } from './types';
-import type { CompactedResult, PlanningNote, PlanningNoteChange, PlanningTarget, SnapshotPatch, StorageCleanup, StorageKind, StoragePlan, StorageUsage } from './types';
+import type { CompactedResult, PlanningNote, PlanningNoteChange, PlanningTarget, ProviderModel, SnapshotPatch, StorageCleanup, StorageKind, StoragePlan, StorageUsage } from './types';
 
 export interface WorkspaceApi {
+  getProviderModels(provider: 'claude' | 'codex'): Promise<ProviderModel[]>;
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
   getSettings(): Promise<Settings>;
   setSettings(patch: Partial<Settings>): Promise<Settings>;
@@ -43,7 +44,7 @@ export interface WorkspaceApi {
   onSkillsState(cb: (s: SkillsState) => void): () => void;
 
   listSessions(): Promise<SessionMeta[]>;
-  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; toolMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string; worktree?: { branch: string; base?: string } }): Promise<SessionMeta>;
+  createSession(opts: { provider: string; cwd: string; model?: string; effort?: string; permissionMode?: string; toolMode?: string; title?: string; remoteControl?: boolean; addProject?: boolean; remember?: boolean; agentId?: string; worktree?: { branch: string; base?: string }; delegationTargets?: SessionMeta['delegationTargets'] }): Promise<SessionMeta>;
   loadSession(id: string): Promise<{ meta: SessionMeta; snapshot: any }>;
   startSession(id: string): Promise<boolean>;
   send(id: string, text: string, attachments?: Attachment[]): Promise<SessionMeta>;
@@ -88,7 +89,7 @@ export interface WorkspaceApi {
   moveProject(id: string, target: string, mode: 'move' | 'relink', opts?: { renameProject?: boolean }): Promise<ProjectMoveResult>;
   listHistory(projectId: string, force?: boolean): Promise<ExternalState>;
   importHistory(desc: ExternalSession & { fork?: boolean }): Promise<SessionMeta>;
-  transferHistory(id: string, provider: 'claude' | 'codex', options: Pick<SessionMeta, 'model' | 'effort' | 'permissionMode' | 'toolMode' | 'remoteControl'>): Promise<SessionMeta>;
+  transferHistory(id: string, provider: 'claude' | 'codex', options: Pick<SessionMeta, 'model' | 'effort' | 'permissionMode' | 'toolMode' | 'remoteControl' | 'delegationTargets'>): Promise<SessionMeta>;
 
   pickFolder(defaultPath?: string): Promise<string | null>;
   pickAttachments(defaultPath?: string): Promise<Attachment[]>;
@@ -125,6 +126,7 @@ export interface WorkspaceApi {
 
   // integrated terminal (node-pty in the main process)
   termCreate(opts: { cwd: string; cols: number; rows: number; shell?: string }): Promise<{ id: string; shell: string; pid: number; cwd: string }>;
+  termOpenLink(url: string): Promise<void>;
   termWrite(id: string, data: string): Promise<void>;
   termResize(id: string, cols: number, rows: number): Promise<void>;
   termKill(id: string): Promise<void>;

@@ -16,6 +16,7 @@ import type { CliId, GitWorktreeInfo, NewSessionPreset, PermissionMode, Provider
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DEFAULT_TARGETS, DelegationFields } from '@/features/delegation/DelegationFields';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -152,6 +153,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const [agentId, setAgentId] = useState(presetAgent);
   const [cwd, setCwdState] = useState(preset.cwd || settings.defaultCwd || '');
   const [useHistory, setUseHistory] = useState(true);
+  const [delegationTargets, setDelegationTargets] = useState(DEFAULT_TARGETS);
   const source = continuation?.source;
   const canTransfer = !!source?.nativeId &&
     ((source.provider === 'claude' && provider === 'codex') || (source.provider === 'codex' && provider === 'claude'));
@@ -227,11 +229,11 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     setError(null);
     try {
       if (transfer) {
-        await A.transferHistory(source.id, provider, { model, effort, permissionMode, toolMode, remoteControl });
+        await A.transferHistory(source.id, provider, { model, effort, permissionMode, toolMode, remoteControl, delegationTargets });
         return;
       }
       await A.createSession({
-        provider, cwd: folder, model, effort, permissionMode, addProject,
+        provider, cwd: folder, model, effort, permissionMode, addProject, delegationTargets,
         ...(toolModesFor(provider).length ? { toolMode } : {}),
         ...(provider === 'claude' ? { remoteControl } : {}),
         ...(provider === 'api' ? { agentId } : {}),
@@ -462,6 +464,12 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           </label>
         )}
         <ProfileWarnings provider={provider} model={model} toolMode={toolMode} remoteControl={remoteControl} />
+        {provider !== 'gemini' && settings.orchestration?.enabled !== false && (
+          <details className="rounded-md border border-border px-3 py-2">
+            <summary className="cursor-pointer text-xs font-medium">Delegação</summary>
+            <div className="pt-3"><DelegationFields value={delegationTargets} onChange={setDelegationTargets} /></div>
+          </details>
+        )}
         {permissionMode === 'bypass' && <BypassWarning />}
         {error && <div className="rounded-md border border-err/40 bg-err/10 px-2.5 py-2 text-xs break-words text-err">Erro: {error}</div>}
       </div>

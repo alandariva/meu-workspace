@@ -9,6 +9,7 @@ import { cssColor } from '@/theme/color';
 import { getTheme, subscribeTheme } from '@/theme/theme';
 import { currentTerminalContext, forgetTerminal, patchTerm, useTerms, type TermMeta } from './term-store';
 import { isTerminalPassthrough, matches } from '@/features/shortcuts/keymap';
+import { terminalLinkProvider } from './terminal-links';
 
 interface Inst {
   key: string;
@@ -118,6 +119,11 @@ async function pasteInto(term: Terminal) {
   try { const text = await navigator.clipboard.readText(); if (text) term.paste(text); } catch { /* ignore */ }
 }
 
+function openTerminalLink(event: MouseEvent, url: string) {
+  if (event.button !== 0 || !/^(https?|file):\/\//i.test(url)) return;
+  void window.api.termOpenLink(url).catch((error) => toast.error(error.message));
+}
+
 // ------------------------------------------------------------------ lifecycle
 export function newTerminal({ cwd, projectId } = currentTerminalContext()): string {
   const key = `t${++seq}`;
@@ -131,8 +137,10 @@ export function newTerminal({ cwd, projectId } = currentTerminalContext()): stri
     minimumContrastRatio: contrastRatio(),
     drawBoldTextInBrightColors: true,
     macOptionIsMeta: true,
+    linkHandler: { activate: openTerminalLink, allowNonHttpProtocols: true },
     ...(isWin ? { windowsPty: { backend: 'conpty' as const, ...(winBuild ? { buildNumber: winBuild } : {}) } } : {}),
   });
+  term.registerLinkProvider(terminalLinkProvider(term, openTerminalLink));
   const fit = new FitAddon();
   term.loadAddon(fit);
   const el = document.createElement('div');
