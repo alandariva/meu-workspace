@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('api', {
   send: (id, text, attachments) => call('session:send', id, text, attachments),
   steer: (id, text, attachments, messageId) => call('session:steer', id, text, attachments, messageId),
   interrupt: (id) => call('session:interrupt', id),
+  restartCodexTurn: (id, turnId, permissionMode) => call('session:restartCodexTurn', id, turnId, permissionMode),
   stopWorker: (id) => call('agents:stop', id),
   connectSessions: (from, to) => call('session:connect', from, to),
   disconnectSessions: (from, to) => call('session:disconnect', from, to),

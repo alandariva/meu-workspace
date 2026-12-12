@@ -22,13 +22,55 @@ function setup() {
   FakeProvider.reset();
   const events = [];
   const userData = fs.mkdtempSync(path.join(tmp, 'u-'));
-  const sm = new SessionManager({ userData, emit: (batch) => events.push(...batch), getCommandPath: () => null, providerClasses: { fake: FakeProvider, fakenosteer: FakeNoSteer } });
+  const sm = new SessionManager({ userData, emit: (batch) => events.push(...batch), getCommandPath: () => null, providerClasses: { fake: FakeProvider, fakenosteer: FakeNoSteer, codex: FakeProvider } });
   return { sm, events };
 }
 const kinds = (sm, events, id, kind) => { sm.flush(); return events.filter((e) => e.sessionId === id && e.kind === kind); };
 
 (async () => {
   console.log('entrega de mensagens do app às sessões');
+
+  await test('Codex restarts only the confirmed turn and waits for interruption before using the new mode', async () => {
+    const { sm, events } = setup();
+    const { id } = sm.create({ provider: 'codex', cwd: tmp, permissionMode: 'ask' });
+    await sm.send(id, 'trabalho do usuário');
+    const provider = FakeProvider.of(id);
+    await sm.update(id, { permissionMode: 'bypass' });
+    sm.metas.get(id).delegation = { status: 'running' };
+    const observedEnds = [];
+    sm.eventListener = (_id, event) => { if (event.kind === 'turn.end') observedEnds.push(event.turnId); };
+    const requests = [];
+    provider.interrupt = async (turnId) => { requests.push(turnId); };
+
+    assert.strictEqual(await sm.restartCodexTurn(id, 'outro-turno', 'bypass'), false);
+    assert.deepStrictEqual(requests, []);
+    const restart = sm.restartCodexTurn(id, 't1', 'bypass');
+    await tick();
+    assert.deepStrictEqual(requests, ['t1']);
+    assert.strictEqual(provider.turnId, 't1');
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 0);
+
+    provider.endTurn(null, { stopReason: 'interrupted' });
+    assert.strictEqual(await restart, true);
+    assert.strictEqual(provider.turnId, 't2');
+    assert.strictEqual(provider.meta.permissionMode, 'bypass');
+    assert.strictEqual(kinds(sm, events, id, 'user.external')[0].origin, 'permission-change');
+    assert.strictEqual(kinds(sm, events, id, 'turn.end')[0].turnId, 't1');
+    assert.deepStrictEqual(observedEnds, []);
+
+    provider.turnPermissionMode = 'bypass';
+    assert.strictEqual(await sm.restartCodexTurn(id, 't2', 'bypass'), false);
+    assert.deepStrictEqual(requests, ['t1']);
+    await sm.update(id, { permissionMode: 'plan' });
+    const completed = sm.restartCodexTurn(id, 't2', 'plan');
+    await tick();
+    provider.endTurn(null, { stopReason: 'completed' });
+    assert.strictEqual(await completed, false);
+    assert.strictEqual(provider.turnId, 't2');
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 1);
+    assert.deepStrictEqual(observedEnds, ['t2']);
+    await sm.disposeAll();
+  });
 
   await test('idle session: the message starts a turn (send) and shows as an agent message', async () => {
     const { sm, events } = setup();

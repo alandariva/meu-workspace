@@ -23,7 +23,7 @@ export function ConfirmDialog() {
           <AlertDialogDescription className="text-[12.5px] leading-relaxed whitespace-pre-line text-text-2">{shown?.text}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel size="sm" className="text-[12.5px]" onClick={() => answer(false)}>Cancelar</AlertDialogCancel>
+          <AlertDialogCancel size="sm" className="text-[12.5px]" onClick={() => answer(false)}>{shown?.cancelLabel || 'Cancelar'}</AlertDialogCancel>
           <AlertDialogAction size="sm" className="text-[12.5px]" variant={shown?.danger === false ? 'default' : 'destructive'} onClick={() => answer(true)}>
             {shown?.okLabel || 'Confirmar'}
           </AlertDialogAction>

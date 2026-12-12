@@ -349,7 +349,7 @@ export interface ConnectionMessage {
 }
 /** via: 'steer' = sent with Ctrl+Enter into a running turn; 'queue' = sent from the queue. */
 export interface UserItem {
-  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume' | 'agent' | 'connection';
+  type: 'user'; id: string; text: string; ts: number; v: number; origin?: 'remote' | 'cli' | 'auto-resume' | 'agent' | 'connection' | 'permission-change';
   /** The sending agent or the other participant in a connected-session exchange. */
   from?: AgentRef;
   connection?: ConnectionMessage;
@@ -418,7 +418,7 @@ export interface SessionState {
   blocks: Map<string, TextPart | ThinkingPart>;
   tools: Map<string, ToolPart>;
   current: AssistantItem | null;
-  turn: { id: string; startedAt: number; firstTokenAt: number | null; outChars: number; thinkingMs: number; tools: number; burst?: OutputBurst | null } | null;
+  turn: { id: string; startedAt: number; firstTokenAt: number | null; outChars: number; thinkingMs: number; tools: number; burst?: OutputBurst | null; permissionMode?: SessionMeta['permissionMode'] } | null;
   usage: { request: Usage | null; lastTurn: Usage | null; session: { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; costUsd: number | null; turns: number }; providerSession: Usage | null };
   context: ContextInfo | null;
   contextLive: { used: number; window?: number; ts: number; approximate?: boolean } | null;

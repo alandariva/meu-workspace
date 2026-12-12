@@ -941,8 +941,9 @@ class Orchestrator {
       case 'turn.start':
         w.text = '';
         w.blocks.clear();
+        this.clearWait(w);
         this.clearIdle(w);
-        if (d.status === 'starting') this.update(meta, { status: 'running' });
+        if (d.status === 'starting' || d.status === 'waiting') this.update(meta, { status: 'running' });
         // The user continued a worker stopped by the limit in its own chat: no automatic resume on top.
         if (d.status === 'limit' && d.resumeAt) this.cancelResume(meta, 'automatic resume canceled: the user continued the session');
         // A stop asked while the CLI was starting (halt): the run already ended as stopped.

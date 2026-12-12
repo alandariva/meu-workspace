@@ -27,11 +27,11 @@ export const active = (): SessionState | null => { const id = getApp().activeId;
 export const activeProject = () => { const st = getApp(); return st.projects.find((p) => p.id === st.activeProjectId) || null; };
 
 // ------------------------------------------------------------------ confirm dialog
-export function confirm(title: string, text: string, okLabel = 'Confirmar', danger = true): Promise<boolean> {
+export function confirm(title: string, text: string, okLabel = 'Confirmar', danger = true, cancelLabel?: string): Promise<boolean> {
   getApp().confirm?.resolve(false); // a newer question replaces a pending one: that one is a "no"
   return new Promise((resolve) => {
     const done = (ok: boolean) => { if (getApp().confirm?.resolve === done) setApp({ confirm: null }); resolve(ok); };
-    setApp({ confirm: { title, text, okLabel, danger, resolve: done } });
+    setApp({ confirm: { title, text, okLabel, cancelLabel, danger, resolve: done } });
   });
 }
 
@@ -761,9 +761,25 @@ export async function updateSession(patch: Partial<SessionMeta>) {
   const s = active();
   if (!s) return;
   if (patch.permissionMode === 'bypass' && !(await confirm('Desativar todas as confirmações?', 'No modo "Sem restrições" o agente roda comandos e edita arquivos sem pedir sua aprovação. Use apenas em pastas descartáveis.', 'Ativar mesmo assim'))) return;
+  const mode = patch.permissionMode;
+  const changingCodexMode = s.meta.provider === 'codex' && !!mode && mode !== s.meta.permissionMode;
+  if (changingCodexMode && s.turn) s.turn.permissionMode ??= s.meta.permissionMode;
   Object.assign(s.meta, patch);
   bumpSessions([s.meta.id]);
-  try { await api.updateSession(s.meta.id, patch); } catch (e: any) { toast.error(e.message); }
+  try {
+    await api.updateSession(s.meta.id, patch);
+    if (changingCodexMode && Q.isBusy(s) && s.turn?.permissionMode !== mode) {
+      const turnId = s.turn?.id;
+      const restart = await confirm(
+        'Aplicar o novo modo agora?',
+        'O turno atual do Codex continua com as permissões anteriores. Para aplicar o novo modo agora, o app interrompe esse turno e pede ao Codex para continuar de onde parou.',
+        'Interromper e continuar', true, 'Aplicar no próximo turno',
+      );
+      if (restart && Q.isBusy(s) && (!turnId || s.turn?.id === turnId) && s.meta.permissionMode === mode && s.turn?.permissionMode !== mode) {
+        await api.restartCodexTurn(s.meta.id, s.turn?.id, mode);
+      }
+    }
+  } catch (e: any) { toast.error(e.message); }
   refreshMetas();
 }
 

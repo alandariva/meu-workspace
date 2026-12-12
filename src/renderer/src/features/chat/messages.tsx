@@ -137,7 +137,7 @@ export function UserMessage() {
   }[item.delivery];
   const who = item.origin === 'remote'
     ? <span className="inline-flex items-center gap-1">Você, via Remote Control <RadioTower className="size-3 text-ok" /></span>
-    : item.origin === 'auto-resume' ? 'Retomada automática' : item.origin ? 'Mensagem externa' : 'Você';
+    : item.origin === 'auto-resume' || item.origin === 'permission-change' ? 'Retomada automática' : item.origin ? 'Mensagem externa' : 'Você';
   return (
     <MessagePrimitive.Root className={cn('group/msg mt-[18px] mb-1.5', look.root)}>
       <div className={cn('mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground', look.header)}>

@@ -51,6 +51,7 @@ export interface WorkspaceApi {
   /** Message for the running turn (native steer); see SessionManager.steer. */
   steer(id: string, text: string, attachments?: Attachment[], messageId?: string): Promise<{ mode: 'steered' | 'started' | 'unsupported'; awaitingDelivery?: boolean; meta: SessionMeta }>;
   interrupt(id: string): Promise<void>;
+  restartCodexTurn(id: string, turnId: string | undefined, permissionMode: SessionMeta['permissionMode']): Promise<boolean>;
   /** Stops a delegated agent (its coordinator is told it was stopped by the user); false if it was not running. */
   stopWorker(id: string): Promise<boolean>;
   connectSessions(from: string, to: string): Promise<void>;

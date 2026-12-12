@@ -409,7 +409,8 @@ class CodexProvider extends BaseProvider {
     if (this.tm.needsRestart && this.alive()) await this.restartProcess();
     if (!this.alive() || !this.threadId) await this.start();
     this.busy = true;
-    const mode = MODES[this.meta.permissionMode] || MODES.ask;
+    this.turnPermissionMode = this.meta.permissionMode;
+    const mode = MODES[this.turnPermissionMode] || MODES.ask;
     this.status('running', 'Enviando mensagem…');
     const params = {
       threadId: this.threadId,
@@ -428,6 +429,7 @@ class CodexProvider extends BaseProvider {
       this.turnId = res.turn?.id || this.turnId;
     } catch (e) {
       this.busy = false;
+      this.turnPermissionMode = null;
       this.event('notice', { level: 'error', text: `turn/start falhou: ${e.message}` });
       this.event('turn.end', { isError: true, error: e.message });
       this.status('ready', 'Pronto');
@@ -464,10 +466,16 @@ class CodexProvider extends BaseProvider {
     }
   }
 
-  async interrupt() {
+  async interrupt(expectedTurnId) {
     if (!this.alive() || !this.turnId) return;
+    if (expectedTurnId && (!this.busy || this.turnId !== expectedTurnId)) return;
     this.status('running', 'Interrompendo…');
-    try { await this.rpc('turn/interrupt', { threadId: this.threadId, turnId: this.turnId }, 15000); } catch (e) { this.log('warn', `interrupt: ${e.message}`); }
+    try {
+      await this.rpc('turn/interrupt', { threadId: this.threadId, turnId: this.turnId }, 15000);
+    } catch (e) {
+      this.log('warn', `interrupt: ${e.message}`);
+      if (expectedTurnId) throw e;
+    }
   }
 
   async update(patch) {
@@ -999,12 +1007,13 @@ class CodexProvider extends BaseProvider {
         this.turnId = p.turn?.id;
         this.busy = true;
         this.gotOutput = false;
-        this.event('turn.start', { turnId: this.turnId });
+        this.event('turn.start', { turnId: this.turnId, permissionMode: this.turnPermissionMode });
         this.status('running', 'Aguardando resposta do modelo…');
         return;
       case 'turn/completed': {
         const t = p.turn || {};
         this.busy = false;
+        this.turnPermissionMode = null;
         for (const cell of [...this.tm.cells.values()]) this.closeCell(cell, { first: t.status === 'interrupted' ? 'Interrompida com o turno.' : '', interrupted: t.status === 'interrupted' });
         if (!this.tm.rawEvents) this.readRolloutToolMode(false);
         const limitHit = t.status === 'failed' && (codexIsUsageLimit(t.error?.codexErrorInfo) || this.turnLimitHit);

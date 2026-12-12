@@ -158,6 +158,8 @@ export function Composer({ s }: { s: SessionState }) {
   const hasContent = !!text.trim() || atts.length > 0;
   // Busy agent (a turn running or about to start): composer.send queues, composer.steer redirects the turn.
   const busy = isBusy(s);
+  const runningPermissionMode = s.turn?.permissionMode;
+  const permissionModePending = s.meta.provider === 'codex' && runningPermissionMode && runningPermissionMode !== s.meta.permissionMode;
   const steer = A.canSteer(s);
   const sendKey = useShortcutLabel('composer.send');
   const steerKey = useShortcutLabel('composer.steer');
@@ -400,11 +402,14 @@ export function Composer({ s }: { s: SessionState }) {
             <BarSelect
               value={s.meta.permissionMode}
               heading="Modo de permissão"
+              title={permissionModePending ? `Este turno usa ${PERMISSION_SHORT[runningPermissionMode]}. O modo selecionado vale a partir do próximo turno.` : undefined}
               icon={s.meta.permissionMode === 'bypass' ? <ShieldAlert className="text-warn" /> : <ShieldCheck />}
               className={s.meta.permissionMode === 'bypass' ? 'text-warn hover:text-warn' : undefined}
               options={PERMISSION_MODES.filter((p) => !s.meta.delegation?.readOnly || p.id === 'plan').map((p) => ({ ...p, short: PERMISSION_SHORT[p.id] }))}
               onChange={(v) => { void A.updateSession({ permissionMode: v as SessionState['meta']['permissionMode'] }); }}
-            />
+            >
+              {permissionModePending && <span className="shrink-0 text-warn">· próximo turno</span>}
+            </BarSelect>
             {TOOL_MODE_PROVIDERS.has(provider) ? <ToolModeSelect s={s} /> : null}
             </>}
           </div>

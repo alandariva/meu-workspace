@@ -17,7 +17,7 @@ export type DrawerTab = 'raw' | 'logs' | 'terminal';
 
 export type SettingsSection = 'appearance' | 'conversation' | 'agents' | 'shortcuts' | 'storage';
 
-export interface ConfirmRequest { title: string; text: string; okLabel: string; danger?: boolean; resolve: (ok: boolean) => void }
+export interface ConfirmRequest { title: string; text: string; okLabel: string; cancelLabel?: string; danger?: boolean; resolve: (ok: boolean) => void }
 
 export interface AppState {
   ready: boolean;

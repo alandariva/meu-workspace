@@ -443,6 +443,7 @@ function registerIpc() {
   handle('session:send', (id, text, files) => sessions.send(id, text, files));
   handle('session:steer', (id, text, files, messageId) => sessions.steer(id, text, files, messageId));
   handle('session:interrupt', (id) => sessions.interrupt(id));
+  handle('session:restartCodexTurn', (id, turnId, permissionMode) => sessions.restartCodexTurn(id, turnId, permissionMode));
   handle('agents:stop', (id) => orchestrator.userStop(id));
   handle('session:connect', (from, to) => connections.connect(from, to));
   handle('session:disconnect', (from, to) => connections.disconnect(from, to));

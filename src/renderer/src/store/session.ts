@@ -412,7 +412,7 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
     }
     case 'turn.start':
       s.awaitingTurn = false;
-      s.turn = { id: ev.turnId, startedAt: ev.ts, firstTokenAt: null, outChars: 0, thinkingMs: 0, tools: 0 };
+      s.turn = { id: ev.turnId, startedAt: ev.ts, firstTokenAt: null, outChars: 0, thinkingMs: 0, tools: 0, permissionMode: ev.permissionMode };
       s.turnAcc = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
       s.suggestion = null;
       tl(s, ev, '▶', 'Turno iniciado');
@@ -692,7 +692,8 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       if (ev.origin === 'agent' && ev.from) item.from = { sessionId: ev.from.sessionId ?? null, title: String(ev.from.title || ''), provider: ev.from.provider ?? null };
       s.items.push(item);
       s.current = null;
-      tl(s, ev, ev.origin === 'agent' ? '🤝' : '📡', ev.origin === 'remote' ? 'Mensagem via Remote Control' : ev.origin === 'agent' ? `Mensagem do agente ${item.from?.title || ''}`.trim() : 'Mensagem externa');
+      if (ev.origin === 'permission-change') tl(s, ev, '▶', 'Retomada com o novo modo de permissão');
+      else tl(s, ev, ev.origin === 'agent' ? '🤝' : '📡', ev.origin === 'remote' ? 'Mensagem via Remote Control' : ev.origin === 'agent' ? `Mensagem do agente ${item.from?.title || ''}`.trim() : 'Mensagem externa');
       return;
     }
     case 'connection.message': {

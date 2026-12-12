@@ -12,6 +12,7 @@ const { cleanSelection } = require('./delegation-targets');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { on } = require('events');
 const { ClaudeProvider } = require('./providers/claude');
 const { CodexProvider } = require('./providers/codex');
 const { GeminiProvider } = require('./providers/gemini');
@@ -57,6 +58,7 @@ class SessionManager {
     // (deliveries dropped by stop()) and 'ui.resolved' (an ask_user answered).
     this.eventListener = null;
     this.chains = new Map(); // session id -> tail of its message queue (serial())
+    this.permissionRestarts = new Map(); // session id -> Codex turn being replaced
     this.held = new Map(); // session id -> deliveries waiting for the running turn to end
     this.getSettings = getSettings || (() => ({}));
     this.metas = new Map();
@@ -307,7 +309,10 @@ class SessionManager {
       // A failed write must not take the event stream down; the next change tries again.
       if (dirty) void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
     }
-    this.observe(id, ev);
+    const restart = this.permissionRestarts.get(id);
+    // A delegated run ends only if replacing its interrupted turn fails.
+    if (restart && meta?.delegation && ev.kind === 'turn.end' && ev.turnId === restart.turnId && ev.stopReason === 'interrupted') restart.workerEnd = ev;
+    else this.observe(id, ev);
     // Deliveries held while the turn ran go out now, after the provider has finished the turn
     // (it still updates its state right after emitting turn.end).
     if (ev.kind === 'turn.end' && this.held.has(id)) setTimeout(() => this.flushHeld(id), 0);
@@ -538,9 +543,49 @@ class SessionManager {
   }
 
   async interrupt(id) {
+    const restart = this.permissionRestarts.get(id);
+    if (restart) restart.canceled = true;
     this.observe(id, { kind: 'interrupt.requested', ts: Date.now() });
     const p = this.providers.get(id);
     if (p) await p.interrupt();
+  }
+
+  restartCodexTurn(id, turnId, permissionMode) {
+    return this.serial(id, async () => {
+      const meta = this.metas.get(id);
+      const provider = this.providers.get(id);
+      if (meta?.provider !== 'codex' || meta.permissionMode !== permissionMode || this.closing.has(id)) return false;
+      if (!provider?.busy || !provider.turnId || (turnId && provider.turnId !== turnId)) return false;
+      if (provider.turnPermissionMode === permissionMode) return false;
+      const target = provider.turnId;
+      const restart = { turnId: target, canceled: false, workerEnd: null };
+      this.permissionRestarts.set(id, restart);
+      const controller = new AbortController();
+      const timeout = AbortSignal.timeout(30000);
+      const signal = AbortSignal.any([controller.signal, timeout]);
+      const ended = (async () => {
+        for await (const [event] of on(provider, 'event', { signal })) {
+          if (event.kind === 'turn.end' && event.turnId === target) return event;
+        }
+      })();
+      try {
+        const [turn] = await Promise.all([ended, provider.interrupt(target)]);
+        if (turn.stopReason !== 'interrupted' || provider.busy || restart.canceled) return false;
+        if (this.providers.get(id) !== provider || this.closing.has(id) || meta.permissionMode !== permissionMode) return false;
+        const text = 'Continue de onde parou no turno anterior, aproveitando o que já foi feito.';
+        this.emitEvent(id, { kind: 'user.external', text, origin: 'permission-change' });
+        await provider.send(text);
+        restart.workerEnd = null;
+        return true;
+      } catch (error) {
+        if (timeout.aborted && error.name === 'AbortError') throw new Error('O Codex não confirmou a interrupção do turno a tempo.');
+        throw error;
+      } finally {
+        controller.abort();
+        this.permissionRestarts.delete(id);
+        if (restart.workerEnd) this.observe(id, restart.workerEnd);
+      }
+    });
   }
 
   /** The user's answer to a manual session's pending message (providers/manual.js). */
