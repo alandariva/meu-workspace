@@ -4,9 +4,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
-import { ExternalLink, FileWarning, FolderOpen, Loader2, RotateCw, Save } from 'lucide-react';
+import { Code2, ExternalLink, Eye, FileWarning, FolderOpen, Loader2, RotateCw, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ZoomableImage } from '@/features/files/ZoomableImage';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { isMarkdownFile } from '@/lib/md-preview.js';
+import { MarkdownPreview } from './MarkdownPreview';
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
 import { getApp, useApp } from '@/store/app-store';
@@ -37,6 +40,21 @@ const useRegistry = () => useSyncExternalStore(subscribe, () => version);
 
 let currentEditor: monaco.editor.IStandaloneCodeEditor | null = null;
 
+// ------------------------------------------------------------------ Markdown: code or preview
+type MdMode = 'code' | 'preview';
+const MD_MODE_KEY = 'mw.editor.mdMode';
+// The last choice holds for every .md; a link to a line shows that file as code without changing it.
+let mdMode: MdMode = (() => { try { return localStorage.getItem(MD_MODE_KEY) === 'preview' ? 'preview' : 'code'; } catch { return 'code'; } })();
+const forcedCode = new Set<string>();
+const modeOf = (path: string): MdMode => (forcedCode.has(path) ? 'code' : mdMode);
+
+function setMdMode(path: string, mode: MdMode) {
+  forcedCode.delete(path);
+  mdMode = mode;
+  try { localStorage.setItem(MD_MODE_KEY, mode); } catch { /* private mode */ }
+  bump();
+}
+
 const isWin = /windows/i.test(navigator.userAgent);
 const norm = (p: string) => (isWin ? p.replace(/\//g, '\\').toLowerCase() : p);
 const isAbsolute = (p: string) => /^([a-zA-Z]:[\\/]|[\\/])/.test(p);
@@ -53,6 +71,7 @@ function disposeEntry(path: string) {
   const e = entries.get(path);
   if (!e) return;
   entries.delete(path);
+  forcedCode.delete(path);
   if (e.kind === 'text') { e.sub.dispose(); e.model.dispose(); }
   if (e.kind === 'image') URL.revokeObjectURL(e.url);
 }
@@ -216,6 +235,8 @@ function ImageView({ entry }: { entry: ImageEntry }) {
 export default function MonacoPane({ path }: { path: string }) {
   const theme = useMonacoTheme();
   const saveTitle = useWithShortcut('Salvar', 'editor.save');
+  const codeTitle = useWithShortcut('Editar o texto', 'editor.preview');
+  const previewTitle = useWithShortcut('Visualizar formatado', 'editor.preview');
   useRegistry();
   const tabs = useApp((s) => s.tabs);
   const entry = entries.get(path);
@@ -231,12 +252,29 @@ export default function MonacoPane({ path }: { path: string }) {
   const [cursor, setCursor] = useState<{ line: number; col: number; sel: number } | null>(null);
   const saveRef = useRef(() => {});
   saveRef.current = () => { save(path); };
+  const markdown = entry?.kind === 'text' && isMarkdownFile(path);
+  const preview = markdown && modeOf(path) === 'preview';
+  const previewScroll = useRef<HTMLDivElement>(null);
+  /** False (the key goes on to its default) when the file has no preview. */
+  const toggleRef = useRef<() => boolean>(() => false);
+  toggleRef.current = () => {
+    if (!markdown) return false;
+    setMdMode(path, preview ? 'code' : 'preview');
+    return true;
+  };
+  // Coming back to the code: the editor was hidden, so it takes the focus again.
+  const wasPreview = useRef(preview);
+  useEffect(() => {
+    if (wasPreview.current && !preview) currentEditor?.focus();
+    wasPreview.current = preview;
+  }, [preview]);
 
   useEffect(() => { if (!entries.has(path)) load(path); }, [path]);
   // A link to "file:line" (chat): the line comes into view with the cursor on it.
   const editorLine = useApp((s) => s.editorLine);
   useEffect(() => {
     if (!editorLine || editorLine.path !== path || entry?.kind !== 'text') return;
+    if (isMarkdownFile(path) && modeOf(path) === 'preview') { forcedCode.add(path); bump(); }
     let tries = 0;
     let raf = 0;
     const go = () => {
@@ -258,7 +296,10 @@ export default function MonacoPane({ path }: { path: string }) {
   const onMount = useCallback((ed: monaco.editor.IStandaloneCodeEditor) => {
     currentEditor = ed;
     // editor.save (Ctrl+S by default) runs before Monaco's own keybindings, so the user's chord wins.
-    ed.onKeyDown((ev) => { if (matches('editor.save', ev.browserEvent)) { ev.preventDefault(); ev.stopPropagation(); saveRef.current(); } });
+    ed.onKeyDown((ev) => {
+      if (matches('editor.save', ev.browserEvent)) { ev.preventDefault(); ev.stopPropagation(); saveRef.current(); }
+      else if (matches('editor.preview', ev.browserEvent) && toggleRef.current()) { ev.preventDefault(); ev.stopPropagation(); }
+    });
     const upd = () => {
       const pos = ed.getPosition();
       const sel = ed.getSelection();
@@ -277,7 +318,9 @@ export default function MonacoPane({ path }: { path: string }) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (!e.defaultPrevented && matches('editor.save', e)) { e.preventDefault(); saveRef.current(); }
+    if (e.defaultPrevented) return;
+    if (matches('editor.save', e)) { e.preventDefault(); saveRef.current(); }
+    else if (matches('editor.preview', e) && toggleRef.current()) e.preventDefault();
   };
 
   const lang = entry?.kind === 'text' ? entry.model.getLanguageId() : null;
@@ -292,10 +335,17 @@ export default function MonacoPane({ path }: { path: string }) {
         </span>
         {dirty && <span className="shrink-0 text-warn" title="Alterações não salvas">● não salvo</span>}
         <span className="flex-1" />
-        {entry?.kind === 'text' && cursor && (
+        {entry?.kind === 'text' && cursor && !preview && (
           <span className="shrink-0 tabular-nums text-faint">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selecionados)` : ''}</span>
         )}
         {lang && <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-text-2" title={`Linguagem: ${lang}`}>{LANGUAGE_LABEL[lang] || lang}</span>}
+        {markdown && (
+          <ToggleGroup type="single" variant="outline" value={preview ? 'preview' : 'code'} aria-label="Modo do arquivo" className="shrink-0"
+            onValueChange={(v) => { if (v) setMdMode(path, v as MdMode); }}>
+            <ToggleGroupItem value="code" title={codeTitle} className="h-6 gap-1 px-2 text-xs"><Code2 className="size-3.5" /> Código</ToggleGroupItem>
+            <ToggleGroupItem value="preview" title={previewTitle} className="h-6 gap-1 px-2 text-xs"><Eye className="size-3.5" /> Visualizar</ToggleGroupItem>
+          </ToggleGroup>
+        )}
         {entry?.kind === 'text' && (
           <Button variant="ghost" size="xs" onClick={reload} title="Descarta o buffer e lê o arquivo de novo">
             <RotateCw /> Recarregar do disco
@@ -338,8 +388,13 @@ export default function MonacoPane({ path }: { path: string }) {
             </div>
           </div>
         )}
+        {preview && entry?.kind === 'text' && (
+          <div className="absolute inset-0 z-10">
+            <MarkdownPreview key={path} path={path} model={entry.model} scrollRef={previewScroll} />
+          </div>
+        )}
         {/* The editor stays mounted while a binary/too-large tab is shown, so models keep their view state. */}
-        <div className={cn('absolute inset-0', entry?.kind !== 'text' && 'invisible')}>
+        <div className={cn('absolute inset-0', (entry?.kind !== 'text' || preview) && 'invisible')}>
           {shownUri && (
             <Editor
               path={shownUri}

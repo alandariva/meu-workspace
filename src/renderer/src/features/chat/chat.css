@@ -79,3 +79,21 @@
   0%, 45% { box-shadow: 0 0 0 2px var(--info); }
   100% { box-shadow: 0 0 0 2px transparent; }
 }
+
+/* A .md file read as a document (features/editor/MarkdownPreview.tsx). */
+.mw-doc { max-width: 860px; margin: 0 auto; padding: 28px 32px 64px; font-size: 15px; line-height: 1.7; user-select: text; }
+.mw-doc h1, .mw-doc h2, .mw-doc h3, .mw-doc h4, .mw-doc h5, .mw-doc h6 { margin: 1.5em 0 .6em; font-weight: 600; color: var(--foreground); }
+.mw-doc h1 { font-size: 1.9em; }
+.mw-doc h2 { font-size: 1.45em; }
+.mw-doc h3 { font-size: 1.18em; }
+.mw-doc h1, .mw-doc h2 { padding-bottom: .3em; border-bottom: 1px solid var(--border); }
+.mw-doc p, .mw-doc ul, .mw-doc ol, .mw-doc blockquote { margin: .7em 0; }
+.mw-doc li > ul, .mw-doc li > ol { margin: .15em 0; }
+.mw-doc hr { margin: 1.8em 0; }
+.mw-doc img { display: inline-block; vertical-align: middle; }
+.mw-doc th, .mw-doc td { padding: 6px 12px; }
+.mw-doc .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.mw-doc-meta { margin: 0 0 1.5em; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); font-size: 12.5px; line-height: 1.5; }
+.mw-doc-meta > div { display: grid; grid-template-columns: minmax(80px, 160px) minmax(0, 1fr); gap: 12px; padding: 2px 0; }
+.mw-doc-meta dt { color: var(--muted-foreground); overflow-wrap: anywhere; }
+.mw-doc-meta dd { margin: 0; white-space: pre-wrap; }

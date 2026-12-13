@@ -7,6 +7,7 @@ import { Copy, ExternalLink, FileCode2, FileImage, FilePlus2, FolderOpen, Folder
 import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
 import { splitLocation } from '@/lib/file-refs.js';
+import { isRemotePath } from '@/lib/md-preview.js';
 import { folderKey, inFolder } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { sessions, useApp, type AppState } from '@/store/app-store';
@@ -135,15 +136,23 @@ export function useLocated(p: string | null, base: string | null): Located | und
 /** Set inside a markdown link: a path in inline code there must not become a second link. */
 export const InLinkContext = createContext(false);
 
+/** Set inside a document (the .md preview): its folder, where its relative paths start. */
+export const FileBaseContext = createContext<string | null>(null);
+
 /**
  * A path written in the chat ("src/a.ts:12", "C:\\x\\y.png", "./docs"): once it is found on disk
  * it is a link (click: file in the editor at the line / folder in "Arquivos"; right click: the
  * file menu). Until then, or when nothing is there, it shows as it was written.
  */
 export function FileRef({ raw, variant, className, children }: { raw: string; variant: 'code' | 'text'; className?: string; children: ReactNode }) {
-  const base = useApp(selectCurrentFolder);
-  const { path: p, line } = splitLocation(raw);
-  const loc = useLocated(p, base);
+  const folder = useApp(selectCurrentFolder);
+  const docFolder = useContext(FileBaseContext);
+  const { path: written, line } = splitLocation(raw);
+  const p = docFolder && isRemotePath(written) ? null : written;
+  const near = useLocated(p, docFolder ?? folder);
+  // Documents also name files from the project root ("src/main/main.js" in docs/x.md).
+  const far = useLocated(docFolder && near === null ? p : null, folder);
+  const loc = near || far;
   const inLink = useContext(InLinkContext);
   const plain = variant === 'code'
     ? <code className={cn('mw-inline-code', className)}>{children}</code>

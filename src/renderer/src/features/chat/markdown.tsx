@@ -22,7 +22,7 @@ const MermaidDiagram = lazy(() => import('./MermaidDiagram'));
 const MAX_VISUAL_SOURCE = 20_000;
 
 /** Keeps link targets that are local paths ("C:\\x\\a.ts", file:///…), which the default drops. */
-const urlTransform = (url: string) => (/^[A-Za-z]:[\\/]/.test(url) || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
+export const urlTransform = (url: string) => (/^[A-Za-z]:[\\/]/.test(url) || /^file:\/\//i.test(url) ? url : defaultUrlTransform(url));
 
 const decode = (s: string) => { try { return decodeURI(s); } catch { return s; } };
 
@@ -87,7 +87,7 @@ export const CodeBlock = memo(function CodeBlock({ language, code, node }: { lan
   );
 });
 
-function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutRef<'a'> & { node?: unknown }) {
+export function MdLink({ href, children, node: _node, ...rest }: ComponentPropsWithoutRef<'a'> & { node?: unknown }) {
   // a path found in plain text (remarkFileRefs) or a link to a local file: [x](src/a.ts:12)
   const marked = (rest as Record<string, unknown>)['data-mw-file'];
   if (typeof marked === 'string') return <FileRef raw={marked} variant="text">{children}</FileRef>;
@@ -225,7 +225,7 @@ function StandaloneCode({ className, children, node, ...rest }: ComponentPropsWi
   if (lang.toLowerCase() === 'mermaid') return <MermaidFence language={lang} code={String(children ?? '')} node={node} />;
   return <CodeBlock language={lang} code={String(children ?? '')} node={node} />;
 }
-const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre as any, code: StandaloneCode as any };
+export const STANDALONE_COMPONENTS: Components = { a: MdLink as any, pre: StandalonePre as any, code: StandaloneCode as any };
 const TEXT_ONLY_COMPONENTS: Components = { ...STANDALONE_COMPONENTS, img: ({ alt }) => <>{alt}</> };
 const INLINE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,[a-z0-9+/=\s]+$/i;
 const mobileUrlTransform: UrlTransform = (url, key, node) =>

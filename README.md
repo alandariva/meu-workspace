@@ -174,6 +174,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 
 **IDE**
 - Explorador de arquivos da pasta da sessão (aba **Arquivos** do painel da direita), editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
+- Arquivos `.md` têm os modos **Código** e **Visualizar** (botão na barra do editor ou `Ctrl+Shift+V`), com o documento formatado, inclusive o que ainda não foi salvo. Links e imagens valem a partir da pasta do arquivo, o frontmatter vira um bloco de propriedades e o HTML embutido não é exibido. O app lembra o último modo; um link para uma linha abre em Código.
 - Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
 - **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
 
@@ -204,6 +205,7 @@ Para mexer nas cores:
 | ``Ctrl+` `` | terminal |
 | `Ctrl+B` / `Ctrl+I` | esconder barra lateral / painel da direita |
 | `Ctrl+S` / `Ctrl+W` | salvar / fechar arquivo |
+| `Ctrl+Shift+V` | num `.md`, alternar entre código e visualização |
 
 ## Modos de permissão
 

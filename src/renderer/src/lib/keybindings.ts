@@ -62,6 +62,8 @@ export const COMMANDS: readonly CommandDef[] = [
     description: 'Na aba do chat, com nenhuma janela aberta por cima.' },
 
   { id: 'editor.save', label: 'Salvar', category: 'editor', scope: 'editor', defaults: ['Ctrl+S'] },
+  { id: 'editor.preview', label: 'Alternar entre código e visualização', category: 'editor', scope: 'editor', defaults: ['Ctrl+Shift+V'],
+    description: 'Em arquivos Markdown (.md).' },
 
   { id: 'terminal.copy', label: 'Copiar a seleção', category: 'terminal', scope: 'terminal', defaults: ['Ctrl+Shift+C'],
     description: 'Ctrl+C também copia quando há texto selecionado; sem seleção, ele vai para o shell.' },
