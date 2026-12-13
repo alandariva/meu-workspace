@@ -25,6 +25,19 @@ function test(name, fn) {
 
 const meta = (provider) => ({ id: 't', provider, cwd: process.cwd(), model: 'default', effort: 'default', permissionMode: 'ask' });
 
+console.log('Claude (interrupted turn)');
+{
+  const p = new ClaudeProvider(meta('claude'), {});
+  const events = [];
+  p.on('event', (e) => events.push(e));
+  p.onMessage({ type: 'result', subtype: 'error_during_execution', is_error: true, stop_reason: 'tool_use', terminal_reason: 'aborted_streaming' });
+  test('an interrupted turn ends as interrupted, not as an error', () => {
+    const end = kinds(events, 'turn.end')[0];
+    assert.deepStrictEqual([end.stopReason, end.isError, end.error], ['interrupted', false, null]);
+    assert.deepStrictEqual(kinds(events, 'notice').map((e) => [e.level, e.text]), [['warn', 'Turno interrompido.']]);
+  });
+}
+
 console.log('Claude (tool turn)');
 {
   const p = new ClaudeProvider(meta('claude'), {});

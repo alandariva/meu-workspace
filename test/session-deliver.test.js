@@ -174,6 +174,22 @@ const kinds = (sm, events, id, kind) => { sm.flush(); return events.filter((e) =
     await sm.disposeAll();
   });
 
+  await test('a forked import stops forking once the copy exists, even if another event comes before its id', async () => {
+    const { sm } = setup();
+    const { id } = sm.createImported({ provider: 'fake', cwd: tmp, nativeId: 'original', fork: true }, { items: [] });
+    await sm.send(id, 'oi');
+    const p = FakeProvider.of(id);
+    // Claude Code's order on system/init: the provider takes the copy's id, then reports the
+    // tool mode, and only then the info event with the id.
+    p.meta.forkOnResume = false;
+    p.meta.nativeId = 'copia';
+    p.event('toolmode', {});
+    p.event('info', { nativeId: 'copia' });
+    const meta = sm.metas.get(id);
+    assert.deepStrictEqual([meta.nativeId, meta.forkOnResume, meta.forkedFrom], ['copia', false, 'original']);
+    await sm.disposeAll();
+  });
+
   await test('unknown session or empty text is refused', async () => {
     const { sm } = setup();
     await assert.rejects(sm.deliver('nope', 'x'), /não encontrada/);

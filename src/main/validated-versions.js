@@ -7,7 +7,7 @@
 // inspetor, modo de execução de ferramentas). Nenhum outro lugar do código deve fixar número de
 // versão: use `VALIDATED` / `checkVersion()` daqui.
 //
-// Ao validar uma versão nova:
+// Ao validar uma versão nova, use a skill .claude/skills/validar-clis (sondagens com os CLIs reais):
 //   1. rode `npm run check` e teste no app real (veja "Testes e depuração" no README);
 //   2. reconfira os itens de `covers` (principalmente os marcados como comportamento observado);
 //   3. atualize `version`, `validatedAt` e, se algo mudou, `covers` e o código correspondente.
@@ -16,30 +16,33 @@
 const VALIDATED = {
   claude: {
     name: 'Claude Code',
-    version: '2.1.336',
-    validatedAt: '2026-12-04',
+    version: '2.1.346',
+    validatedAt: '2026-12-13',
     covers: [
       'Protocolo: claude -p --input-format/--output-format stream-json, --include-partial-messages, control requests do SDK (initialize, interrupt, set_model, set_permission_mode, get_context_usage, get_usage, stop_task, mcp_status, remote_control), --permission-prompt-tool stdio (permitir e negar), --thinking-display summarized, --effort aplicado ao retomar, --fork-session',
-      'Mensagem de usuário escrita no stdin com um turno em andamento: o CLI a entrega ao modelo junto com o próximo resultado de ferramenta, no mesmo turno (um só result, sem interromper); base do "Enviar agora" (conferido na 2.1.337)',
+      'Turno interrompido: result error_during_execution (is_error) com terminal_reason "aborted_*"; o app o trata como interrompido, não como erro',
+      'Mensagem de usuário escrita no stdin com um turno em andamento: o CLI a entrega ao modelo junto com o próximo resultado de ferramenta, no mesmo turno (um só result, sem interromper); base do "Enviar agora"',
       'Remote Control: remote_control liga e desliga a sessão (session_url, bridge_session_id); system/bridge_state ready → connected',
       'Janela de contexto: get_context_usage pode dar maxTokens 400 mil (autocompactSource "experiment", limite de autocompactar em liberação gradual) enquanto result.modelUsage.contextWindow diz 1 milhão (o app mostra o do get_context_usage, relido após set_model); modelUsage é cumulativo por processo',
       'Mensagens do CLI: system/notification (key "code-mode-opt-in": por que a sessão não usa Code Mode) e system/informational (nível warning) aparecem como avisos na conversa',
       'Code Mode (experimental): pedido só por --settings {"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"|"0"}} em modo -p; ferramenta REPL; sem modo híbrido',
-      'Code Mode: modelos aceitos = 5.5+, Fable/Mythos 5.2+ (conferido: Haiku 5.5 e Fable 5.2 aceitos, Haiku 4.5 e Fable 5.1 recusados); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
-      'Code Mode: o REPL pode responder "(dispatched #N)" e rodar o script em segundo plano; o resultado chega depois num <event kind="repl-eval" eval="N" ms status> (resultado do Poll, attachment poll_events ou prompt novo; nonces podem ter - e _); a falha também vira um REPL virtual repl-error-* (isVirtual, model <synthetic>) que não é chamada do modelo; o REPL real também consta em hostHiddenToolUseIds',
-      'Code Mode: a sessão mantém o modo em que começou (retomar sessão de Code Mode sem ele falha; sessão direta continua direta)',
+      'Code Mode: modelos aceitos = 5.5+, Fable/Mythos 5.2+ (conferido: Haiku 5.5 e Opus 5.5 aceitos, Haiku 4.5 recusado; Fable não reconferido desde a validação anterior); chamadas internas chegam como tool_use sintéticos toolu_cc_*; transcript traz repl-mode, REPL (código) e ranByToolUseId',
+      'Code Mode: o REPL pode responder "(dispatched #N)" e rodar o script em segundo plano (visto no modo de permissão auto; no modo perguntar a chamada esperou o script); o resultado chega depois num <event kind="repl-eval" eval="N" ms status> (resultado do Poll, attachment poll_events ou prompt novo; nonces podem ter - e _); a falha também vira um REPL virtual repl-error-* (isVirtual, model <synthetic>) que não é chamada do modelo; o REPL real também consta em hostHiddenToolUseIds',
+      'Code Mode: sessão direta retomada com ele continua direta; sessão de Code Mode retomada sem ele NÃO falha mais: o CLI avisa (system/informational), passa para as ferramentas comuns e fica nelas. O app sempre retoma pedindo o modo em que a sessão começou',
       'Retomar por id (--resume) funciona a partir de outro cwd, mesmo com a pasta original renomeada ou apagada: o transcript continua em projects/<pasta antiga> e as linhas novas gravam o cwd novo (base de "Renomear ou mover pasta" do projeto)',
       'Transcript movido para projects/<pasta nova> (com a pasta <id>/) + linha {"type":"relocated","sessionId","relocatedCwd"}, como o próprio CLI faz ao trocar de pasta: --resume continua no arquivo movido e nada é recriado na pasta antiga (cli-relocate.js)',
     ],
   },
   codex: {
     name: 'Codex CLI',
-    version: '0.167.0',
-    validatedAt: '2026-12-03',
+    version: '0.177.4',
+    validatedAt: '2026-12-13',
     covers: [
       'Protocolo: codex app-server (JSON-RPC v2): initialize, thread/start|resume|fork, turn/start, turn/steer (expectedTurnId), turn/interrupt, model/list, account/*, mcpServerStatus/list, thread/backgroundTerminals/*',
       'turn/steer redireciona o turno em andamento sem cancelar',
       'Modo de execução: tool_mode do catálogo (models_cache.json); todos os modelos atuais são code_mode_only e as flags features.code_mode/code_mode_only não mudam isso',
+      'Ferramentas diretas além de exec/wait: list_agent_models (coordenação) e servidores MCP expostos direto, como o computer use (cua_repl), que fazem o modo observado ser "híbrido"',
+      'Resumo de raciocínio (summary: detailed): o catálogo tem default_reasoning_summary "none" e só parte dos itens de raciocínio vem com resumo',
       'experimentalRawEvents só é aceito em thread/start (additional_tools, células exec e saídas); thread/resume não emite itens brutos',
       'account/usage/read com threadId retorna threadUsage nulo numa conta ChatGPT Plus',
       'Histórico: thread/list + thread/turns/list (itemsView full)',

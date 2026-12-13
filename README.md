@@ -234,7 +234,7 @@ O que foi constatado nesta máquina:
 
 - **Codex.** Todos os modelos do catálogo atual declaram `tool_mode = code_mode_only`. Nos testes, nenhuma combinação das feature flags mudou as ferramentas expostas. Por isso, para esses modelos, Direto e Híbrido não aparecem, e o modo efetivo é sempre "Somente Code Mode". Para modelos que declarem outro `tool_mode`, as flags são aplicadas e o modo efetivo vem da observação.
 - **Codex: como o modo efetivo e o agrupamento são obtidos.** O modo efetivo vem das ferramentas que o modelo recebeu (`additional_tools`). As threads novas são abertas com `experimentalRawEvents`: cada célula `exec` (com o JavaScript) aparece como uma "Execução programática" que agrupa as chamadas feitas por ela. O app-server só aceita isso em `thread/start`. Numa thread retomada, o modo efetivo vem do arquivo de rollout e o agrupamento fica indisponível. Mudar o modo numa sessão existente reinicia o app-server e retoma a thread.
-- **Claude Code: o modo pertence à sessão.** Retomar uma sessão de Code Mode sem ele falha. Retomar uma sessão direta pedindo Code Mode mantém a sessão direta. Por isso, numa sessão que já começou, o seletor muda só a preferência para as próximas sessões, e o inspetor avisa.
+- **Claude Code: o modo pertence à sessão.** O app retoma uma sessão de Code Mode sempre com ele (sem isso o CLI a passa para as ferramentas comuns, sem volta). Retomar uma sessão direta pedindo Code Mode mantém a sessão direta. Por isso, numa sessão que já começou, o seletor muda só a preferência para as próximas sessões, e o inspetor avisa.
 - **Claude Code: como o modo efetivo e o agrupamento são obtidos.** O modo efetivo vem do registro `repl-mode` do transcript do CLI e das chamadas virtuais `toolu_cc_*`. O stream não mostra a chamada `REPL`. Ao vivo, as chamadas são agrupadas pela requisição do modelo que chamou o REPL. No fim do turno, o transcript dá o vínculo exato (`ranByToolUseId`), o código e a duração de cada execução.
 - **Claude Code: tentativas recusadas.** No Code Mode, o modelo às vezes tenta uma ferramenta direta e o CLI recusa ("Read is only available inside REPL"). Essas tentativas contam como chamadas diretas.
 - **API.** O modo é aplicado ao processo do pi pela extensão `codemode` (`@earendil-works/pi-codemode`), ligada pelo app ao iniciar o processo (`src/main/tool-modes/api.js`, `src/main/providers/api/pi-host.mjs`). O script JavaScript do modelo roda num sandbox QuickJS, sem `require`, sistema de arquivos ou rede, e só age por `await tools.<ferramenta>(...)`: as ferramentas da sessão, inclusive as dos servidores MCP (`tools.mcp__agents__status({})`). Cada chamada passa pelo mesmo controle de permissão das chamadas diretas e chega do pi com o id do script (`parentToolCallId`), então aparece como cartão filho da execução. O retorno do script é o que volta à conversa — o meio exploratório (loops, filtros) fica fora do contexto. Padrão: direto. Mudar o modo numa sessão reinicia o processo do pi, que retoma a conversa com as ferramentas do modo novo.
@@ -575,7 +575,7 @@ O app compara a versão instalada com a validada e mostra o resultado:
 - na sessão, como aviso, quando o CLI inicia com outra versão;
 - no modo de execução de ferramentas.
 
-Para validar uma versão nova:
+Para validar uma versão nova, peça a um agente para usar a skill [`validar-clis`](.claude/skills/validar-clis/SKILL.md), que traz sondagens com os CLIs de verdade. Em resumo:
 
 1. Rode `npm run check`.
 2. Teste no app real, com os flags `--profile` e `--script` descritos abaixo.

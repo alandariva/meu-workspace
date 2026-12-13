@@ -61,7 +61,7 @@ test('unknown model: only auto, nothing passed', () => {
   assert.deepStrictEqual(ids(codex.capabilities(null, 'auto')), ['auto']);
 });
 test('exposed tools classify the effective mode', () => {
-  const only = ['functions.exec', 'functions.wait', 'functions.request_user_input', 'clock.sleep', 'collaboration.spawn_agent'];
+  const only = ['functions.exec', 'functions.wait', 'functions.request_user_input', 'clock.sleep', 'collaboration.spawn_agent', 'functions.list_agent_models'];
   assert.strictEqual(codex.classifyExposure(only).mode, 'code_only');
   assert.strictEqual(codex.classifyExposure([...only, 'functions.exec_command']).mode, 'hybrid');
   assert.strictEqual(codex.classifyExposure(['functions.exec_command', 'functions.apply_patch']).mode, 'direct');

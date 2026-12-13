@@ -23,6 +23,8 @@ const { Orchestrator } = require('../src/main/orchestrator');
 const { detectAll } = require('../src/main/cli-detect');
 
 const SCENARIO_TIMEOUT_MS = 4 * 60 * 1000;
+// The Codex model for coordinator and worker; unset: the account's default.
+const CODEX_MODEL = process.env.MW_CODEX_MODEL || null;
 const t0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s]`, ...a);
 
@@ -122,7 +124,7 @@ async function scenario(name, det) {
     log('bridge', body.tool, 'from', tag(body.sessionId), JSON.stringify(body.args || {}).slice(0, 200));
     if (body.tool === 'delegate' && body.args) {
       if (body.args.agent === 'claude') body.args.model = 'haiku';
-      if (body.args.agent === 'codex') { delete body.args.model; body.args.effort = 'low'; }
+      if (body.args.agent === 'codex') { delete body.args.model; if (CODEX_MODEL) body.args.model = CODEX_MODEL; body.args.effort = 'low'; }
     }
     return onTool(body);
   };
@@ -134,7 +136,7 @@ async function scenario(name, det) {
     : `Use the agents MCP tool delegate with agent="${workerAgent}" and prompt="${task}". Then end your turn with the single word WAITING. Later a message starting with "[agent" will arrive: reply to it with exactly "FINAL: " followed by the full text of that message.`;
   const coord = sm.create(coordAgent === 'claude'
     ? { provider: 'claude', cwd, title: `Coordenador ${name}`, model: 'haiku' }
-    : { provider: 'codex', cwd, title: `Coordenador ${name}`, effort: 'low' });
+    : { provider: 'codex', cwd, title: `Coordenador ${name}`, effort: 'low', ...(CODEX_MODEL ? { model: CODEX_MODEL } : {}) });
   coordId = coord.id;
   log('host', `scenario ${name} | coordinator: ${coordAgent} | worker: ${workerAgent} | nonce: ${nonce}`);
   let result;

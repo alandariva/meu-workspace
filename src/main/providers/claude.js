@@ -95,7 +95,7 @@ class ClaudeProvider extends BaseProvider {
     if (this.meta.model && this.meta.model !== 'default') args.push('--model', this.meta.model);
     if (this.meta.effort && this.meta.effort !== 'default') args.push('--effort', this.meta.effort);
     // Code Mode can only be asked for through --settings in print mode. A resumed session keeps
-    // the mode it started in (the CLI refuses to resume a Code Mode session without it).
+    // the mode it started in (without it the CLI moves a Code Mode session to the ordinary tools).
     this.tm.launched = this.tm.sessionMode || this.tm.requested;
     const tmSettings = TM.settingsFor(this.tm.launched);
     if (tmSettings) args.push('--settings', JSON.stringify(tmSettings));
@@ -1318,12 +1318,16 @@ class ClaudeProvider extends BaseProvider {
       webSearches: u.server_tool_use?.web_search_requests || 0,
       modelUsage: m.modelUsage,
     });
+    // An interrupted turn comes back as error_during_execution, with terminal_reason aborted_*:
+    // the user stopped it, it did not fail (the same as Codex's 'interrupted').
+    const interrupted = /^aborted/.test(m.terminal_reason || '');
+    const failed = !!m.is_error && !interrupted;
     this.event('turn.end', {
       turnId: this.turnId,
       limitReached: this.limitReachedOf(m),
       durationMs: m.duration_ms, apiMs: m.duration_api_ms, ttftMs: m.ttft_ms,
-      costUsd: cost, numTurns: m.num_turns, stopReason: m.stop_reason || m.terminal_reason,
-      isError: !!m.is_error, error: m.is_error ? (m.result || m.subtype || m.api_error_status) : null,
+      costUsd: cost, numTurns: m.num_turns, stopReason: interrupted ? 'interrupted' : m.stop_reason || m.terminal_reason,
+      isError: failed, error: failed ? (m.result || m.subtype || m.api_error_status) : null,
       subtype: m.subtype, permissionDenials: m.permission_denials || [],
       // duration_ms is counted by the CLI; wallMs is what the user waited, prep included.
       wallMs: this.turnStartedAt ? Date.now() - this.turnStartedAt : undefined,
@@ -1334,7 +1338,8 @@ class ClaudeProvider extends BaseProvider {
     this.turnLimit = null;
     this.stopPrepWatch();
     this.pollMcp().catch(() => {});
-    if (m.is_error) this.event('notice', { level: 'error', text: `Turno terminou com erro: ${m.subtype}${m.result ? ' — ' + m.result : ''}` });
+    if (interrupted) this.event('notice', { level: 'warn', text: 'Turno interrompido.' });
+    if (failed) this.event('notice', { level: 'error', text: `Turno terminou com erro: ${m.subtype}${m.result ? ' — ' + m.result : ''}` });
     this.status('ready', 'Pronto');
     this.msgState.clear();
     this.blocks.clear();

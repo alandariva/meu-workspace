@@ -38,7 +38,7 @@ const MECHANISM = 'tool_mode do catálogo do modelo (models_cache.json) + featur
 const INTERACTION = new Set([
   'exec', 'wait', 'request_user_input', 'request_user_input_async', 'send_message_to_user_async',
   'send_user_message_async', 'sleep', 'followup_task', 'interrupt_agent', 'list_agents', 'send_message',
-  'spawn_agent', 'wait_agent',
+  'spawn_agent', 'wait_agent', 'list_agent_models',
 ]);
 
 function codexHome() {

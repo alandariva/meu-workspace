@@ -284,12 +284,6 @@ class SessionManager {
         this.background.delete(id);
       }
       let dirty = false;
-      if (ev.kind === 'info' && ev.nativeId && ev.nativeId !== meta.nativeId) {
-        // After a fork the CLI reports the copy's id: from now on resume the copy, not the original.
-        if (meta.forkOnResume) { meta.forkOnResume = false; meta.forkedFrom = meta.nativeId; }
-        meta.nativeId = ev.nativeId;
-        dirty = true;
-      }
       if (ev.kind === 'info' && ev.model && ev.model !== meta.resolvedModel) { meta.resolvedModel = ev.model; dirty = true; }
       if (ev.kind === 'turn.end') { meta.updatedAt = Date.now(); meta.turns = (meta.turns || 0) + 1; dirty = true; }
       // A manual session's message waiting for the user: kept so it can be answered after a restart.
@@ -305,7 +299,15 @@ class SessionManager {
       }
       // Per-session totals kept in the metadata so project pages can sum them without loading transcripts.
       if (ev.kind === 'usage' && ev.scope === 'turn' && typeof ev.costUsd === 'number') meta.costUsd = (meta.costUsd || 0) + ev.costUsd;
-      if (provider.meta.nativeId && provider.meta.nativeId !== meta.nativeId) { meta.nativeId = provider.meta.nativeId; dirty = true; }
+      // The id comes in an info event, but the provider may hold it already when another event
+      // arrives first (Claude emits the tool mode before the info): one place handles both.
+      const nativeId = (ev.kind === 'info' && ev.nativeId) || provider.meta.nativeId;
+      if (nativeId && nativeId !== meta.nativeId) {
+        // After a fork the CLI reports the copy's id: from now on resume the copy, not the original.
+        if (meta.forkOnResume) { meta.forkOnResume = false; meta.forkedFrom = meta.nativeId; }
+        meta.nativeId = nativeId;
+        dirty = true;
+      }
       // A failed write must not take the event stream down; the next change tries again.
       if (dirty) void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
     }

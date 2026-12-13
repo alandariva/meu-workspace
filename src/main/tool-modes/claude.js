@@ -19,9 +19,9 @@
 //    tool_use with an id `toolu_cc_*`, inside the assistant message of the request that made the
 //    REPL call. The CLI's transcript (<config>/projects/<cwd>/<id>.jsonl) has the real REPL call
 //    (its JavaScript), each virtual call's `ranByToolUseId`, and a `repl-mode` record.
-//  - The mode belongs to the session: resuming a Code Mode session without it fails ("This
-//    session was started in Code Mode (experimental), which is off in this run, so it can't be
-//    resumed"), and resuming a direct session with it keeps it direct.
+//  - The mode belongs to the session: a Code Mode session resumed without it moves to the
+//    ordinary tools for good (system/informational warning; older versions refused to resume),
+//    so the app always resumes it with Code Mode on. A direct session resumed with it stays direct.
 
 const fs = require('fs');
 const readline = require('readline');
