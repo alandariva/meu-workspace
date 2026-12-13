@@ -7,7 +7,7 @@
 // Projects and sessions with subagents start collapsed (toggle remembered by hand); a closed
 // header then carries a badge with how many subagents are running. One context menu serves all.
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Link2, Minus, Pin, PinOff, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, FolderPen, FileText, ExternalLink, FolderPlus, Inbox, Link2, Minus, Pin, PinOff, Pencil, Plus, Power, Trash2, MessageSquare, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
@@ -642,6 +642,7 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
       {delegatedChildCounts(getApp().metas).has(meta.id) && <ContextMenuItem className={itemCls} onSelect={() => A.toggleSession(meta.id)}>{resolveSessionOpen(meta.id, delegatedChildCounts(getApp().metas).get(meta.id)!.total, getApp().expandedSessions, getApp().collapsedSessions) ? <><ChevronsUpDown />Recolher subagentes</> : <><ChevronsDownUp />Expandir subagentes</>}</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.selectSession(meta.id); }}><MessageSquare />Abrir</ContextMenuItem>
+      <ContextMenuItem className={itemCls} onSelect={() => setApp({ renameSession: { id: meta.id } })}><Pencil />Renomear…</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'session', id: meta.id } })}><TriangleAlert />Notas da sessão</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
       {orphan && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}

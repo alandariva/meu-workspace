@@ -737,6 +737,16 @@ export async function archiveOlderThan(anchorMeta: Pick<SessionMeta, 'id' | 'upd
   return targets.length;
 }
 
+/** Renames any session of the list, open or not (the header's double click renames the active one). */
+export async function renameSession(id: string, title: string) {
+  const s = sessions.get(id);
+  if (s) s.meta.title = title;
+  setApp((st) => ({ metas: st.metas.map((m) => (m.id === id ? { ...m, title } : m)), listTick: st.listTick + 1 }));
+  if (s) bumpSessions([id]);
+  try { await api.updateSession(id, { title }); } catch (e: any) { toast.error(e.message); }
+  await refreshMetas();
+}
+
 export async function setArchived(id: string, archived: boolean, opts: { quiet?: boolean } = {}) {
   const archivedAt = archived ? Date.now() : null;
   const s = sessions.get(id);

@@ -8,6 +8,7 @@ import { ProviderDialog } from './ProviderDialog';
 import { ApiAgentDialog } from './ApiAgentDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import { MoveProjectDialog } from './MoveProjectDialog';
+import { RenameSessionDialog } from './RenameSessionDialog';
 import { SkillsDialog } from './SkillsDialog';
 import { NewFileDialog } from '@/features/files/NewFileDialog';
 import { PlanningNotesDialog } from '@/features/planning/PlanningNotes';
@@ -22,6 +23,7 @@ export function Dialogs() {
       <ProviderDialog />
       <ApiAgentDialog />
       <MoveProjectDialog />
+      <RenameSessionDialog />
       <SkillsDialog />
       <NewFileDialog />
       <ConfirmDialog />
