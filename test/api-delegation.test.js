@@ -33,7 +33,7 @@ function fakeSetup() {
   let orch = null;
   const agent = { id: 'ag1', name: 'Agente API', kind: 'anthropic', hasKey: true, model: 'claude-test' };
   const sm = new SessionManager({
-    userData: dir, emit: () => {}, getCommandPath: () => null,
+    userData: dir, emit: () => {}, getCommandPath: () => null, getSettings: () => settings,
     apiAgents: { get: () => agent, resolve: () => agent },
     providerClasses: { claude: FakeProvider, codex: FakeProvider, api: FakeProvider },
     agentsServerSpec: (id) => (orch ? orch.agentsServerSpec(id) : null),
@@ -106,6 +106,7 @@ async function fakeBridge() {
     await sm.ensureProvider(coord.id);
     const opts = FakeProvider.of(coord.id).options;
     assert.deepStrictEqual(opts.agentsServer.tools, ALL_TOOLS);
+    assert.strictEqual(opts.apiWebSearch, true);
     assert.strictEqual(opts.agent.id, 'ag1');
     assert.strictEqual(opts.agentDir, path.join(dir, 'pi', 'agent'));
     assert.strictEqual(opts.sessionDir, path.join(dir, 'pi', 'sessions', coord.id));
@@ -114,6 +115,14 @@ async function fakeBridge() {
     fs.writeFileSync(path.join(opts.sessionDir, 'x.jsonl'), '{}\n');
     await sm.remove(coord.id);
     assert.ok(!fs.existsSync(opts.sessionDir));
+    await sm.disposeAll();
+  });
+  await test('Free Search pode ser desligado nas sessões de API pelo perfil', async () => {
+    const { sm, settings } = fakeSetup();
+    settings.apiWebSearch = false;
+    const session = sm.create({ provider: 'api', cwd: tmp, title: 'API', agentId: 'ag1' });
+    await sm.ensureProvider(session.id);
+    assert.strictEqual(FakeProvider.of(session.id).options.apiWebSearch, false);
     await sm.disposeAll();
   });
 

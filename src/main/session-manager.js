@@ -237,7 +237,7 @@ class SessionManager {
         try { agentsServer = await this.agentsServerSpec(id); } catch { agentsServer = null; }
         const settings = this.getSettings() || {};
         const thumbOpt = this.thumbFor ? { makeThumb: this.thumbFor } : {};
-        // API sessions run on pi (providers/api): the same MCP servers as the CLIs, connected by pi.
+        // API sessions run on pi (providers/api), with their own MCP configuration.
         const extra = meta.provider === 'api'
           ? {
             ...thumbOpt,
@@ -245,6 +245,7 @@ class SessionManager {
             agentDir: path.join(this.piDir, 'agent'), sessionDir: this.apiSessionDir(id),
             legacyConversationFile: this.apiConversationFile(id),
             uiServer, kbServer, agentsServer,
+            apiWebSearch: settings.apiWebSearch !== false,
           }
           : { ...thumbOpt, commandPath: this.getCommandPath(meta.provider), uiServer, kbServer, agentsServer, mcpStartupWaitMs: settings.claudeMcpStartupWaitMs };
         provider = new Cls({ ...meta }, extra);

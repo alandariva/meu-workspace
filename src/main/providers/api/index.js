@@ -65,6 +65,7 @@ class ApiProvider extends BaseProvider {
    * options.agent: { id, name, kind, baseUrl, apiKey, model, systemPrompt } (key decrypted)
    * options.agentDir / options.sessionDir: pi's config folder (app-owned) and this session's folder
    * options.uiServer / kbServer / agentsServer: the app's MCP servers for this session, or null
+   * options.apiWebSearch: register Free Search MCP for this session
    */
   constructor(meta, options = {}) {
     super(meta, { ...options, commandPath: options.commandPath || process.execPath });
@@ -164,6 +165,7 @@ class ApiProvider extends BaseProvider {
       legacyConversationFile: this.options.legacyConversationFile,
       modelInfo: await this.modelInfo(model),
       uiServer: this.options.uiServer, kbServer: this.options.kbServer, agentsServer: this.options.agentsServer,
+      apiWebSearch: this.options.apiWebSearch,
       mcpStartupWaitMs: this.options.mcpStartupWaitMs,
     });
     this.status('starting', 'Iniciando o pi…');

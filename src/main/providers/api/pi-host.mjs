@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -46,6 +47,13 @@ delete process.env.MW_PI_CONFIG;
 if (!process.connected) fail('canal IPC de inicialização ausente');
 const [{ apiKey }] = await once(process, 'message');
 process.disconnect();
+
+const connectTimeout = 20_000;
+setGlobalDispatcher(new EnvHttpProxyAgent({
+  connectTimeout,
+  proxyTls: { timeout: connectTimeout },
+  requestTls: { timeout: connectTimeout },
+}));
 
 const piEntry = import.meta.resolve('@earendil-works/pi-coding-agent');
 // The SDK does not export this resolver. Use the same implementation as its write and edit tools.

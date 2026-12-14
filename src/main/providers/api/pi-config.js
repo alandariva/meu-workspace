@@ -100,8 +100,8 @@ function appendPrompt(agent, hint) {
   return parts.filter(Boolean).join('\n\n');
 }
 
-/** The app's MCP servers (workspace_ui, kb, agents) as pi mcpServers entries, and their pre-approved tools. */
-function mcpServers({ uiServer, kbServer, agentsServer }) {
+/** The API session's MCP servers and the app tools that are pre-approved. */
+function mcpServers({ uiServer, kbServer, agentsServer, apiWebSearch }) {
   const servers = {};
   const preapproved = [];
   const entry = (spec, timeout, description) => ({
@@ -118,6 +118,18 @@ function mcpServers({ uiServer, kbServer, agentsServer }) {
   if (agentsServer) {
     servers.agents = entry(agentsServer, 120, 'Delegate tasks to other agents and get their reports.');
     preapproved.push(...(agentsServer.tools || []).map((t) => `mcp__agents__${t}`));
+  }
+  if (apiWebSearch) {
+    servers.free_search = entry({
+      command: 'uvx',
+      args: ['free-search-mcp==0.18.2'],
+      env: {
+        SEARCH_MCP_TOOLS: 'search,fetch',
+        SEARCH_MCP_TRANSPORT: 'stdio',
+        SEARCH_MCP_PREWARM: 'false',
+        SEARCH_MCP_AGENT_BACKEND: 'off',
+      },
+    }, 120, 'Search the public web and read pages using Free Search MCP.');
   }
   return { servers, preapproved };
 }

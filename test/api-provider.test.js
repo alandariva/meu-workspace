@@ -85,6 +85,18 @@ const makeProvider = F.providerFactory(tmp, work);
     const auto = providerFor({ kind: 'anthropic', apiKey: 'k' }, 'claude-x', { contextWindow: 500000 });
     assert.deepStrictEqual(auto.config, {}, 'sem manual, o catálogo do pi não é sobrescrito');
   });
+  await test('Free Search entra como MCP direto e usa as permissões da sessão', () => {
+    const { config } = buildHostConfig({
+      agent: anthropicAgent, meta: { cwd: work }, modelId: 'claude-test',
+      toolMode: 'direct', apiWebSearch: true,
+    });
+    const server = config.mcpServers.free_search;
+    assert.strictEqual(server.command, 'uvx');
+    assert.deepStrictEqual(server.args, ['free-search-mcp==0.18.2']);
+    assert.strictEqual(server.exposure, 'direct');
+    assert.strictEqual(server.env.SEARCH_MCP_TOOLS, 'search,fetch');
+    assert.ok(!config.preapproved.some((name) => name.startsWith('mcp__free_search__')));
+  });
   await test('máx. de saída manual: declarado no mw-api, modelOverrides no oficial, 32k sem ele', () => {
     assert.strictEqual(providerFor(openaiAgent, 'muse-ember-1.1', {}).config.models[0].maxTokens, 32000);
     const mw = providerFor(openaiAgent, 'muse-ember-1.1', { maxTokens: 131072 });
