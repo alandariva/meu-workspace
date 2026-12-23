@@ -161,7 +161,7 @@ export function onEvents(batch: WsEvent[]) {
     if (ev.kind === 'permission') callUser(s, 'aprovação necessária', ev.title || ev.toolName);
     if (ev.kind === 'ui.request' && ev.tool === 'ask_user') callUser(s, 'esperando sua resposta', ev.title || 'Pergunta do agente');
     if (ev.kind === 'info' && ev.nativeId) s.meta.nativeId = ev.nativeId;
-    if (ev.kind === 'user.delivered' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
+    if (ev.kind === 'user.delivered' || ev.kind === 'user.dropped' || ev.kind === 'exit' || (ev.kind === 'status' && ev.state === 'stopped')) scheduleSave(ev.sessionId);
     if (ev.kind === 'connection.message') scheduleSave(ev.sessionId);
     if (ev.kind === 'subagent.update' && !s.turn) scheduleSave(ev.sessionId);
     if (ev.kind === 'delegation.update') { refreshMetasSoon(); listDirty = true; }

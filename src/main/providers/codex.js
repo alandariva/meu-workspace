@@ -16,6 +16,7 @@ const { imageGenerationResult } = require('../codex-generated-images');
 const TMC = require('../tool-modes/codex');
 const toolModes = require('../tool-modes');
 const { codexResetAt, codexIsUsageLimit } = require('../limit-reset');
+const { codexReading } = require('../token-ledger');
 
 function toolResultText(content) {
   if (!Array.isArray(content)) return typeof content === 'string' ? content : JSON.stringify(content ?? []);
@@ -73,6 +74,8 @@ function userInput(text, attachments) {
   return input;
 }
 
+const inputText = (input) => (input || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+
 function agentItemActivity(item, done) {
   let label;
   let detail;
@@ -106,6 +109,7 @@ class CodexProvider extends BaseProvider {
     this.agents = new Map();       // child thread ID -> observation state
     this.threadId = meta.nativeId || null;
     this.turnId = null;
+    this.steers = new Set();       // accepted steers not yet in the conversation
     this.contextWindow = null;
     this.rateLimits = null;
     this.backgroundTerminals = new Map();
@@ -298,6 +302,7 @@ class CodexProvider extends BaseProvider {
   }
 
   onExit(code) {
+    this.settleSteers(false);
     this.clearBackgroundPoll();
     this.agents.clear();
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('processo encerrado')); }
@@ -310,6 +315,7 @@ class CodexProvider extends BaseProvider {
   }
 
   async dispose() {
+    this.settleSteers(false);
     this.clearBackgroundPoll();
     await super.dispose();
   }
@@ -450,12 +456,19 @@ class CodexProvider extends BaseProvider {
       return { mode: 'started' };
     }
     const turnId = this.turnId;
+    // Accepted is not received: interrupting a turn that waits for an approval drops the input.
+    // It is in the conversation once its userMessage item shows up.
+    const input = userInput(text, attachments);
+    const waiting = { text: inputText(input) };
+    const consumed = new Promise((resolve) => { waiting.settle = resolve; });
+    this.steers.add(waiting);
     try {
-      const res = await this.rpc('turn/steer', { threadId: this.threadId, input: userInput(text, attachments), expectedTurnId: turnId });
+      const res = await this.rpc('turn/steer', { threadId: this.threadId, input, expectedTurnId: turnId });
       this.log('info', `turn/steer aceito (turno ${res?.turnId || turnId})`);
       this.status('running', 'Mensagem entregue ao turno em andamento…');
-      return { mode: 'steered', turnId: res?.turnId || turnId };
+      return { mode: 'steered', turnId: res?.turnId || turnId, consumed };
     } catch (e) {
+      this.steers.delete(waiting);
       if (!this.busy) { // the turn finished while the request was in flight
         this.log('info', `turn/steer recusado (${e.message}); o turno já terminou, iniciando um novo`);
         await this.send(text, attachments);
@@ -463,6 +476,16 @@ class CodexProvider extends BaseProvider {
       }
       this.log('warn', `turn/steer falhou: ${e.message}`);
       throw e;
+    }
+  }
+
+  /** Resolves the steer waiting for `text` (all of them without it) as received or not. */
+  settleSteers(received, text) {
+    for (const waiting of this.steers) {
+      if (text !== undefined && waiting.text !== text) continue;
+      this.steers.delete(waiting);
+      waiting.settle(received);
+      if (text !== undefined) return;
     }
   }
 
@@ -801,6 +824,7 @@ class CodexProvider extends BaseProvider {
       }
       case 'thread/tokenUsage/updated': {
         const { last, total, modelContextWindow } = p.tokenUsage || {};
+        this.event('counters', { key: id, total: codexReading(total), last: codexReading(last) });
         return this.updateAgent(id, {
           contextUsed: last?.totalTokens, contextWindow: modelContextWindow,
           totalTokens: total?.totalTokens, inputTokens: total?.inputTokens, outputTokens: total?.outputTokens,
@@ -1014,6 +1038,7 @@ class CodexProvider extends BaseProvider {
         const t = p.turn || {};
         this.busy = false;
         this.turnPermissionMode = null;
+        this.settleSteers(false);
         for (const cell of [...this.tm.cells.values()]) this.closeCell(cell, { first: t.status === 'interrupted' ? 'Interrompida com o turno.' : '', interrupted: t.status === 'interrupted' });
         if (!this.tm.rawEvents) this.readRolloutToolMode(false);
         const limitHit = t.status === 'failed' && (codexIsUsageLimit(t.error?.codexErrorInfo) || this.turnLimitHit);
@@ -1073,6 +1098,7 @@ class CodexProvider extends BaseProvider {
         const last = tu.last || {};
         const total = tu.total || {};
         if (tu.modelContextWindow) this.contextWindow = tu.modelContextWindow;
+        this.event('counters', { key: p.threadId || this.threadId || 'codex', total: codexReading(tu.total), last: codexReading(tu.last) });
         this.event('usage', {
           scope: 'request',
           input: last.inputTokens || 0, cacheRead: last.cachedInputTokens || 0, cacheWrite: last.cacheWriteInputTokens || 0,
@@ -1173,14 +1199,19 @@ class CodexProvider extends BaseProvider {
   }
 
   onItemStarted(item) {
+    const firstObservation = !this.items.has(item.id);
     this.items.set(item.id, item);
     if (item.type !== 'userMessage' && item.type !== 'hookPrompt') this.gotOutput = true;
     switch (item.type) {
       case 'userMessage':
+        this.settleSteers(true, inputText(item.content));
+        return;
       case 'hookPrompt':
         return;
       case 'agentMessage':
         this.event('block.start', { blockId: item.id, blockType: 'text', label: item.phase === 'commentary' ? 'comentário' : null });
+        // A client joining mid-turn can receive item/started with text already streamed.
+        if (firstObservation && item.text) this.event('block.delta', { blockId: item.id, text: item.text });
         this.status('writing', 'Escrevendo resposta…');
         return;
       case 'reasoning':
@@ -1192,6 +1223,7 @@ class CodexProvider extends BaseProvider {
         return;
       case 'commandExecution':
         this.event('tool.start', { toolId: item.id, name: 'Shell', category: 'bash', input: { command: item.command, cwd: item.cwd }, title: `Shell: ${item.command}` });
+        if (firstObservation && item.aggregatedOutput) this.event('tool.output', { toolId: item.id, delta: item.aggregatedOutput });
         this.status('tool', `Executando: ${item.command}`);
         return;
       case 'fileChange':

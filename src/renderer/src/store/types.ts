@@ -14,6 +14,9 @@ export interface PlanningNote { id: string; text: string }
 export interface PlanningTarget { kind: 'project' | 'session'; id: string }
 export type PlanningNoteChange = { text: string } | { id: string; text: string | null };
 
+/** input excludes the cache; output includes reasoning. partial: older turns may be missing something. */
+export interface TokenTotal { input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number; partial?: boolean }
+
 export interface SessionMeta {
   id: string;
   provider: ProviderId;
@@ -29,6 +32,8 @@ export interface SessionMeta {
   updatedAt: number;
   turns?: number;
   costUsd?: number;
+  /** Tokens spent, subagents included (src/main/token-ledger.js; claude / codex). */
+  tokenTotal?: TokenTotal;
   running?: boolean;
   imported?: { from: ProviderId; nativeId: string; at: number; messages: number | null; fork: boolean; transferredFrom?: ProviderId };
   forkOnResume?: boolean;

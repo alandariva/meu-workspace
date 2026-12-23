@@ -25,6 +25,25 @@ function test(name, fn) {
 
 const meta = (provider) => ({ id: 't', provider, cwd: process.cwd(), model: 'default', effort: 'default', permissionMode: 'ask' });
 
+console.log('Codex (replay ao retomar um turno ativo)');
+{
+  const p = new CodexProvider(meta('codex'), {});
+  const events = [];
+  p.on('event', (event) => events.push(event));
+  const message = { id: 'message', type: 'agentMessage', text: 'Texto anterior. ' };
+  const command = { id: 'command', type: 'commandExecution', command: 'echo ok', cwd: process.cwd(), aggregatedOutput: 'Saída anterior\n' };
+
+  test('Codex restores accumulated text and command output once before live deltas', () => {
+    for (const item of [message, command, message, command]) p.onNotification('item/started', { item });
+    p.onNotification('item/agentMessage/delta', { itemId: message.id, delta: 'Texto novo.' });
+    p.onNotification('item/commandExecution/outputDelta', { itemId: command.id, delta: 'Saída nova\n' });
+    assert.deepStrictEqual(kinds(events, 'block.delta').map((event) => event.text), ['Texto anterior. ', 'Texto novo.']);
+    assert.deepStrictEqual(kinds(events, 'tool.output').map((event) => event.delta), ['Saída anterior\n', 'Saída nova\n']);
+    assert.ok(events.findIndex((event) => event.kind === 'block.start') < events.findIndex((event) => event.kind === 'block.delta'));
+    assert.ok(events.findIndex((event) => event.kind === 'tool.start') < events.findIndex((event) => event.kind === 'tool.output'));
+  });
+}
+
 console.log('Claude (interrupted turn)');
 {
   const p = new ClaudeProvider(meta('claude'), {});

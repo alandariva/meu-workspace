@@ -158,7 +158,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - **Agora**: estado atual (pensando, escrevendo, usando ferramenta, aguardando você…) com cronômetro.
 - **Gráficos**: ocupação da janela de contexto ao longo da sessão e tokens por turno (entrada, cache lido/gravado, saída, raciocínio) na mesma escala para os três CLIs. No Codex, o uso de cada turno é o quanto os totais da thread cresceram durante ele.
 - **Janela de contexto**: usado / máximo e percentual, ao vivo a cada requisição. No Claude, detalha por categoria (system prompt, ferramentas, MCP, skills, memória, mensagens, reserva de autocompactação, espaço livre), via a mesma fonte do `/context`.
-- **Tokens**: última requisição, último turno e sessão (entrada, cache lido, cache gravado, saída, raciocínio) e custo equivalente de API. Na assinatura você não paga por token; o valor serve como medida de consumo.
+- **Tokens**: total da sessão em número completo e, em tabela, última requisição, último turno e sessão (entrada, cache lido, cache gravado, saída, raciocínio) e custo equivalente de API. No Claude e no Codex o total da sessão vem dos contadores do próprio CLI, com os subagentes nativos, e continua certo ao retomar (`src/main/token-ledger.js`); "≥" indica que turnos antigos podem não ter sido contados por inteiro. Sessões delegadas têm o próprio total. Na assinatura você não paga por token; o valor serve como medida de consumo.
 - **Limites da assinatura**: janela de 5 h e semanal (e por modelo, quando o plano tem), com % usado e quando reinicia. Claude via `get_usage` e `rate_limit_event`; Codex via `account/rateLimits`.
 - **Diff do turno** (Codex), **execução de ferramentas**, **dados da sessão** (modelo, IDs, versão do CLI, conta, servidores MCP e estado, ferramentas disponíveis) e **linha do tempo** de tudo que aconteceu.
 
@@ -175,6 +175,7 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 **IDE**
 - Explorador de arquivos da pasta da sessão (aba **Arquivos** do painel da direita), editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
 - Arquivos `.md` têm os modos **Código** e **Visualizar** (botão na barra do editor ou `Ctrl+Shift+V`), com o documento formatado, inclusive o que ainda não foi salvo. Links e imagens valem a partir da pasta do arquivo, o frontmatter vira um bloco de propriedades e o HTML embutido não é exibido. O app lembra o último modo; um link para uma linha abre em Código.
+- Imagens abertas no editor ou na conversa (as lidas ou geradas pelo agente e as anexadas) têm **Pincel** (cores, espessura, desfazer com `Ctrl+Z`) e **Copiar**, que põe a imagem com os traços na área de transferência para colar no chat com `Ctrl+V`. É só para anotações do momento: o arquivo não muda e os traços somem ao fechar a imagem.
 - Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
 - **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
 
@@ -302,7 +303,7 @@ Em **⋯ → Conectar sessão…**, escolha uma conversa do Claude Code, Codex o
 
 Na barra lateral, você também pode arrastar uma sessão sobre outra. Quando aparecer **Conectar** no destino, solte e confirme no diálogo.
 
-Peça ao agente para consultar a conversa pelo título. O agente pode listar suas conexões com `connected_sessions` e enviar perguntas, respostas ou informações com `send_to_session`. A mensagem inicia um turno quando o destino estiver livre. Se o destino estiver trabalhando ou aguardando você, ela fica **Na fila**. Os cartões mostram a origem ou o destino e relacionam cada resposta à consulta. **Desconectar** cancela os envios que ainda estão na fila. Cada sessão usa seu próprio histórico, permissões e cota.
+Peça ao agente para consultar a conversa pelo título. O agente pode listar suas conexões com `connected_sessions` e enviar perguntas, respostas ou informações com `send_to_session`. Se o destino estiver livre, a mensagem inicia um turno. Se estiver trabalhando, ela entra no turno em andamento (*steer*), sem interrompê-lo; quando o CLI não aceita isso (sessão manual, ou um turno de revisão ou compactação do Codex), fica **Na fila** até o turno terminar. Os cartões mostram a origem ou o destino e relacionam cada resposta à consulta. **Desconectar** cancela os envios que ainda estão na fila. Cada sessão usa seu próprio histórico, permissões e cota.
 
 ## Agentes de API
 

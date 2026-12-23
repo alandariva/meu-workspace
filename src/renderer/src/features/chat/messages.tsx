@@ -130,7 +130,7 @@ export function UserMessage() {
   if (item.connection) return <ConnectedSessionMessage item={item} />;
   const delivery = item.delivery && {
     sending: 'Enviando…',
-    waiting: 'Aguardando o Claude Code',
+    waiting: 'Aguardando o agente',
     delivered: 'Envio confirmado',
     'new-turn': 'Enviada em novo turno',
     unconfirmed: 'Envio sem confirmação',
@@ -145,7 +145,7 @@ export function UserMessage() {
         <span className={look.who}>{who}</span><span>· {fmtClock(item.ts)}</span>
         {delivery ? (
           <span role="status" className={cn('inline-flex items-center gap-0.5', item.deliveredAt ? 'text-ok' : 'text-warn')}
-            title={item.delivery === 'waiting' ? 'O Claude Code pode processar a mensagem no próximo passo ou em um novo turno.' : undefined}>
+            title={item.delivery === 'waiting' ? 'O agente ainda não recebeu a mensagem: ela entra no próximo passo ou em um novo turno.' : undefined}>
             <Zap className="size-3" aria-hidden /> {delivery}{item.deliveredAt ? ` às ${fmtClock(item.deliveredAt)}` : ''}
           </span>
         ) : item.via === 'steer' ? (

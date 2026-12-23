@@ -17,6 +17,8 @@
 //   tool.output       { toolId, delta }
 //   tool.end          { toolId, output, isError, durationMs?, exitCode?, structured? }
 //   usage             { scope: 'request'|'turn'|'session', input, output, cacheRead, cacheWrite, reasoning, contextUsed, contextWindow, costUsd, model }
+//   counters          { key, total, last?, baseline?, poll? }  cumulative token counters (token-ledger.js; the
+//                       renderer gets the session's total instead: token.total { total })
 //   subagent.update   { agent: { id, toolId?, parentId?, status?, ...telemetry, activity?: { id, label?, detail?, delta?, status? } } }
 //   context           { total, max, percent, categories: [{ name, tokens, kind }], details }
 //   limits            { plan, windows: [{ id, label, usedPercent, resetsAt, severity }], note? }

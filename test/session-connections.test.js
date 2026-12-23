@@ -67,12 +67,13 @@ test('connected sessions exchange a correlated question and reply across provide
 
   await env.sessions.send(b.id, 'Trabalho que já estava acontecendo');
   const target = FakeProvider.of(b.id);
+  target.refuseSteer = true;
   const question = await env.send(a, b, 'Quais contratos precisam ser preservados?');
   assert.match(question.text, /Queued/);
   await tick(20);
   assert.equal(env.messages(a).at(-1).connection.status, 'queued');
   assert.equal(env.messages(b).length, 0);
-  assert.ok(!target.calls.some(([method]) => method === 'steer'));
+  assert.ok(target.calls.some(([method]) => method === 'steer'));
   target.endTurn('Trabalho anterior concluído.');
   await waitFor(() => env.messages(b).length === 1);
   const incoming = env.messages(b)[0];
@@ -121,6 +122,7 @@ test('links and delivered questions survive restart, and prior queued cards show
   await env.send(a, b, 'Pode revisar os contratos?');
   await waitFor(() => env.messages(a).at(-1)?.connection.status === 'delivered');
   const delivered = env.messages(a).at(-1).connection;
+  FakeProvider.of(b.id).refuseSteer = true;
   await env.send(a, b, 'Mensagem que ficou na fila');
   const queued = env.messages(a).at(-1).connection;
   await env.close();
@@ -142,6 +144,7 @@ test('archiving or removing a session cancels queued delivery and enforces eligi
   assert.throws(() => env.connections.connect(a.id, gemini.id), /Escolha duas sessões/);
   assert.throws(() => env.connections.connect(a.id, a.id), /Escolha duas sessões/);
   env.connections.connect(a.id, b.id);
+  FakeProvider.plan[b.id] = { refuseSteer: true };
   await env.sessions.send(b.id, 'Em andamento');
   await env.send(a, b, 'Será cancelada ao arquivar');
   await env.sessions.update(b.id, { archivedAt: Date.now() });
@@ -175,4 +178,80 @@ test('a reply rejected by the destination turn can be submitted again', async (t
   assert.match((await env.send(b, a, 'Segunda tentativa', { replyTo })).text, /Queued/);
   await waitFor(() => env.messages(b).at(-1)?.connection.status === 'delivered');
   assert.equal(env.messages(a).at(-1).text, 'Segunda tentativa');
+});
+
+test('a busy destination gets the message in the running turn, and the reply reaches a busy asker', async (t) => {
+  const env = setup(t);
+  const a = env.create('Origem');
+  const b = env.create('Destino', 'codex');
+  env.connections.connect(a.id, b.id);
+  await env.sessions.send(a.id, 'Trabalho da origem');
+  await env.sessions.send(b.id, 'Trabalho do destino');
+  const origin = FakeProvider.of(a.id);
+  const target = FakeProvider.of(b.id);
+
+  await env.send(a, b, 'Qual é o formato do endpoint?');
+  await waitFor(() => env.messages(a).at(-1).connection.status === 'delivered');
+  const [method, text] = target.calls.at(-1);
+  assert.equal(method, 'steer');
+  assert.equal(env.messages(b).at(-1).connection.status, 'delivered');
+  const replyTo = env.messages(b).at(-1).connection.id;
+  assert.match(text, new RegExp(`replyTo="${replyTo}"`));
+  assert.ok(target.busy);
+
+  await env.send(b, a, 'JSON.', { replyTo });
+  await waitFor(() => env.messages(b).at(-1).connection.status === 'delivered' && env.messages(b).at(-1).connection.direction === 'outgoing');
+  assert.equal(origin.calls.at(-1)[0], 'steer');
+  assert.match(origin.calls.at(-1)[1], /JSON\./);
+  assert.equal(env.connections.requests.length, 0);
+});
+
+test('without steer the message waits for the turn to end', async (t) => {
+  const env = setup(t);
+  const a = env.create('Origem');
+  const b = env.create('Destino', 'codex');
+  env.connections.connect(a.id, b.id);
+  await env.sessions.send(b.id, 'Em andamento');
+  const target = FakeProvider.of(b.id);
+  target.steer = undefined;
+  await env.send(a, b, 'Aguarde a vez');
+  await tick(20);
+  assert.equal(env.messages(b).length, 0);
+  assert.equal(env.connections.requests.length, 0);
+  target.endTurn('Pronto.');
+  await waitFor(() => env.messages(b).length === 1);
+  assert.equal(target.calls.at(-1)[0], 'send');
+});
+
+test('a steer the turn never received goes back to the queue, unless the session was stopped', async (t) => {
+  const env = setup(t);
+  const a = env.create('Origem');
+  const b = env.create('Destino', 'codex');
+  env.connections.connect(a.id, b.id);
+  await env.sessions.send(b.id, 'Em andamento');
+  const target = FakeProvider.of(b.id);
+  let settle;
+  target.steer = async (text) => {
+    target.calls.push(['steer', text]);
+    return { mode: 'steered', consumed: new Promise((resolve) => { settle = resolve; }) };
+  };
+
+  await env.send(a, b, 'Pode revisar?');
+  await waitFor(() => !!settle);
+  assert.equal(env.messages(a).at(-1).connection.status, 'queued');
+  assert.equal(env.messages(b).length, 0);
+  target.endTurn(null, { stopReason: 'interrupted' });
+  settle(false);
+  await waitFor(() => env.messages(b).length === 1);
+  assert.equal(target.calls.at(-1)[0], 'send');
+  assert.equal(env.messages(a).at(-1).connection.status, 'delivered');
+  assert.equal(env.connections.requests.length, 1);
+
+  settle = null;
+  await env.send(a, b, 'Só avisando', { expectReply: false });
+  await waitFor(() => !!settle);
+  await env.sessions.stop(b.id);
+  settle(false);
+  await waitFor(() => env.messages(a).at(-1).connection.status === 'canceled');
+  assert.equal(env.messages(b).length, 1);
 });

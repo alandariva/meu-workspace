@@ -24,6 +24,7 @@ const { VALIDATED } = require('../validated-versions');
 const toolModes = require('../tool-modes');
 const { findTranscriptFile } = require('../history/claude-history');
 const { looksLikeLimit, resetFromText } = require('../limit-reset');
+const ledger = require('../token-ledger');
 const { instructions: openUiInstructions } = require('./openui-instructions.json');
 
 const clip = (t, n) => (typeof t === 'string' && t.length > n ? `${t.slice(0, n)}… [${(t.length - n).toLocaleString('pt-BR')} caracteres omitidos]` : t);
@@ -137,7 +138,8 @@ class ClaudeProvider extends BaseProvider {
 
   async start() {
     if (this.alive()) return;
-    this.lastCost = 0; // cost counters restart with each CLI process
+    this.lastCost = 0; // set by the first reading of the process (readCounters)
+    this.countersReady = false;
     this.notified.clear();
     this.status('starting', 'Iniciando claude CLI…');
     await this.readSessionToolMode();
@@ -634,8 +636,25 @@ class ClaudeProvider extends BaseProvider {
     ]);
     if (ctx.status === 'fulfilled') this.emitContext(ctx.value);
     else this.log('debug', `get_context_usage: ${ctx.reason && ctx.reason.message}`);
-    if (usage.status === 'fulfilled') this.emitLimits(usage.value);
+    if (usage.status === 'fulfilled') {
+      this.readCounters(usage.value?.session);
+      this.emitLimits(usage.value);
+    }
     else this.log('debug', `get_usage: ${usage.reason && usage.reason.message}`);
+  }
+
+  /**
+   * get_usage's session counters. A resumed CLI may restore them from its last save, so the first
+   * reading of the process is where this process starts, for the tokens and for the cost.
+   */
+  readCounters(session) {
+    if (!session) return;
+    const total = ledger.claudeReading(session.model_usage);
+    if (!this.countersReady) {
+      this.countersReady = true;
+      this.lastCost = session.total_cost_usd || 0;
+      this.event('counters', { key: 'claude', baseline: true, total: total || ledger.claudeReading({ none: {} }) });
+    } else if (total) this.event('counters', { key: 'claude', poll: true, total });
   }
 
   emitContext(c) {
@@ -1300,8 +1319,8 @@ class ClaudeProvider extends BaseProvider {
     const model = used.find((k) => k === this.tm.model) || used[0];
     const mu = model ? m.modelUsage[model] : null;
     this.contextWindow = this.turnWindow(model, mu) || this.contextWindow;
-    // total_cost_usd and modelUsage are cumulative for this CLI process (they restart
-    // at zero after --resume); `usage` is per turn. Report the turn's own cost.
+    // total_cost_usd and modelUsage are cumulative (after --resume, from the baseline that
+    // readCounters took); `usage` is per turn. Report the turn's own cost.
     const processCost = typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null;
     let cost = null;
     if (processCost != null) {
@@ -1309,6 +1328,16 @@ class ClaudeProvider extends BaseProvider {
       this.lastCost = processCost;
     }
     const u = m.usage || {};
+    const counters = ledger.claudeReading(m.modelUsage);
+    if (counters) {
+      if (!this.countersReady) {
+        // No answer to get_usage yet: what was there before this turn is the baseline.
+        this.countersReady = true;
+        const turn = { input: u.input_tokens, cacheRead: u.cache_read_input_tokens, cacheWrite: u.cache_creation_input_tokens, output: u.output_tokens };
+        this.event('counters', { key: 'claude', baseline: true, total: ledger.minus(counters, turn) });
+      }
+      this.event('counters', { key: 'claude', total: counters });
+    }
     this.event('usage', {
       scope: 'turn', model,
       input: u.input_tokens || 0, output: u.output_tokens || 0,

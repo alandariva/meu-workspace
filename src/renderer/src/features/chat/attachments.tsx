@@ -7,6 +7,7 @@ import { File as FileIcon, FileImage, FileText, X } from 'lucide-react';
 import { api } from '@/store/api';
 import type { Attachment } from '@/store/types';
 import { cn } from '@/lib/utils';
+import { useOpenAttachment } from './ImageViewer';
 
 // ---- pending attachments per session (kept like the text drafts) --------------------------
 const EMPTY: Attachment[] = [];
@@ -78,7 +79,7 @@ export function fmtBytes(n: number) {
   return `${(n / 1048576).toFixed(1)} MB`;
 }
 
-export function AttachmentChip({ a, onRemove, large }: { a: Attachment; onRemove?: () => void; large?: boolean }) {
+export function AttachmentChip({ a, onOpenImage, onRemove, large }: { a: Attachment; onOpenImage: (trigger: HTMLButtonElement) => void; onRemove?: () => void; large?: boolean }) {
   const Icon = a.isImage ? FileImage : /^text\/|json|xml|pdf/.test(a.mime) ? FileText : FileIcon;
   const title = `${a.path}\n${fmtBytes(a.size)} — clique para abrir`;
   return (
@@ -86,7 +87,10 @@ export function AttachmentChip({ a, onRemove, large }: { a: Attachment; onRemove
       <button
         type="button"
         title={title}
-        onClick={() => { void api.openPath(a.path).catch((e) => toast.error(e.message)); }}
+        onClick={(event) => {
+          if (a.isImage) { onOpenImage(event.currentTarget); return; }
+          void api.openPath(a.path).catch((e) => toast.error(e.message));
+        }}
         className="flex min-w-0 items-center gap-2 text-left"
       >
         {a.thumb ? (
@@ -116,10 +120,11 @@ export function AttachmentChip({ a, onRemove, large }: { a: Attachment; onRemove
 }
 
 export function AttachmentList({ items, onRemove, large, className }: { items: Attachment[]; onRemove?: (a: Attachment) => void; large?: boolean; className?: string }) {
+  const openImage = useOpenAttachment();
   if (!items.length) return null;
   return (
     <div className={cn('flex flex-wrap gap-1.5', className)}>
-      {items.map((a) => <AttachmentChip key={a.path} a={a} large={large} onRemove={onRemove ? () => onRemove(a) : undefined} />)}
+      {items.map((a) => <AttachmentChip key={a.path} a={a} onOpenImage={(trigger) => openImage(items, a, trigger)} large={large} onRemove={onRemove ? () => onRemove(a) : undefined} />)}
     </div>
   );
 }

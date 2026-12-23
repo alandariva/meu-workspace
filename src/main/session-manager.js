@@ -27,6 +27,7 @@ const toolModes = require('./tool-modes');
 const { contains, remapPath } = require('./projects');
 const { ownedConversation } = require('./cli-relocate');
 const toolModeStats = require('./tool-modes/stats');
+const tokenLedger = require('./token-ledger');
 const TM_ADAPTERS = { codex: require('./tool-modes/codex'), claude: require('./tool-modes/claude'), api: require('./tool-modes/api') };
 
 // 'api': sessions of an API agent (OpenAI / Anthropic / Ollama with a key), see api-agents.js.
@@ -60,6 +61,7 @@ class SessionManager {
     this.chains = new Map(); // session id -> tail of its message queue (serial())
     this.permissionRestarts = new Map(); // session id -> Codex turn being replaced
     this.held = new Map(); // session id -> deliveries waiting for the running turn to end
+    this.unconfirmed = new Map(); // session id -> deliveries steered but not yet in the conversation
     this.getSettings = getSettings || (() => ({}));
     this.metas = new Map();
     this.providers = new Map();
@@ -270,6 +272,12 @@ class SessionManager {
   onProviderEvent(id, provider, ev) {
     const meta = this.metas.get(id);
     if (ev.kind === 'raw' || ev.kind === 'log') this.appendLog(id, ev);
+    if (ev.kind === 'counters') {
+      if (!meta || !tokenLedger.apply(meta, ev)) return;
+      // During a turn its end saves the metadata.
+      if (!provider.busy) void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
+      ev = { kind: 'token.total', ts: ev.ts, total: tokenLedger.publicTotal(meta) };
+    }
     if (meta) {
       if (ev.kind === 'bg.list') {
         const tasks = new Set((ev.tasks || []).map((task) => task.taskId));
@@ -412,14 +420,24 @@ class SessionManager {
         const files = msg.files.length ? [msg.files] : [];
         // A delivery started a turn while this message waited: join that turn instead of
         // starting a second one (the provider would refuse or run them on top of each other).
-        if (p.busy && typeof p.steer === 'function') await p.steer(msg.text, ...files);
-        else await p.send(msg.text, ...files);
+        if (p.busy && typeof p.steer === 'function') {
+          const r = await p.steer(msg.text, ...files);
+          if (r?.consumed) this.confirmSteer(id, r.consumed, { text });
+        } else await p.send(msg.text, ...files);
         return this.metas.get(id);
       });
     } finally {
       const count = this.sending.get(id);
       if (count === 1) this.sending.delete(id); else this.sending.set(id, count - 1);
     }
+  }
+
+  /**
+   * The user's message was accepted by the running turn, but only `consumed` tells whether it
+   * got into the conversation (Codex). When it did not, the interface takes it back to the queue.
+   */
+  confirmSteer(id, consumed, { messageId, text }) {
+    void consumed.then((ok) => this.emitEvent(id, { kind: ok ? 'user.delivered' : 'user.dropped', messageId, ...(ok ? {} : { text }) }));
   }
 
   /** Whether this session's provider can redirect a running turn (see BaseProvider.steer). */
@@ -445,6 +463,10 @@ class SessionManager {
         return { mode: 'started', meta: this.metas.get(id) };
       }
       const r = await running.steer(msg.text, msg.files, messageId);
+      if (r?.consumed) {
+        this.confirmSteer(id, r.consumed, { messageId, text });
+        return { mode: 'steered', awaitingDelivery: !!messageId, meta: this.metas.get(id) };
+      }
       return { mode: r?.mode || 'steered', awaitingDelivery: r?.awaitingDelivery, meta: this.metas.get(id) };
     });
   }
@@ -463,26 +485,49 @@ class SessionManager {
     return this.serial(id, () => this.deliverNow(id, [{ text, origin, from }]));
   }
 
-  // A peer exchange gets its own turn and never steers work already in progress.
-  sendWhenIdle(id, text, { canSend, beforeSend }) {
+  /**
+   * A message from a connected session (session-connections.js): an idle session starts a turn
+   * with it, a busy one gets it in the running turn (steer). `record` runs before the CLI gets
+   * the text and `show` puts it in the transcript. Resolves 'sent', 'steered', 'canceled' or
+   * 'held' (no steer, or refused: `undo` takes the record back and the caller tries again when
+   * the turn ends). A provider that only learns later whether the running turn got the text
+   * (Codex) resolves { consumed: Promise<boolean> } instead: the caller shows or undoes it.
+   */
+  sendToPeer(id, text, { canSend, record, undo, show }) {
     return this.serial(id, async () => {
       const meta = this.metas.get(id);
       if (!meta || !canSend()) return 'canceled';
-      if (this.providers.get(id)?.busy) return 'held';
       const provider = await this.ensureProvider(id);
       if (!canSend()) return 'canceled';
-      if (provider.busy) return 'held';
-      beforeSend();
-      meta.updatedAt = Date.now();
-      void this.writeMeta(id).catch(() => {});
+      const busy = provider.busy;
+      if (busy && typeof provider.steer !== 'function') return 'held';
+      record();
       let error = null;
       const onEvent = (ev) => {
         if (ev.kind === 'turn.end' && (ev.isError || ev.limitReached)) error = ev.error || 'O agente encerrou o turno antes de aceitar a mensagem.';
       };
-      provider.on('event', onEvent);
-      try { await provider.send(text); } finally { provider.off('event', onEvent); }
+      let mode = 'sent';
+      if (busy) {
+        try {
+          const r = await provider.steer(text, []);
+          if (r?.mode === 'unsupported') { undo(); return 'held'; }
+          if (r?.consumed) return { consumed: r.consumed };
+          mode = r?.mode === 'started' ? 'sent' : 'steered';
+        } catch (e) {
+          undo();
+          this.emitEvent(id, { kind: 'log', level: 'info', source: 'agents', text: `mensagem de sessão conectada aguardando o fim do turno (${e.message})` });
+          return 'held';
+        }
+        show();
+      } else {
+        show();
+        provider.on('event', onEvent);
+        try { await provider.send(text); } finally { provider.off('event', onEvent); }
+      }
+      meta.updatedAt = Date.now();
+      void this.writeMeta(id).catch(() => {});
       if (error) throw new Error(error);
-      return 'sent';
+      return mode;
     });
   }
 
@@ -497,6 +542,7 @@ class SessionManager {
       if (typeof running.steer === 'function') {
         try {
           const r = await running.steer(text, []);
+          if (r?.consumed) { this.awaitSteer(id, r.consumed, items, shown); return { mode: 'steered' }; }
           if (r?.mode !== 'unsupported') { shown(); return { mode: r?.mode === 'started' ? 'sent' : 'steered' }; }
         } catch (e) {
           this.emitEvent(id, { kind: 'log', level: 'info', source: 'agents', text: `mensagem de agente aguardando o fim do turno (${e.message})` });
@@ -515,6 +561,19 @@ class SessionManager {
     shown();
     await p.send(text);
     return { mode: 'sent' };
+  }
+
+  /** App messages steered into a turn that may still drop them (see confirmSteer). */
+  awaitSteer(id, consumed, items, shown) {
+    const waiting = this.unconfirmed.get(id) || new Set();
+    this.unconfirmed.set(id, waiting.add(items));
+    void consumed.then((ok) => {
+      if (!waiting.delete(items)) return; // stop() took them over
+      if (ok) return shown();
+      if (this.closing.has(id) || this.disposing) return;
+      this.held.set(id, [...items, ...(this.held.get(id) || [])]);
+      return this.flushHeld(id); // the turn is over: nothing else would send them
+    });
   }
 
   flushHeld(id) {
@@ -700,8 +759,10 @@ class SessionManager {
     if (this.uiBridge) this.uiBridge.cancelSession(id);
     // Deliveries waiting for the turn to end must not start the process again when it does: the
     // orchestrator hands its reports over once more when the session is next ready.
-    const held = this.held.get(id);
-    if (held) { this.held.delete(id); this.observe(id, { kind: 'held.dropped', ts: Date.now(), items: held }); }
+    const waiting = this.unconfirmed.get(id);
+    const held = [...[...(waiting || [])].flat(), ...(this.held.get(id) || [])];
+    waiting?.clear();
+    if (held.length) { this.held.delete(id); this.observe(id, { kind: 'held.dropped', ts: Date.now(), items: held }); }
     // A turn cut by stopping the process was stopped by the user (not a failure of the agent).
     if (this.providers.get(id)?.busy) this.observe(id, { kind: 'interrupt.requested', ts: Date.now() });
     if (!this.providers.has(id) && this.starting?.has(id)) await this.starting.get(id).catch(() => null);
@@ -804,6 +865,7 @@ class SessionManager {
   }
 
   async disposeAll() {
+    this.disposing = true; // no delivery may start a process again from here on
     for (const [, p] of this.providers) { try { await p.dispose(); } catch { /* ignore */ } }
     this.providers.clear();
     this.background.clear();

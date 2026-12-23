@@ -227,6 +227,7 @@ function ImageView({ entry }: { entry: ImageEntry }) {
       src={entry.url}
       alt={basename(entry.path)}
       viewportStyle={CHECKER}
+      editable
       details={<><span>{fmtSize(entry.size)}</span><span className="text-faint">{entry.mime}</span></>}
     />
   );

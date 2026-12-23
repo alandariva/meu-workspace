@@ -9,12 +9,12 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { BUSY_STATES, fmtClock, fmtMs, fmtTokens, fmtUntil, fmtUsd, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
+import { BUSY_STATES, fmtClock, fmtInt, fmtMs, fmtTokens, fmtUntil, fmtUsd, PROVIDER_META, STATE_LABEL, truncate } from '@/lib/format';
 import { useApp, useInspectorTab } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { InspectorTab, LimitWindow, Providers, SessionState } from '@/store/types';
 import { forecastDetails, forecastLine, forecastWindow } from '@/lib/quota';
-import { splitUsage, type TokenSplit } from '@/lib/usage';
+import { sessionTokens, splitUsage, totalTokens, type TokenSplit } from '@/lib/usage';
 import { useThrottledSession } from '@/features/session/use-throttled-session';
 import { StateDot } from '@/features/session/StateDot';
 import { CollapseContext, Facts, KV, Meter, Note, Section } from './Section';
@@ -72,15 +72,35 @@ const TOKEN_ROWS: [string, keyof TokenSplit, string?][] = [
 function TokensSectionImpl({ s }: { s: SessionState; v: number }) {
   const r = s.usage.request;
   const t = s.usage.lastTurn;
-  const ss = s.usage.providerSession || s.usage.session;
+  const session = sessionTokens(s);
+  const total = totalTokens(session.split);
   const p = s.meta.provider;
-  const [rs, ts, sss] = [r, t, ss].map((o) => (o ? splitUsage(p, o) : null));
-  const n = (o: TokenSplit | null, k: keyof TokenSplit) => (o ? fmtTokens(o[k]) : '—');
+  const [rs, ts] = [r, t].map((o) => (o ? splitUsage(p, o) : null));
+  const sss = session.split;
+  const n = (o: TokenSplit | null, k: keyof TokenSplit) => (o ? <span title={fmtInt(o[k])}>{fmtTokens(o[k])}</span> : '—');
+  const sum = (o: TokenSplit | null) => (o ? <span title={fmtInt(totalTokens(o))}>{fmtTokens(totalTokens(o))}</span> : '—');
   const cost = s.usage.session.costUsd ?? t?.costUsd;
   const head = 'h-6 px-1 text-right text-[11px] font-medium text-muted-foreground first:text-left';
   const cell = 'px-1 py-[3px] text-right font-mono text-[11.5px] text-text-2 tabular-nums first:text-left first:font-sans first:text-xs first:text-muted-foreground';
   return (
     <Section id="tokens" title="Tokens">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div className="mb-2 flex cursor-help items-baseline justify-between gap-2 rounded-md bg-surface-2 px-2.5 py-2">
+            <span className="text-xs text-muted-foreground">Total da sessão</span>
+            <span className="font-mono text-[15px] font-semibold text-foreground tabular-nums">{session.partial ? '≥ ' : ''}{fmtInt(total)}</span>
+          </div>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" className="max-w-[300px]">
+          Entrada nova + cache lido + cache gravado + saída (o raciocínio já está na saída).{' '}
+          {session.source === 'counters'
+            ? 'Vem dos contadores do próprio CLI e inclui os subagentes nativos.'
+            : 'Soma do que o app recebeu nesta sessão.'}
+          {p === 'codex' ? '' : ' Atualiza no fim de cada turno.'}
+          {session.partial ? ' Turnos antigos podem não ter sido contados por inteiro, por isso o valor é um mínimo.' : ''}
+          {' '}Sessões delegadas têm o próprio total.
+        </TooltipContent>
+      </Tooltip>
       <Table className="text-xs">
         <TableHeader>
           <TableRow className="hover:bg-transparent">
@@ -99,6 +119,12 @@ function TokensSectionImpl({ s }: { s: SessionState; v: number }) {
               <TableCell className={cell}>{n(sss, k)}</TableCell>
             </TableRow>
           ))}
+          <TableRow className="border-t border-border hover:bg-surface-2">
+            <TableCell className={cell} title="Entrada nova, cache lido, cache gravado e saída">Total</TableCell>
+            <TableCell className={cell}>{sum(rs)}</TableCell>
+            <TableCell className={cell}>{sum(ts)}</TableCell>
+            <TableCell className={cell}>{sum(sss)}</TableCell>
+          </TableRow>
         </TableBody>
       </Table>
       <Facts>

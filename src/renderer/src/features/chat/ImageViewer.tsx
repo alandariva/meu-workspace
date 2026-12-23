@@ -5,7 +5,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ZoomableImage } from '@/features/files/ZoomableImage';
 import { cn } from '@/lib/utils';
 import { api } from '@/store/api';
-import type { Item, Part, StoredImage, ToolPart } from '@/store/types';
+import type { Attachment, Item, Part, StoredImage, ToolPart } from '@/store/types';
 
 interface GalleryImage extends StoredImage {
   key: string;
@@ -30,6 +30,7 @@ const ImageContext = createContext({
   loadImage: undefined as RemoteImageLoader | undefined,
   groups: new Map<string, ImageGroup>(),
   open: (_image: GalleryImage, _trigger: HTMLButtonElement) => {},
+  openAttachment: (_files: readonly Attachment[], _file: Attachment, _trigger: HTMLButtonElement) => {},
 });
 
 export function toolImageSources(part: ToolPart): StoredImage[] {
@@ -64,6 +65,11 @@ function toolImages(part: ToolPart): GalleryImage[] {
   }));
 }
 
+const attachmentImages = (files: readonly Attachment[], ownerId: string) => files.flatMap((file, index): GalleryImage[] => file.isImage ? [{
+  kind: 'path', label: file.name, path: file.path, thumb: file.thumb, attachment: true,
+  toolId: ownerId, key: `${ownerId}:${index}`, index,
+}] : []);
+
 function imageGroups(items: readonly Item[], includeAttachments: boolean) {
   const groups = new Map<string, ImageGroup>();
   function visit(parts: readonly Part[]) {
@@ -91,10 +97,7 @@ function imageGroups(items: readonly Item[], includeAttachments: boolean) {
   for (const item of items) {
     if (item.type === 'assistant') visit(item.parts);
     if (includeAttachments && item.type === 'user' && item.attachments) {
-      const images = item.attachments.flatMap((file, index): GalleryImage[] => file.isImage ? [{
-        kind: 'path', label: file.name, path: file.path, thumb: file.thumb, attachment: true,
-        toolId: item.id, key: `${item.id}:${index}`, index,
-      }] : []);
+      const images = attachmentImages(item.attachments, item.id);
       if (images.length) groups.set(item.id, { firstId: item.id, images });
     }
   }
@@ -105,27 +108,35 @@ export function ChatImages({ sessionId, cwd = '', items, children, loadImage }: 
   sessionId: string; cwd?: string; items: readonly Item[]; children: ReactNode; loadImage?: RemoteImageLoader;
 }) {
   const groups = useMemo(() => imageGroups(items, !!loadImage), [items, loadImage]);
-  const [viewer, setViewer] = useState<{ key: string; toolId: string; trigger: HTMLButtonElement } | null>(null);
+  const [viewer, setViewer] = useState<{ key: string; toolId: string; trigger: HTMLButtonElement; images?: GalleryImage[] } | null>(null);
   const context = useMemo(() => ({
     sessionId,
     cwd,
     loadImage,
     groups,
     open: ({ key, toolId }: GalleryImage, trigger: HTMLButtonElement) => setViewer({ key, toolId, trigger }),
+    openAttachment: (files: readonly Attachment[], file: Attachment, trigger: HTMLButtonElement) => {
+      const images = attachmentImages(files, 'attachments');
+      const image = images.find(({ path }) => path === file.path);
+      if (image) setViewer({ key: image.key, toolId: image.toolId, trigger, images });
+    },
   }), [sessionId, cwd, groups, loadImage]);
-  const group = viewer && groups.get(viewer.toolId);
-  const index = group ? group.images.findIndex((image) => image.key === viewer?.key) : -1;
+  const images = viewer?.images || (viewer && groups.get(viewer.toolId)?.images);
+  const index = images ? images.findIndex((image) => image.key === viewer?.key) : -1;
   const select = ({ key, toolId }: GalleryImage) => setViewer((current) => current && { ...current, key, toolId });
 
   return (
     <ImageContext.Provider value={context}>
       {children}
-      {viewer && group && index >= 0 && (
-        <ImageViewer images={group.images} index={index} select={select} close={() => setViewer(null)} trigger={viewer.trigger} />
+      {viewer && images && index >= 0 && (
+        <ImageViewer images={images} index={index} select={select} close={() => setViewer(null)} trigger={viewer.trigger} />
       )}
     </ImageContext.Provider>
   );
 }
+
+/** Opens an attached image in the viewer, beside the other images of the same message. */
+export const useOpenAttachment = () => useContext(ImageContext).openAttachment;
 
 export function ToolImages({ toolId }: { toolId: string }) {
   const { groups } = useContext(ImageContext);
@@ -271,7 +282,7 @@ function FullImage({ image }: { image: GalleryImage }) {
   if (src && src !== failedSrc) return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1">
-        <ZoomableImage key={src} src={src} alt={image.label} onError={() => setFailedSrc(src)} />
+        <ZoomableImage key={src} src={src} alt={image.label} onError={() => setFailedSrc(src)} editable={!loadImage} />
       </div>
       {(loadImage ? remote?.error && !remote.url : kind === 'data' && !original && (!needsOriginal || detail)) ? (
         <span className="shrink-0 p-1 text-center text-xs text-muted-foreground">Somente a miniatura está disponível.</span>
@@ -330,7 +341,7 @@ function ImageViewer({ images, index, select, close, trigger }: {
             <X className="size-4" />
           </button>
         </div>
-        <div className="relative flex h-[min(68vh,calc(92dvh-9rem))] min-h-0 justify-center overflow-hidden rounded-lg bg-black/40">
+        <div className="group/viewer relative flex h-[min(68vh,calc(92dvh-9rem))] min-h-0 justify-center overflow-hidden rounded-lg bg-black/40">
           <FullImage key={JSON.stringify([image.key, image.kind, image.path, image.url])} image={image} />
           {multiple && (
             <>
@@ -340,7 +351,7 @@ function ImageViewer({ images, index, select, close, trigger }: {
           )}
         </div>
         {multiple && (
-          <div ref={setSelected} role="group" aria-label="Imagens lidas em sequência" className="flex shrink-0 gap-2 overflow-x-auto p-0.5 pb-1">
+          <div ref={setSelected} role="group" aria-label="Imagens" className="flex shrink-0 gap-2 overflow-x-auto p-0.5 pb-1">
             {images.map((entry, i) => (
               <ImageButton key={entry.key} image={entry} position={i + 1} selected={i === index} onSelect={() => select(entry)} />
             ))}
@@ -356,7 +367,7 @@ function NavButton({ previous, onClick }: { previous?: boolean; onClick: () => v
   const label = previous ? 'Imagem anterior' : 'Próxima imagem';
   return (
     <button type="button" aria-label={label} title={label} onClick={onClick}
-      className={cn('absolute top-1/2 -translate-y-1/2 rounded-full border border-border-strong bg-surface-2/90 p-2 text-foreground shadow hover:bg-surface-hover', previous ? 'left-2' : 'right-2')}>
+      className={cn('absolute top-1/2 -translate-y-1/2 group-has-data-drawing/viewer:hidden rounded-full border border-border-strong bg-surface-2/90 p-2 text-foreground shadow hover:bg-surface-hover', previous ? 'left-2' : 'right-2')}>
       <Icon className="size-4" />
     </button>
   );

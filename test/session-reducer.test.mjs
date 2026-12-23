@@ -2,7 +2,7 @@
 // Node 24 runs the TypeScript file directly (type stripping). Run: node --no-warnings test/session-reducer.test.mjs
 import assert from 'node:assert/strict';
 import { createSessionState, applyEvent, snapshotOf, addUserMessage, outputRate } from '../src/renderer/src/store/session.ts';
-import { splitUsage } from '../src/renderer/src/lib/usage.ts';
+import { sessionTokens, splitUsage, totalTokens } from '../src/renderer/src/lib/usage.ts';
 import { parseAgentMessage } from '../src/renderer/src/lib/agent-message.ts';
 import { enqueue, editQueued, isBusy, moveQueued, moveQueuedTo, nextToDrain, removeQueued, requeueFront } from '../src/renderer/src/store/queue.ts';
 
@@ -132,6 +132,18 @@ check('claude: turn usage is reported per turn and summed into the session', () 
   assert.equal(s.usage.session.input, 30);
   assert.equal(s.usage.session.turns, 2);
   assert.ok(Math.abs(s.usage.session.costUsd - 0.02) < 1e-9);
+});
+
+check('session total: the CLI counters when there are any, else the turns', () => {
+  const { s, ev } = session('claude');
+  ev('usage', { scope: 'turn', ...tokens(10, 5, { cacheRead: 100, reasoning: 2 }) });
+  assert.equal(totalTokens(sessionTokens(s).split), 115);
+  assert.equal(sessionTokens(s).partial, true);
+  ev('token.total', { total: { input: 20, cacheRead: 300, cacheWrite: 0, output: 9, reasoning: 0 } });
+  const { split, partial, source } = sessionTokens(s);
+  assert.deepEqual([totalTokens(split), split.reasoning, partial, source], [329, 2, false, 'counters']);
+  ev('token.total', { total: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0, partial: true } });
+  assert.deepEqual([totalTokens(sessionTokens(s).split), sessionTokens(s).partial], [115, true]);
 });
 
 check('tool.end com imagens: a parte guarda as imagens lidas', () => {
@@ -363,6 +375,18 @@ check('steer: confirms only the matching message and keeps the first confirmatio
   assert.equal(restored.items[1].deliveredAt, 1800);
   ev('status', { state: 'stopped' });
   assert.equal(first.delivery, 'unconfirmed');
+});
+
+check('steer: a message the agent never received goes back to the head of a paused queue', () => {
+  const { s, ev } = session('codex');
+  ev('turn.start', { turnId: 't1' });
+  enqueue(s, 'depois');
+  const u = addUserMessage(s, 'mude', [], 'steer');
+  ev('turn.end', { turnId: 't1', stopReason: 'interrupted' });
+  ev('user.dropped', { messageId: u.id, text: 'mude' });
+  assert.ok(!s.items.some((i) => i.type === 'user'));
+  assert.deepEqual(s.queue.map((m) => m.text), ['mude', 'depois']);
+  assert.equal(s.queuePaused, true);
 });
 
 check('program.link: one live REPL group split into the exact executions', () => {

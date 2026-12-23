@@ -222,7 +222,7 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
   const current = messages.findIndex((message) => message.index === anchor);
   const previous = messages.findLast((message) => message.index < anchor);
   const next = messages.find((message) => message.index > anchor);
-  const last = messages.at(-1);
+  const first = messages[0];
   const goTo = (itemId: string) => {
     const nonce = Math.max(Date.now(), (getApp().jump?.nonce || 0) + 1);
     setNavigationJump(nonce);
@@ -238,7 +238,7 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 data-[message-nav]:[&_[data-mw-transcript-content]]:pr-16"
-      data-mw-transcript="" data-message-nav={last ? '' : undefined}>
+      data-mw-transcript="" data-message-nav={first ? '' : undefined}>
       <Virtuoso<ItemRef, ListCtx>
         ref={virtuoso}
         className="h-full"
@@ -265,10 +265,10 @@ export function Transcript({ s, refs }: { s: SessionState; refs: ItemRef[] }) {
           <ArrowDown className="size-3.5" /> Ir para o fim
         </button>
       )}
-      {last && (
+      {first && (
         <div className="pointer-events-none absolute inset-x-0 top-2 bottom-11 mx-auto max-w-[920px]">
           <nav aria-label="Navegação pelas mensagens enviadas" className="pointer-events-auto absolute top-1/2 right-5 flex max-h-full w-10 -translate-y-1/2 flex-col items-center gap-0.5 overflow-y-auto rounded-lg border border-border bg-surface-2 p-0.5 [scrollbar-width:none]">
-            <IconButton className="size-7" side="left" tip="Última mensagem enviada" onClick={() => goTo(last.id)}>
+            <IconButton className="size-7" side="left" tip="Primeira mensagem da sessão" onClick={() => goTo(first.id)}>
               <ArrowUpToLine aria-hidden />
             </IconButton>
             <div className="my-0.5 w-4 shrink-0 border-t border-border" />

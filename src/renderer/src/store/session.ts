@@ -562,6 +562,9 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       tl(s, ev, t.isError ? '✖' : '🔧', `${t.name}${t.title && t.title !== t.name ? ' — ' + t.title.replace(/^[^:]+:\s*/, '') : ''}`, t.durationMs);
       return;
     }
+    case 'token.total':
+      s.meta.tokenTotal = ev.total;
+      return;
     case 'usage': {
       if (ev.parentToolId && (ev.scope === 'request' || ev.scope === 'request-final')) return;
       if (ev.scope === 'request') {
@@ -685,6 +688,17 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
     case 'user.delivered': {
       const item = s.items.find((it): it is UserItem => it.type === 'user' && it.id === ev.messageId);
       if (item?.via === 'steer' && item.delivery !== 'delivered') setUserDelivery(s, item, 'delivered', ev.ts);
+      return;
+    }
+    case 'user.dropped': {
+      // Accepted into the turn but never received (Codex, interrupted while awaiting an approval):
+      // back to the head of the queue, paused, so the user decides whether to send it again.
+      const item = s.items.filter((it): it is UserItem => it.type === 'user')
+        .reverse().find((it) => (ev.messageId ? it.id === ev.messageId : !it.origin && it.text === ev.text));
+      if (item) removeUserMessage(s, item);
+      s.queue = [{ id: nid('q'), text: item?.text ?? String(ev.text || ''), ts: ev.ts, ...(item?.attachments ? { attachments: item.attachments } : {}) }, ...s.queue];
+      s.queuePaused = true;
+      applyEvent(s, { sessionId: ev.sessionId, kind: 'notice', level: 'warn', ts: ev.ts, text: 'O agente não recebeu a sua mensagem antes do fim do turno: ela voltou para o início da fila.' });
       return;
     }
     case 'user.external': {

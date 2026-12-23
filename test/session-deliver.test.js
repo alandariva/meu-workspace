@@ -190,6 +190,53 @@ const kinds = (sm, events, id, kind) => { sm.flush(); return events.filter((e) =
     await sm.disposeAll();
   });
 
+  await test('a steer the turn never received is sent again, taken back by stop, or left alone on quit', async () => {
+    const { sm, events } = setup();
+    const dropped = [];
+    sm.eventListener = (_id, ev) => { if (ev.kind === 'held.dropped') dropped.push(...ev.items.map((i) => i.text)); };
+    const { id } = sm.create({ provider: 'codex', cwd: tmp });
+    let settle;
+    const start = async () => {
+      await sm.send(id, 'trabalho');
+      const p = FakeProvider.of(id);
+      p.steer = async () => ({ mode: 'steered', consumed: new Promise((resolve) => { settle = resolve; }) });
+      return p;
+    };
+    const sends = (p) => p.calls.filter((c) => c[0] === 'send').map((c) => c[1]);
+
+    let p = await start();
+    assert.strictEqual((await sm.deliver(id, 'relatório', { from })).mode, 'steered');
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 0);
+    p.endTurn(null, { stopReason: 'interrupted' });
+    settle(false);
+    await tick(20);
+    assert.deepStrictEqual(sends(p), ['trabalho', 'relatório']);
+    assert.strictEqual(kinds(sm, events, id, 'user.external').length, 1);
+
+    const redirected = await sm.steer(id, 'mude', undefined, 'm1');
+    assert.strictEqual(redirected.awaitingDelivery, true);
+    p.endTurn(null, { stopReason: 'interrupted' });
+    settle(false);
+    await tick(20);
+    assert.deepStrictEqual(kinds(sm, events, id, 'user.dropped').map((e) => [e.messageId, e.text]), [['m1', 'mude']]);
+
+    await sm.stop(id);
+    p = await start();
+    await sm.deliver(id, 'outro', { from });
+    await sm.stop(id);
+    settle(false);
+    await tick(20);
+    assert.deepStrictEqual(dropped, ['outro']);
+    assert.deepStrictEqual(sends(p), ['trabalho']);
+
+    p = await start();
+    await sm.deliver(id, 'ao fechar', { from });
+    await sm.disposeAll();
+    settle(false);
+    await tick(20);
+    assert.deepStrictEqual(sends(p), ['trabalho']);
+  });
+
   await test('unknown session or empty text is refused', async () => {
     const { sm } = setup();
     await assert.rejects(sm.deliver('nope', 'x'), /não encontrada/);

@@ -130,6 +130,7 @@ class SessionConnections {
   }
 
   async drain(id) {
+    let retry = false;
     try {
       for (const message of this.pending.values()) {
         if (message.to !== id) continue;
@@ -138,29 +139,43 @@ class SessionConnections {
           // else is shown in its chat and needs nothing from them.
           if (isManual(this.sessions.metas.get(id)) && message.type !== 'question') {
             if (!this.canSend(message)) { this.finish(message, 'canceled'); continue; }
-            this.beforeSend(message);
+            this.record(message);
+            this.emit(message, 'incoming', 'delivered');
             this.finish(message, 'delivered');
             continue;
           }
-          const mode = await this.sessions.sendWhenIdle(id, this.prompt(message), {
-            canSend: () => this.canSend(message), beforeSend: () => this.beforeSend(message),
+          let mode = await this.sessions.sendToPeer(id, this.prompt(message), {
+            canSend: () => this.canSend(message), record: () => this.record(message),
+            undo: () => this.undo(message), show: () => this.emit(message, 'incoming', 'delivered'),
           });
-          if (mode === 'held') return;
+          if (mode.consumed) {
+            // Waited here, outside the session's queue: the user can keep sending to it.
+            if (await mode.consumed) {
+              this.emit(message, 'incoming', 'delivered');
+              mode = 'steered';
+            } else {
+              this.undo(message);
+              mode = 'held';
+            }
+          }
+          if (mode === 'held') {
+            // A turn that ended meanwhile found this drain running: nothing else would retry.
+            retry = !this.sessions.providers.get(id)?.busy;
+            return;
+          }
           if (mode === 'canceled') { this.finish(message, 'canceled'); continue; }
           if (isManual(this.sessions.metas.get(id))) this.manualQuestions.set(id, message);
           this.finish(message, 'delivered');
         } catch (error) {
           if (message.started) {
-            try {
-              if (message.type === 'question') this.forgetRequest(message.id);
-              if (message.request && this.links.some((link) => link.id === message.linkId)) this.save(this.links, [...this.requests, message.request]);
-            } catch (saveError) { console.error(`sessões conectadas: ${saveError.message}`); }
+            try { this.restoreRequests(message); } catch (saveError) { console.error(`sessões conectadas: ${saveError.message}`); }
           }
           this.finish(message, 'failed', error.message);
         }
       }
     } finally {
       this.draining.delete(id);
+      if (retry) this.schedule(id);
     }
   }
 
@@ -169,14 +184,27 @@ class SessionConnections {
       && this.available(message.from) && this.available(message.to);
   }
 
-  beforeSend(message) {
+  /** Saved before the destination gets the text, so it can already answer. */
+  record(message) {
     if (message.type === 'question') {
       const { id, from, to, linkId } = message;
       this.save(this.links, [...this.requests, { id, from, to, linkId }]);
     }
     if (message.replyTo) this.forgetRequest(message.replyTo);
     message.started = true;
-    this.emit(message, 'incoming', 'delivered');
+  }
+
+  restoreRequests(message) {
+    if (message.type === 'question') this.forgetRequest(message.id);
+    if (message.request && this.links.some((link) => link.id === message.linkId)) this.save(this.links, [...this.requests, message.request]);
+  }
+
+  /** The destination refused the message: it goes back to the queue as if never sent. */
+  undo(message) {
+    this.restoreRequests(message);
+    message.started = false;
+    // Disconnected, archived or stopped while the CLI had it: it is not sent again.
+    if (message.stopped || !this.canSend(message)) this.finish(message, 'canceled');
   }
 
   forgetRequest(id) {
@@ -193,7 +221,7 @@ class SessionConnections {
       : message.type === 'reply'
         ? `This is the response to your connected-session question ${message.replyTo}. Use it as context for the user's task. Continue existing work if needed. No acknowledgment to the peer is needed.`
         : 'This is information from a connected session. Use it as context for the user’s task. No acknowledgment to the peer is needed.';
-    return `${header}\n${instructions}\n\nMessage from the peer:\n${message.text}`;
+    return `${header}\n${instructions}\nIt may arrive while you are working on something else: handle it without dropping that task.\n\nMessage from the peer:\n${message.text}`;
   }
 
   onEvent(id, event) {
@@ -203,7 +231,9 @@ class SessionConnections {
     if (event.kind === 'session.stopping' || event.kind === 'session.removed' || event.kind === 'session.archived') {
       const both = event.kind !== 'session.stopping';
       for (const message of this.pending.values()) {
-        if (!message.started && (message.to === id || (both && message.from === id))) this.finish(message, 'canceled');
+        if (message.to !== id && !(both && message.from === id)) continue;
+        if (!message.started) this.finish(message, 'canceled');
+        else message.stopped = true; // still unconfirmed: dropped instead of restarting the process
       }
     }
     if (event.kind === 'session.removed') this.removeLinks(this.links.filter((link) => includes(link, id)));
