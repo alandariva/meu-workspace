@@ -1,6 +1,7 @@
 // One note: properties, the rendered body (or the Markdown editor), who links here and, for a
 // team, its members. AI-owned and user-owned notes are marked; the diary can be organized by AI.
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { Bot, Eye, FolderOpen, Loader2, Pencil, Save, Sparkles, Trash2, User } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -11,7 +12,7 @@ import * as A from '@/store/actions';
 import type { KbNote } from '@/store/types';
 import { withShortcut } from '@/features/shortcuts/keymap';
 import { KbMarkdown } from './KbMarkdown';
-import { noteBySlug, openNote, organizeDiary, refreshKb, setEditing, splitNote, TYPE_META, unlink, useKb } from './kb-store';
+import { draftKey, draftSaved, dropDraft, editNote, noteBySlug, openNote, organizeDiary, refreshKb, setEditing, splitNote, TYPE_META, unlink, useKb } from './kb-store';
 
 const KbEditor = lazy(() => import('./KbEditor'));
 
@@ -35,41 +36,61 @@ function PropValue({ value, onOpen, notes }: { value: unknown; onOpen: (ref: str
 
 const HIDDEN_PROPS = new Set(['tipo', 'resumo', 'dono', 'criado', 'atualizado']);
 
-export function NoteView({ path }: { path: string }) {
+/** `dir`: the vault the note is in. */
+export function NoteView({ dir, path }: { dir: string; path: string }) {
   const notes = useKb((s) => s.notes);
   const editing = useKb((s) => s.editing);
   const tick = useKb((s) => s.tick);
   const changed = useKb((s) => s.changed);
-  const [data, setData] = useState<Loaded | null>(null);
+  const [loaded, setData] = useState<Loaded | null>(null);
+  const data = loaded?.path === path ? loaded : null; // not the previous note's while this one loads
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<string | null>(null); // editor text (null = not edited)
-  const dirty = draft != null && data != null && draft !== data.text;
+  const draft = useKb((s) => s.drafts[draftKey(dir, path)]); // editor text (undefined = not edited)
+  const dirty = !!draft;
 
   const load = useCallback(async () => {
-    try { setData(await api.kbRead(path)); setError(null); } catch (e: any) { setError(e.message); }
-  }, [path]);
-  useEffect(() => { setDraft(null); setData(null); void load(); }, [load]);
-  // Changed on disk (an agent, another program): reload unless there are unsaved edits.
+    try { setData(await api.kbRead(path, dir)); setError(null); } catch (e: any) { setError(e.message); }
+  }, [dir, path]);
+  useEffect(() => { setData(null); setError(null); void load(); }, [load]);
+  // Changed on disk (an agent, another program): reload. Unsaved edits stay in the draft.
   useEffect(() => {
-    if (!changed || dirty) return;
+    if (!changed) return;
     if (changed.all || changed.paths.includes(path)) void load();
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = useCallback(async () => {
-    if (draft == null) return;
+  const saveNow = useCallback(async () => {
+    const draft = useKb.getState().drafts[draftKey(dir, path)];
+    if (!draft) return;
     try {
-      await api.kbSave(path, draft);
+      const r = await api.kbSave(path, draft.text, draft.base, dir);
+      if (r.status === 'conflito') {
+        const ok = await A.confirm(r.apagada ? 'Gravar a nota de novo?' : 'Sobrescrever a nota?', r.apagada
+          ? 'A nota foi apagada depois que você começou a editar. Salvar cria o arquivo de novo com o seu texto.'
+          : 'A nota mudou no disco depois que você começou a editar (a IA ou outro programa gravou nela). Salvar agora substitui essas mudanças pelo seu texto.\n\nPara ver a nova versão antes, cancele e use "Abrir a pasta" para olhar o arquivo.', r.apagada ? 'Gravar' : 'Sobrescrever');
+        if (!ok) return;
+        await api.kbSave(path, draft.text, undefined, dir);
+      }
+      // The saved text first: without the draft, the editor shows what `data` holds.
+      flushSync(() => setData((x) => (x?.path === path ? { ...x, text: draft.text } : x)));
+      draftSaved(dir, path, draft.text);
       await load();
-      setDraft(null);
       toast.success('Nota salva');
     } catch (e: any) { toast.error(e.message); }
-  }, [draft, path, load]);
+  }, [dir, path, load]);
+  // One save at a time: asked again meanwhile, it then saves what was typed since.
+  const saving = useRef<'no' | 'yes' | 'again'>('no');
+  const save = useCallback(async () => {
+    if (saving.current !== 'no') { saving.current = 'again'; return; }
+    try {
+      do { saving.current = 'yes'; await saveNow(); } while ((saving.current as string) === 'again');
+    } finally { saving.current = 'no'; }
+  }, [saveNow]);
 
   const onOpen = useCallback((p: string) => openNote(p), []);
   const openRef = useCallback((ref: string) => { const n = noteBySlug(notes, ref); if (n) openNote(n.path); else toast.message(`"${unlink(ref)}" ainda não tem nota`); }, [notes]);
   const onToggleTask = useCallback(async (line: number, done: boolean) => {
-    try { await api.kbToggleTask(path, line, done); await load(); } catch (e: any) { toast.error(e.message); }
-  }, [path, load]);
+    try { await api.kbToggleTask(path, line, done, dir); await load(); } catch (e: any) { toast.error(e.message); }
+  }, [dir, path, load]);
 
   const parts = useMemo(() => (data ? splitNote(data.text) : null), [data]);
   const members = useMemo(() => {
@@ -77,19 +98,19 @@ export function NoteView({ path }: { path: string }) {
     return notes.filter((n) => n.tipo === 'pessoa' && [].concat(n.fields.times || []).some((t: string) => noteBySlug([data.doc], t)?.path === data.doc.path));
   }, [data, notes]);
 
-  if (error) return <div className="p-8 text-sm text-err">{error}</div>;
+  if (error && !(draft && data)) return <div className="p-8 text-sm text-err">{error}</div>;
   if (!data || !parts) return <div className="flex items-center gap-2 p-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Abrindo nota…</div>;
 
   const d = data.doc;
   const props = Object.entries(d.fields).filter(([k, v]) => !HIDDEN_PROPS.has(k) && v != null && v !== '' && !(Array.isArray(v) && !v.length));
   const leave = async () => {
     if (dirty && !(await A.confirm('Descartar alterações?', 'A nota tem alterações não salvas.', 'Descartar'))) return;
-    setDraft(null);
+    dropDraft(dir, path);
     setEditing(false);
   };
   const remove = async () => {
     if (!(await A.confirm('Excluir nota?', `${d.titulo} (${d.path}) será apagada. Dá para recuperar pelo histórico (Atividade → Desfazer).`, 'Excluir'))) return;
-    try { await api.kbDelete(d.path); await refreshKb(); useKb.setState({ view: 'home', path: null }); } catch (e: any) { toast.error(e.message); }
+    try { await api.kbDelete(d.path, dir); dropDraft(dir, d.path); await refreshKb(); useKb.setState({ view: 'home', path: null }); } catch (e: any) { toast.error(e.message); }
   };
 
   return (
@@ -125,7 +146,7 @@ export function NoteView({ path }: { path: string }) {
       {editing ? (
         <div className="min-h-0 flex-1">
           <Suspense fallback={<div className="flex items-center gap-2 p-8 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Carregando editor…</div>}>
-            <KbEditor path={d.path} value={draft ?? data.text} onChange={setDraft} onSave={() => void save()} />
+            <KbEditor path={d.path} value={draft?.text ?? data.text} onChange={(v) => editNote(dir, path, v, data.text)} onSave={() => void save()} />
           </Suspense>
         </div>
       ) : (

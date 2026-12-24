@@ -547,6 +547,13 @@ const makeProvider = F.providerFactory(tmp, work);
     assert.strictEqual(store.resolve(a.id).apiKey, 'sk-secret-123456');
     store.save({ id: a.id, name: 'Renomeado', kind: 'openai', apiKey: '' }); // '' clears it
     assert.strictEqual(store.resolve(a.id).apiKey, '');
+    store.save({ id: a.id, name: 'Renomeado', kind: 'openai', apiKey: 'sk-secret-123456' });
+    const moved = store.save({ id: a.id, name: 'Renomeado', kind: 'anthropic' }); // another service: the key stays behind
+    assert.strictEqual(moved.hasKey, false);
+    assert.strictEqual(moved.keyHint, undefined);
+    assert.strictEqual(store.resolve(a.id).apiKey, '');
+    store.save({ id: a.id, name: 'Renomeado', kind: 'openai', apiKey: 'sk-nova-12345678' });
+    assert.strictEqual(store.resolve(a.id).apiKey, 'sk-nova-12345678');
     assert.throws(() => store.save({ name: 'x', kind: 'nada' }));
     assert.throws(() => store.save({ name: 'x', kind: 'ollama', baseUrl: 'ftp://x' }));
     assert.ok(store.remove(a.id));

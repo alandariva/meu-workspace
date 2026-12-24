@@ -11,6 +11,7 @@ const { spawn } = require('child_process');
 const fm = require('../src/main/kb/frontmatter');
 const md = require('../src/main/kb/markdown');
 const { KbService } = require('../src/main/kb/service');
+const { KbHost } = require('../src/main/kb/host');
 const { runTool } = require('../src/main/kb/tools');
 const { UiBridge, KB_MCP_SCRIPT } = require('../src/main/ui-bridge');
 
@@ -210,6 +211,91 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
     assert.ok(!fs.existsSync(path.join(dir, n.caminho)), 'file removed by revert');
     assert.ok(!kb.list().some((x) => x.path === n.caminho), 'index updated');
   });
+  await test('files written by hand are never replaced by what the app creates on its own', async () => {
+    const v = path.join(tmp, 'by-hand');
+    const own = {
+      'Tarefas.md': '# Minhas tarefas\n\n- [ ] renovar o domínio\n',
+      'projetos/meu-workspace/meu-workspace.md': '# Notas do projeto\n\ntexto meu\n',
+      'diario/2026-12-05.md': 'dia corrido\n',
+    };
+    for (const [rel, text] of Object.entries(own)) { fs.mkdirSync(path.dirname(path.join(v, rel)), { recursive: true }); fs.writeFileSync(path.join(v, rel), text); }
+    const k = new KbService({ dir: v, sessionInfo: (id) => sessions[id] || null, commitDelayMs: 50, watch: false });
+    await k.open();
+    try {
+      await k.task({ texto: 'tarefa solta' }, { author: 'ia', sessionId: 's2' });
+      await k.task({ texto: 'tarefa do projeto' }, ia);
+      await k.note({ titulo: 'Qualquer', resumo: 'uma nota do projeto' }, ia);
+      assert.strictEqual(await k.diary('2026-12-05'), 'diario/2026-12-05.md');
+      for (const [rel, text] of Object.entries(own)) assert.ok(read(k, rel).startsWith(text.trimEnd()), `${rel}: ${read(k, rel)}`);
+      assert.match(read(k, 'Tarefas.md'), /tarefa solta/);
+      assert.match(read(k, 'projetos/meu-workspace/meu-workspace.md'), /tarefa do projeto/);
+      // On disk but not indexed yet (the watcher takes a moment): a new note gets another name.
+      fs.writeFileSync(path.join(v, 'notas', 'recente.md'), 'meu texto\n');
+      const n = await k.note({ titulo: 'Recente', resumo: 'outra nota' }, { author: 'ia', sessionId: 's2' });
+      assert.strictEqual(n.caminho, 'notas/recente-2.md');
+      assert.strictEqual(read(k, 'notas/recente.md'), 'meu texto\n');
+    } finally { await k.dispose(); }
+  });
+  await test('saving from the editor does not replace a note that changed meanwhile', async () => {
+    const rel = 'notas/editada.md';
+    await kb.saveRaw(rel, 'um\n');
+    assert.strictEqual((await kb.saveRaw(rel, 'dois\n', undefined, 'um\n')).status, 'ok');
+    await kb.append({ nota: 'editada', texto: 'da IA' }, ia);
+    const now = read(kb, rel);
+    assert.strictEqual((await kb.saveRaw(rel, 'três\n', undefined, 'dois\n')).status, 'conflito');
+    assert.strictEqual(read(kb, rel), now);
+    fs.rmSync(path.join(dir, rel));
+    assert.deepStrictEqual(await kb.saveRaw(rel, 'três\n', undefined, now), { status: 'conflito', path: rel, apagada: true });
+    assert.ok(!fs.existsSync(path.join(dir, rel)));
+    await kb.saveRaw(rel, 'três\n');
+    assert.strictEqual(read(kb, rel), 'três\n');
+    assert.strictEqual((await kb.saveRaw(rel, 'três\n', undefined, 'dois\n')).status, 'ok'); // already what was typed
+  });
+  await test('the window only touches notes of the vault it is showing', async () => {
+    const [one, two] = ['v1', 'v2'].map((n) => path.join(tmp, n));
+    for (const d of [one, two]) { fs.mkdirSync(path.join(d, 'notas'), { recursive: true }); fs.writeFileSync(path.join(d, 'notas', 'igual.md'), '- [ ] x\n'); }
+    let settings = { kb: { dir: one } };
+    const ipc = {};
+    const host = new KbHost({ getSettings: () => settings, saveSettings: (p) => { settings = { ...settings, ...p }; }, documentsDir: tmp, uiBridge: { route() {} }, sessionInfo: () => null, send() {} });
+    host.registerIpc((name, fn) => { ipc[name] = fn; }, { openPath() {} });
+    try {
+      const { dir: showing } = await ipc['kb:status']();
+      const rel = 'notas/igual.md';
+      assert.strictEqual((await ipc['kb:read'](rel, showing)).text, '- [ ] x\n');
+      await ipc['kb:configure']({ dir: two });
+      for (const [name, ...args] of [['kb:read', rel], ['kb:save', rel, 'rascunho', '- [ ] x\n'], ['kb:toggleTask', rel, 1, true], ['kb:delete', rel]]) {
+        await assert.rejects(ipc[name](...args, showing), /mudou/, name);
+      }
+      assert.strictEqual(fs.readFileSync(path.join(two, rel), 'utf8'), '- [ ] x\n');
+      await ipc['kb:configure']({ dir: one });
+      assert.strictEqual((await ipc['kb:save'](rel, 'rascunho', '- [ ] x\n', showing)).status, 'ok');
+    } finally { await host.dispose(); }
+  });
+  await test('git: names with accents or brackets, and a note that came and went, do not lose the commit', async () => {
+    if (!kb.git.available) { console.log('       (git não disponível: pulado)'); return; }
+    await kb.git.flush();
+    const made = ['notas/Reunião de março.md', 'notas/lista [1].md'];
+    for (const rel of made) await kb.saveRaw(rel, 'x\n');
+    await kb.saveRaw('notas/passageira.md', 'x\n');
+    await kb.deleteNote('notas/passageira.md');
+    await kb.git.flush();
+    assert.deepStrictEqual((await kb.history(1))[0].arquivos.sort(), [...made].sort());
+    assert.strictEqual((await kb.git.run(['status', '--porcelain'])).stdout, '');
+  });
+  await test('git: files of a commit that failed go with the next one', async () => {
+    if (!kb.git.available) return;
+    const lock = path.join(dir, '.git', 'index.lock');
+    fs.writeFileSync(lock, '');
+    await kb.saveRaw('notas/travada.md', 'x\n');
+    const warn = kb.git.log;
+    kb.git.log = () => {};
+    await kb.git.flush();
+    kb.git.log = warn;
+    fs.rmSync(lock);
+    await kb.saveRaw('notas/seguinte.md', 'x\n');
+    await kb.git.flush();
+    assert.deepStrictEqual((await kb.history(1))[0].arquivos.sort(), ['notas/seguinte.md', 'notas/travada.md']);
+  });
   await test('index survives a restart and rebuilds from files when deleted', async () => {
     const count = kb.list().length;
     await kb.dispose();
@@ -285,6 +371,47 @@ const read = (kb, rel) => fs.readFileSync(path.join(kb.dir, rel), 'utf8');
       setTimeout(() => child.kill(), 2000).unref();
       await new Promise((r) => child.on('exit', r));
     }
+  });
+  await test('frontmatter: a "#" or a comma inside quotes is text, outside it starts a comment', () => {
+    const v = (line) => fm.toObject(fm.split(`---\nx: ${line}\n---\n`).entries).x;
+    assert.strictEqual(v('"Chamado #123 aberto no SAP"'), 'Chamado #123 aberto no SAP');
+    assert.strictEqual(v('"diz \\"a #1\\"" # nota'), 'diz "a #1"');
+    assert.strictEqual(v("'d''água #2' # nota"), "d'água #2");
+    assert.strictEqual(v("caixa d'água # nota"), "caixa d'água");
+    assert.deepStrictEqual(v('["a #1, b", d\'água, \'c #2\'] # nota'), ['a #1, b', "d'água", 'c #2']);
+    for (const s of ['Chamado #123', 'diz "a, b"', "d'água # x"]) assert.strictEqual(v(fm.fmtValue(s)), s);
+    assert.deepStrictEqual(v(fm.fmtValue(['um "a, b" #1', 'dois'])), ['um "a, b" #1', 'dois']);
+  });
+  await test('hand-made note with Windows line ends: its tasks are seen and keep the line ends', async () => {
+    fs.writeFileSync(path.join(kb2.dir, 'notas', 'crlf.md'), '# Dia\r\n\r\n- [ ] ligar para o contador\r\n');
+    kb2.scan();
+    const t = kb2.tasks({}).find((x) => /contador/.test(x.texto));
+    assert.ok(t);
+    await kb2.toggleTaskAt('notas/crlf.md', 2, true);
+    assert.match(read(kb2, 'notas/crlf.md'), /^# Dia\r\n\r\n- \[x\] ligar para o contador ✅ [\d-]+\r\n$/);
+  });
+  await test('a folder renamed or deleted outside the app: the notes follow', async () => {
+    const vault = path.join(tmp, 'vigiada');
+    const w = new KbService({ dir: vault, log: () => {}, commitDelayMs: 60000 });
+    await w.open();
+    const paths = () => w.index.search('xilofone', { limit: 9 }).map((n) => n.path).sort();
+    const until = async (want) => {
+      for (let i = 0; i < 100 && JSON.stringify(paths()) !== JSON.stringify(want); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.deepStrictEqual(paths(), want);
+    };
+    const events = [];
+    w.on('changed', (c) => events.push(c));
+    fs.mkdirSync(path.join(vault, 'pasta', 'dentro'), { recursive: true });
+    fs.writeFileSync(path.join(vault, 'pasta', 'dentro', 'um.md'), '# Um\n\nxilofone\n');
+    await until(['pasta/dentro/um.md']);
+    fs.renameSync(path.join(vault, 'pasta'), path.join(vault, 'Outra'));
+    await until(['Outra/dentro/um.md']);
+    fs.renameSync(path.join(vault, 'Outra'), path.join(vault, 'outra')); // only the case
+    await until(['outra/dentro/um.md']);
+    assert.ok(events.every((e) => e.author === 'externo'));
+    fs.rmSync(path.join(vault, 'outra'), { recursive: true });
+    await until([]);
+    await w.dispose();
   });
   await test('the bridge refuses kb calls without the token', async () => {
     const res = await fetch(`${bridge.url}/v1/kb`, { method: 'POST', body: '{}' });

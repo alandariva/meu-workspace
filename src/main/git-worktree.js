@@ -136,6 +136,16 @@ function removeIfEmpty(dir) {
   try { fs.rmdirSync(dir); } catch { /* not empty, or gone */ }
 }
 
+// `git worktree remove` asks `git status` what would be lost, and status.showUntrackedFiles=no (a
+// setting for slow repositories) hides the new files from it. As an option it reaches both.
+const SEE_NEW_FILES = ['-c', 'status.showUntrackedFiles=normal'];
+
+/** Whether remove() would keep the worktree for its uncommitted files (the same check git makes). */
+async function dirty(wtPath) {
+  if (!fs.existsSync(wtPath)) return false;
+  return !!(await git(wtPath, [...SEE_NEW_FILES, 'status', '--porcelain', '--ignore-submodules=none'])).trim();
+}
+
 /**
  * Removes the worktree at `wtPath` (its folder; the branch and its commits stay in the
  * repository). Without `force`, a worktree with uncommitted or untracked files is kept and
@@ -155,7 +165,7 @@ async function remove({ path: wtPath, repo, force = false }) {
   if (!at || !at.worktree || path.relative(at.root, dir) !== '') throw new Error(`${dir} não é um worktree do git.`);
   const main = at.worktree.main;
   try {
-    await git(main, ['worktree', 'remove', ...(force ? ['--force'] : []), dir], TIMEOUT_MS);
+    await git(main, [...SEE_NEW_FILES, 'worktree', 'remove', ...(force ? ['--force'] : []), dir], TIMEOUT_MS);
   } catch (e) {
     const why = e.stderr || e.message;
     if (!force && /modified or untracked files|--force to delete/i.test(why)) return { removed: false, dirty: true };
@@ -185,4 +195,4 @@ async function discard(wt) {
   if (wt.newBranch && wt.repo) await git(wt.repo, ['branch', '-D', wt.branch]).catch(() => {});
 }
 
-module.exports = { info, create, remove, discard, parseWorktreeList, folderNameFor, worktreesHome };
+module.exports = { info, create, dirty, remove, discard, parseWorktreeList, folderNameFor, worktreesHome };

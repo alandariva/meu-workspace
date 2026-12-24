@@ -96,9 +96,10 @@ class ProjectStore {
   /**
    * The folder `from` moved to `to`: every project at it or inside it (nested projects) follows.
    * Each one remembers where it was (previousPaths, newest first): the CLIs' own history still
-   * records the old folder, and history/index.js lists it under the project again.
+   * records the old folder, and history/index.js lists it under the project again. movedAt (folder
+   * key -> when) tells those sessions from the ones of a new folder made later at the old path.
    */
-  relocate(from, to) {
+  relocate(from, to, now = Date.now()) {
     const changed = [];
     for (const p of this.items) {
       const next = remapPath(p.path, from, to);
@@ -109,8 +110,10 @@ class ProjectStore {
         const k = folderKey(x);
         if (!seen.has(k)) { seen.add(k); prev.push(x); }
       }
+      const movedAt = { ...p.movedAt, [folderKey(p.path)]: now };
       p.path = next;
       p.previousPaths = prev.slice(0, MAX_PREVIOUS);
+      p.movedAt = Object.fromEntries(p.previousPaths.map(folderKey).filter((k) => movedAt[k]).map((k) => [k, movedAt[k]]));
       changed.push(p);
     }
     if (changed.length) this.save();

@@ -409,10 +409,12 @@ class Orchestrator {
 
   ref(meta) { return { sessionId: meta.id, title: meta.title, provider: meta.provider }; }
 
+  // unread: ids of coordinator messages steered into a running turn and not confirmed yet. reopen:
+  // a coordinator message starts the next turn. Both make a finished worker's next turn a new run.
   track(id) {
     let w = this.live.get(id);
     if (!w) {
-      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null, resumeTimer: null, context: null };
+      w = { text: '', blocks: new Map(), stop: null, waiting: new Map(), waitTimer: null, waitNotified: false, idleTimer: null, resumeTimer: null, context: null, unread: new Set(), reopen: false };
       this.live.set(id, w);
     }
     return w;
@@ -571,10 +573,13 @@ class Orchestrator {
 
   /** Sends a prompt to the worker for a new run; a failure to start becomes a failed report. */
   async run(meta, text, parent) {
+    const w = this.track(meta.id);
     try {
-      await this.sessions.deliver(meta.id, text, { origin: 'agent', from: this.ref(parent) });
+      const { messageId } = await this.sessions.deliver(meta.id, text, { origin: 'agent', from: this.ref(parent) });
+      if (messageId) w.unread.add(messageId);
     } catch (e) {
-      if (this.sessions.metas.get(meta.id) === meta && ACTIVE.has(meta.delegation.status)) {
+      if (this.sessions.metas.get(meta.id) === meta && (ACTIVE.has(meta.delegation.status) || w.reopen)) {
+        w.reopen = false;
         this.finish(meta, 'failed', `The worker could not start: ${e.message}`, true);
       }
     }
@@ -946,8 +951,23 @@ class Orchestrator {
         if (d.status === 'starting' || d.status === 'waiting') this.update(meta, { status: 'running' });
         // The user continued a worker stopped by the limit in its own chat: no automatic resume on top.
         if (d.status === 'limit' && d.resumeAt) this.cancelResume(meta, 'automatic resume canceled: the user continued the session');
+        // The coordinator's message came too late for the turn that ended: this one answers it.
+        if (!w.stop && !ACTIVE.has(d.status) && (w.reopen || w.unread.size)) {
+          this.update(meta, { runs: (d.runs || 0) + 1, status: 'running', note: undefined, startedAt: this.clock.now() });
+        }
+        w.reopen = false;
         // A stop asked while the CLI was starting (halt): the run already ended as stopped.
         if (w.stop && !ACTIVE.has(d.status)) void this.sessions.interrupt(meta.id).catch(() => {});
+        return;
+      case 'user.external':
+        // What a finished worker gets from an agent is a message that waited for its turn to end.
+        if (ev.origin === 'agent' && !ACTIVE.has(d.status)) w.reopen = true;
+        return;
+      case 'user.delivered':
+        if (w.unread.delete(ev.messageId) && !ACTIVE.has(d.status)) w.reopen = true;
+        return;
+      case 'exit': // what the process had not read is gone with it
+        w.unread.clear();
         return;
       case 'block.start':
         if (ev.blockType === 'text' && !ev.parentToolId && ev.label !== 'plano') w.blocks.set(ev.blockId, '');
@@ -1005,6 +1025,8 @@ class Orchestrator {
     w.text = '';
     w.blocks.clear();
     this.clearWait(w);
+    w.reopen = false;
+    if (stop) w.unread.clear();
     // Not a run of the coordinator's (the user wrote in a finished worker, or a stopped start).
     if (!ACTIVE.has(d.status)) { this.scheduleIdle(meta); return; }
     if (stop === 'coordinator') return this.finish(meta, 'stopped', text || '(stopped before its final message)', false, { notify: false });

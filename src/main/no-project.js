@@ -15,10 +15,20 @@ function createFolder(userData, id) {
   return dir;
 }
 
-/** Removes the folder only when it is empty: what an agent wrote there is never deleted. */
+/**
+ * Removes the folder only when it is empty: what an agent wrote there is never deleted. False when
+ * it is still there and empty (a process works in it), so it is worth trying again.
+ */
 function removeIfEmpty(userData, cwd) {
-  if (!isNoProject(userData, cwd)) return;
-  try { fs.rmdirSync(cwd); } catch { /* has files, is in use or is gone */ }
+  if (!isNoProject(userData, cwd)) return true;
+  try { fs.rmdirSync(cwd); return true; } catch (e) { return e.code === 'ENOTEMPTY' || e.code === 'ENOENT'; }
 }
 
-module.exports = { isNoProject, createFolder, removeIfEmpty };
+/** Empty folders whose session is gone (deleted while a process still held the folder). */
+function sweep(userData, hasSession) {
+  let names;
+  try { names = fs.readdirSync(root(userData)); } catch { return; } // no such session yet
+  for (const name of names) if (!hasSession(name)) removeIfEmpty(userData, path.join(root(userData), name));
+}
+
+module.exports = { isNoProject, createFolder, removeIfEmpty, sweep };

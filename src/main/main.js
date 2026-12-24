@@ -5,7 +5,7 @@ const fs = require('fs');
 const { fileURLToPath } = require('node:url');
 const { SessionManager } = require('./session-manager');
 const { MobileServer, RequestError } = require('./mobile-server');
-const { detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
+const { findCli, detectAll, detectOne, readVersion, npmFor } = require('./cli-detect');
 const { spawnLogged } = require('./providers/base');
 const { TaskRegistry } = require('./app-tasks');
 const { CliUpdates } = require('./cli-updates');
@@ -17,6 +17,7 @@ const gitWorktree = require('./git-worktree');
 const gitDiscard = require('./git-discard');
 const attachments = require('./attachments');
 const { THUMB_MAX } = require('./tool-images');
+const { guardClose, unsavedMessage } = require('./close-guard');
 
 // Thumbnail for an image a model read through a tool: from its file path or its data URL,
 // 320px on the longest side as a PNG/JPEG data URL (null when Electron cannot decode it).
@@ -90,10 +91,29 @@ let skills = null;
 function commandPathFor(provider) {
   const override = readSettings().paths?.[provider];
   if (override) return override;
-  return providersCache?.[provider]?.path || provider;
+  return knownPaths[provider] || provider;
 }
+// Where the last detection found each CLI. Kept while a new detection runs: the bare name would only
+// start what PATH resolves to an .exe (not npm's .cmd).
+let knownPaths = {};
 let providersCache = null;
 let providersPending = null;
+
+function setProviders(r) {
+  providersCache = r;
+  knownPaths = Object.fromEntries(Object.values(r).filter((p) => p.path).map((p) => [p.id, p.path]));
+}
+
+/**
+ * Right after the app opens, a session may start before the detection ends: finds where its CLI is,
+ * without waiting for every CLI to tell its version and login.
+ */
+async function locateCli(provider) {
+  if (!provider || providersCache || knownPaths[provider] || readSettings().paths?.[provider]) return;
+  await shellPathReady;
+  const found = await findCli(provider).catch(() => null);
+  if (found) knownPaths[provider] ??= found;
+}
 
 /** Detected CLIs. One detection at a time: startup, the window and the update check share it. */
 function getProviders(force = false) {
@@ -101,7 +121,7 @@ function getProviders(force = false) {
   if (providersPending && !force) return providersPending;
   const p = shellPathReady
     .then(() => detectAll(readSettings().paths || {}))
-    .then((r) => { if (providersPending === p) { providersCache = r; providersPending = null; } return r; },
+    .then((r) => { if (providersPending === p) { setProviders(r); providersPending = null; } return r; },
       (e) => { if (providersPending === p) providersPending = null; throw e; });
   providersPending = p;
   return p;
@@ -111,7 +131,7 @@ function getProviders(force = false) {
 async function refreshProvider(id) {
   const one = await detectOne(id, readSettings().paths?.[id]);
   const all = await getProviders();
-  providersCache = { ...all, [id]: one };
+  setProviders({ ...all, [id]: one });
   sendToWindow('providers:changed', providersCache);
   return one;
 }
@@ -197,26 +217,19 @@ function createWindow() {
     });
   }
   stopAttentionOnFocus(win);
-  let drained = false;
-  let draining = false;
   const window = win;
-  window.on('close', (event) => {
-    if (drained || window.webContents.isCrashed()) return;
-    event.preventDefault();
-    if (draining) return;
-    draining = true;
-    const deadline = new Promise((resolve) => { setTimeout(resolve, 5000).unref(); });
-    const flush = (async () => {
+  guardClose(window, {
+    // A scripted run has nobody to answer the question.
+    unsaved: async () => (scriptFile ? [] : window.webContents.executeJavaScript('window.__ws?.unsaved?.() ?? []')),
+    confirm: async (names) => (await dialog.showMessageBox(window, unsavedMessage(names))).response === 0,
+    onKeep: () => { quitting = false; },
+    drain: async () => {
       if (sessions.flushTimer) clearTimeout(sessions.flushTimer);
       sessions.flush();
       await sessions.forwarding;
       await window.webContents.executeJavaScript('window.__ws?.flushSnapshots()');
       await sessions.transcripts.drain();
-    })();
-    Promise.race([flush, deadline]).catch(console.warn).finally(() => {
-      drained = true;
-      if (!window.isDestroyed()) window.close();
-    });
+    },
   });
   win.on('closed', () => { win = null; });
 }
@@ -244,10 +257,13 @@ const mobile = new MobileServer({
 // Channels that start processes (CLIs, shells) wait for the login shell's PATH (Linux/macOS).
 const NEEDS_SHELL_PATH = new Set(['updates:check', 'updates:preflight', 'updates:run', 'term:create', 'session:create', 'session:start', 'session:send', 'session:steer', 'session:action', 'history:list', 'history:import', 'history:transfer', 'search:sync', 'search:describe', 'git:status', 'git:diff', 'git:worktreeInfo', 'git:discard', 'git:undoDiscard', 'session:removeWithWorktree', 'skills:list', 'skills:search', 'skills:preview', 'skills:check', 'skills:run', 'skills:library', 'skills:syncLibrary']);
 
+const STARTS_CLI = new Set(['session:start', 'session:send', 'session:steer', 'session:action', 'session:refresh']);
+
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, async (_e, ...args) => {
     try {
       if (NEEDS_SHELL_PATH.has(channel)) await shellPathReady;
+      if (STARTS_CLI.has(channel)) await locateCli(sessions.metas.get(args[0])?.provider);
       return { ok: true, data: await fn(...args) };
     } catch (err) { return { ok: false, error: err && err.message ? err.message : String(err) }; }
   });
@@ -261,7 +277,8 @@ function registerIpc() {
   handle('mobile:status', () => mobile.status());
   handle('mobile:enable', (enabled, options) => mobile.setEnabled(enabled === true, options));
   handle('settings:set', (patch) => {
-    const s = { ...readSettings(), ...patch };
+    const before = readSettings();
+    const s = { ...before, ...patch };
     if ('theme' in patch) { s.theme = normalizeTheme(s.theme); applyTheme(nativeTheme, s.theme); }
     if ('logRetentionDays' in patch && s.logRetentionDays !== 0 && !LOG_AGES.includes(s.logRetentionDays)) throw new Error('Retenção de logs inválida.');
     if ('orchestration' in patch) {
@@ -269,7 +286,12 @@ function registerIpc() {
       const n = Math.round(Number(o.maxWorkers));
       s.orchestration = { enabled: o.enabled !== false, maxWorkers: n >= 1 && n <= 8 ? n : DEFAULT_SETTINGS.orchestration.maxWorkers };
     }
-    writeSettings(s); providersCache = null; providersPending = null;
+    writeSettings(s);
+    if ('paths' in patch) { // only this changes what a detection finds
+      for (const id of Object.keys(knownPaths)) if (s.paths?.[id] !== before.paths?.[id]) delete knownPaths[id];
+      providersCache = null;
+      providersPending = null;
+    }
     return s;
   });
 
@@ -343,6 +365,8 @@ function registerIpc() {
     const wt = m.worktree;
     const others = [...sessions.metas.values()].filter((x) => x.id !== id && (contains(wt.path, x.cwd) || (x.worktree && contains(wt.path, x.worktree.path))));
     if (others.length) throw new Error(`O worktree também é usado por: ${others.map((x) => `"${x.title}"`).join(', ')}. Exclua só a sessão, ou exclua as outras antes.`);
+    // Asked before anything stops: the answer may be to keep the session as it is.
+    if (!force && await gitWorktree.dirty(wt.path)) return { removed: false, dirty: true };
     // Nothing of the app may hold the folder: the session's CLI and terminals opened in it.
     const hadProcess = sessions.providers.has(id);
     await sessions.stop(id);
@@ -382,7 +406,7 @@ function registerIpc() {
       if (m.nativeId) knownNative.set(`${m.provider}:${m.nativeId}`, m.id);
       if (m.imported?.nativeId) knownNative.set(`${m.provider}:${m.imported.nativeId}`, m.id);
     }
-    return history.list(p.path, { knownNative, force: !!force, previousPaths: p.previousPaths || [] });
+    return history.list(p.path, { knownNative, force: !!force, previousPaths: p.previousPaths || [], movedAt: p.movedAt || {} });
   });
   // Import one of them: its history becomes the transcript and the CLI resumes it (or a fork of it).
   handle('history:import', async (desc) => {
@@ -496,7 +520,7 @@ function registerIpc() {
   handle('git:undoDiscard', (cwd, stash) => gitDiscard.undoDiscard(cwd, stash));
   handle('fs:list', (dir) => fsService.list(dir));
   handle('fs:read', (file) => fsService.read(file));
-  handle('fs:write', (file, content) => fsService.write(file, content));
+  handle('fs:write', (file, content, opts) => fsService.write(file, content, opts || {}));
   handle('fs:stat', (file) => fsService.stat(file));
   handle('fs:createFile', (dir, name) => fsService.createFile(dir, name));
   handle('fs:count', (dir) => fsService.countEntries(dir));
@@ -660,19 +684,22 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', async () => {
-  quitting = process.platform !== 'darwin';
+  quitting = quitting || process.platform !== 'darwin';
   await mobile.setEnabled(false);
   // Before the processes end: a worker killed by the shutdown is not a report to deliver (it is
   // marked interrupted at the next start).
   if (orchestrator && quitting) orchestrator.dispose();
   if (!quitting) connections?.cancelQueued();
   if (sessions) await sessions.disposeAll();
-  if (process.platform !== 'darwin') app.quit();
+  if (quitting) app.quit();
 });
 
 let kbFlushed = false;
 app.on('before-quit', (e) => {
   quitting = true;
+  // Quitting with the window open (Cmd+Q): it closes first, the usual way, so unsaved edits are
+  // asked about while everything still runs; `window-all-closed` then quits for good.
+  if (win && !win.isDestroyed()) { e.preventDefault(); win.close(); return; }
   void mobile.setEnabled(false);
   clearInterval(storageTimer);
   // Pending knowledge-base commits are written before the app exits (at most a few seconds),

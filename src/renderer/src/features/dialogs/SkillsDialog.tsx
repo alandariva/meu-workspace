@@ -2,7 +2,7 @@
 // the app (src/main/skills-manager.js). Tabs: installed skills (global or of the active project),
 // search in the skills.sh catalog / install from a source, and the skills library (a folder kept in
 // sync with the global skills at startup). Every change asks first (store/skills.ts).
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { AlertTriangle, ArrowUpCircle, ExternalLink, FolderOpen, Library, Loader2, PackagePlus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -87,16 +87,28 @@ function Installed() {
   const [showAll, setShowAll] = useState(false);
 
   useEffect(() => { if (scope === 'project' && !project) setScope('global'); }, [scope, project]);
+  // Answers can arrive out of order: only those for the scope on screen (and the last list) count.
+  const shownScope = useRef('');
+  shownScope.current = `${scope}|${cwd ?? ''}`;
+  const asked = useRef(0);
   const load = useCallback(() => {
+    const mine = ++asked.current;
     setError(null);
-    api.listSkills(scope, cwd).then(setItems, (e) => { setItems([]); setError(e.message); });
+    api.listSkills(scope, cwd).then(
+      (list) => { if (mine === asked.current) setItems(list); },
+      (e) => { if (mine === asked.current) { setItems([]); setError(e.message); } },
+    );
   }, [scope, cwd]);
   useEffect(() => { setItems(null); setUpdates(null); load(); }, [load]);
   useEffect(() => { if (rev) load(); }, [rev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const check = async () => {
+    const at = shownScope.current;
     setChecking(true);
-    try { setUpdates(new Set(await api.checkSkills(scope, cwd))); } catch (e: any) { toast.error(e.message); } finally { setChecking(false); }
+    try {
+      const found = new Set(await api.checkSkills(scope, cwd));
+      if (at === shownScope.current) setUpdates(found);
+    } catch (e: any) { toast.error(e.message); } finally { setChecking(false); }
   };
   const shown = (items || []).filter((s) => showAll || relevant(s));
   const hidden = (items || []).length - shown.length;

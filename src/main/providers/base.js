@@ -155,7 +155,12 @@ class BaseProvider extends EventEmitter {
     this.event('raw', { dir, line });
   }
 
-  spawnProcess(args, { onLine, onExit, showIncoming, env = {}, stdin = 'pipe', ipc = false } = {}) {
+  /**
+   * `onExit(code, signal)` runs once, also when the CLI could not be started at all (code null).
+   * `onlyCurrent`: once another process took this one's place in `this.proc` (a restart whose old
+   * process takes long to end), what the old one still says is only logged.
+   */
+  spawnProcess(args, { onLine, onExit, showIncoming, env = {}, stdin = 'pipe', ipc = false, onlyCurrent = false } = {}) {
     const spec = resolveSpawn(this.options.commandPath);
     if (!spec) throw new Error(`CLI do ${this.meta.provider} não encontrado. Configure o caminho em Configurações.`);
     const fullArgs = [...spec.prefixArgs, ...args];
@@ -177,10 +182,12 @@ class BaseProvider extends EventEmitter {
     const err = new LineSplitter();
     proc.stdout.setEncoding('utf8');
     proc.stderr.setEncoding('utf8');
+    const replaced = () => onlyCurrent && !!this.proc && this.proc !== proc;
     const readLine = (line) => {
       let msg = null;
       try { msg = JSON.parse(line); } catch { /* not json */ }
       this.raw('in', capRaw(showIncoming?.(msg) ?? line));
+      if (replaced()) return;
       try { onLine?.(msg, line); } catch (e) { this.log('error', `Falha ao processar evento: ${e.stack || e}`); }
     };
     proc.stdout.on('data', (chunk) => out.push(chunk).forEach(readLine));
@@ -190,19 +197,37 @@ class BaseProvider extends EventEmitter {
         this.log(/error|fatal|panic/i.test(line) ? 'error' : 'debug', line, 'stderr');
       }
     });
+    let ended = false;
+    const end = (code, signal) => {
+      if (ended) return;
+      ended = true;
+      if (replaced()) return;
+      // First the provider closes the turn, saying how it ended: Gemini's ends well with its process,
+      // while an 'exit' in the middle of a turn means the turn was cut (the window pauses the queue).
+      try { onExit?.(code, signal); } catch (e) { this.log('error', `Falha ao encerrar o turno: ${e.stack || e}`); }
+      // restarting: a new process takes its place for the message being sent.
+      this.event('exit', { code, signal, ...(this.restarting ? { restarting: true } : {}) });
+    };
     proc.on('error', (e) => {
+      if (proc.pid) { this.log('warn', `processo: ${e.message}`, 'spawn'); return; } // it runs: a signal or message failed
       this.log('error', `Erro ao iniciar processo: ${e.message}`);
       this.event('notice', { level: 'error', text: `Não foi possível iniciar o CLI: ${e.message}` });
       this.status('error', e.message);
+      end(null, null); // no process, so no 'exit' event: whoever waits for it would wait forever
     });
     proc.on('exit', (code, signal) => {
       out.flush().forEach(readLine);
       this.log(code === 0 ? 'info' : 'warn', `processo encerrado (code=${code}, signal=${signal || '-'})`, 'spawn');
-      this.event('exit', { code, signal });
-      onExit && onExit(code, signal);
+      end(code, signal);
     });
     if (proc.stdin) proc.stdin.on('error', (e) => this.log('warn', `stdin: ${e.message}`));
     return proc;
+  }
+
+  /** Whether this.proc is running (a process ended by a signal has a signalCode and no exitCode). */
+  alive() {
+    const p = this.proc;
+    return !!p && p.exitCode === null && !p.signalCode && !p.killed;
   }
 
   // `shown`: optional stand-in for the raw log (e.g. the message with base64 attachments elided).

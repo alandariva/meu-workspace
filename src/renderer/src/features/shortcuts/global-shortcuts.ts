@@ -10,7 +10,11 @@ import { shortcutsSuspended } from './keymap';
 
 type Handler = (st: AppState) => boolean | void;
 
-const anyDialogOpen = () => !!document.querySelector('[role="dialog"],[role="alertdialog"]');
+// Dialogs, menus and the open list of a select: Esc closes them and must not stop the agent.
+const overlayOpen = () => !!document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"][data-state="open"]');
+// Taken before anything reacts to the key: by the time it gets to the window, they have closed.
+let overlayAtKeydown = false;
+const noteOverlay = () => { overlayAtKeydown = overlayOpen(); };
 
 export const GLOBAL_HANDLERS: Record<string, Handler> = {
   'palette.toggle': (st) => A.setCommandOpen(!st.commandOpen),
@@ -34,7 +38,7 @@ export const GLOBAL_HANDLERS: Record<string, Handler> = {
     A.closeTab(st.activeTab);
   },
   'turn.interrupt': (st) => {
-    if (st.activeTab !== 'chat' || anyDialogOpen() || !A.active()?.turn) return false;
+    if (st.activeTab !== 'chat' || overlayAtKeydown || overlayOpen() || !A.active()?.turn) return false;
     A.interrupt();
   },
 };
@@ -57,7 +61,11 @@ export function handleGlobalKey(e: KeyboardEvent) {
 
 export function useGlobalShortcuts() {
   useEffect(() => {
+    window.addEventListener('keydown', noteOverlay, true);
     window.addEventListener('keydown', handleGlobalKey);
-    return () => window.removeEventListener('keydown', handleGlobalKey);
+    return () => {
+      window.removeEventListener('keydown', noteOverlay, true);
+      window.removeEventListener('keydown', handleGlobalKey);
+    };
   }, []);
 }

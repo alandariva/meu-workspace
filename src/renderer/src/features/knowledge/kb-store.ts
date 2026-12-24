@@ -4,9 +4,13 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import { api } from '@/store/api';
 import { getApp, setApp } from '@/store/app-store';
+import { folderKey } from '@/lib/projects.js';
 import type { KbNote, KbStatus } from '@/store/types';
 
 export type KbView = 'home' | 'note' | 'tasks' | 'activity';
+
+/** `base`: the saved text the editing started from (what is on disk must still be it when saving). */
+export interface NoteDraft { path: string; text: string; base: string }
 
 interface KbState {
   status: KbStatus | null;
@@ -14,11 +18,12 @@ interface KbState {
   view: KbView;
   path: string | null;       // open note (view === 'note')
   editing: boolean;
+  drafts: Record<string, NoteDraft>; // unsaved text by draftKey(): kept while other notes (or vaults) are open
   tick: number;              // vault changed
   changed: { paths: string[]; all?: boolean; author?: string } | null;
 }
 
-export const useKb = create<KbState>(() => ({ status: null, notes: [], view: 'home', path: null, editing: false, tick: 0, changed: null }));
+export const useKb = create<KbState>(() => ({ status: null, notes: [], view: 'home', path: null, editing: false, drafts: {}, tick: 0, changed: null }));
 const set = useKb.setState;
 
 let refreshing: Promise<void> | null = null;
@@ -77,6 +82,29 @@ export async function openDiary(date?: string) {
 
 export function setEditing(editing: boolean) { set({ editing }); }
 
+/** A note is its path inside a vault: another vault can have a note at the same one. */
+export const draftKey = (dir: string, path: string) => `${folderKey(dir)}|${path}`;
+
+/** The note's text in the editor; `saved` is the text it was opened with. */
+export function editNote(dir: string, path: string, text: string, saved: string) {
+  const key = draftKey(dir, path);
+  const base = useKb.getState().drafts[key]?.base ?? saved;
+  if (text === base) dropDraft(dir, path);
+  else set((s) => ({ drafts: { ...s.drafts, [key]: { path, text, base } } }));
+}
+
+export function dropDraft(dir: string, path: string) {
+  set((s) => { const { [draftKey(dir, path)]: _gone, ...drafts } = s.drafts; return { drafts }; });
+}
+
+/** `text` was written to disk; what was typed meanwhile stays as a draft over it. */
+export function draftSaved(dir: string, path: string, text: string) {
+  const key = draftKey(dir, path);
+  const d = useKb.getState().drafts[key];
+  if (!d || d.text === text) dropDraft(dir, path);
+  else set((s) => ({ drafts: { ...s.drafts, [key]: { path, text: d.text, base: text } } }));
+}
+
 // ------------------------------------------------------------------ helpers (same rules as src/main/kb)
 
 export const fold = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -91,7 +119,8 @@ export const unlink = (v: unknown) => String(v ?? '').trim().replace(/^\[\[|\]\]
 
 /** Splits "---\nfrontmatter\n---\nbody" (body lines keep their numbers, as in the main process). */
 export function splitNote(text: string): { fm: string | null; body: string; bodyStart: number } {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text; // BOM (old Notepad)
+  const lines = src.replace(/\r\n/g, '\n').split('\n');
   if (!/^---\s*$/.test(lines[0] || '')) return { fm: null, body: lines.join('\n'), bodyStart: 0 };
   const end = lines.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
   if (end < 0) return { fm: null, body: lines.join('\n'), bodyStart: 0 };

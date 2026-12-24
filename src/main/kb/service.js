@@ -127,10 +127,10 @@ class KbService extends EventEmitter {
     return out;
   }
 
-  // Reindexes changed files and drops deleted ones. Returns how many changed.
+  // Reindexes changed files and drops deleted ones. Returns the paths that changed.
   scan() {
     const known = this.index.known();
-    let n = 0;
+    const changed = [];
     for (const abs of this.walk()) {
       const rel = this.rel(abs);
       const st = fs.statSync(abs);
@@ -138,10 +138,10 @@ class KbService extends EventEmitter {
       known.delete(rel);
       if (k && k.mtime === Math.round(st.mtimeMs) && k.size === st.size) continue;
       this.indexFile(rel);
-      n++;
+      changed.push(rel);
     }
-    for (const rel of known.keys()) { this.index.remove(rel); n++; }
-    return n;
+    for (const rel of known.keys()) { this.index.remove(rel); changed.push(rel); }
+    return changed;
   }
 
   indexFile(rel) {
@@ -211,17 +211,37 @@ class KbService extends EventEmitter {
 
   startWatch() {
     try {
-      this.watcher = fs.watch(this.dir, { recursive: true }, (_ev, name) => {
+      const later = (key, fn) => {
+        clearTimeout(this.watchTimers.get(key));
+        this.watchTimers.set(key, setTimeout(() => { this.watchTimers.delete(key); fn(); }, 400));
+      };
+      this.watcher = fs.watch(this.dir, { recursive: true }, (ev, name) => {
         if (!name) return;
         const rel = toPosix(String(name));
-        if (!rel.toLowerCase().endsWith('.md') || rel.split('/').some((p) => p.startsWith('.') || p === 'node_modules')) return;
-        clearTimeout(this.watchTimers.get(rel));
-        this.watchTimers.set(rel, setTimeout(() => { this.watchTimers.delete(rel); this.onExternal(rel); }, 400));
+        if (rel.split('/').some((p) => p.startsWith('.') || p === 'node_modules')) return;
+        if (rel.toLowerCase().endsWith('.md')) later(rel, () => this.onExternal(rel));
+        // Renaming, moving or deleting a folder says nothing about the notes in it (Windows).
+        else if (ev === 'rename' && this.maybeFolder(rel)) later('*', () => this.onExternalFolder());
       });
       this.watcher.on('error', (e) => this.logFn('warn', `watcher: ${e.message}`));
     } catch (e) {
       this.logFn('warn', `não foi possível observar a pasta (${e.message}); edições externas só aparecem ao reabrir`);
     }
+  }
+
+  /** Whether `rel` is a folder, or was one with notes in it. */
+  maybeFolder(rel) {
+    try { return fs.statSync(this.abs(rel)).isDirectory(); } catch { /* gone */ }
+    return !!this.index && [...this.index.known().keys()].some((p) => p.startsWith(`${rel}/`));
+  }
+
+  onExternalFolder() {
+    this.enqueue(() => {
+      const paths = this.scan();
+      if (!paths.length) return;
+      for (const rel of paths) { this.written.delete(rel); this.git.queue(rel, { author: 'externo', label: 'edição fora do app' }); }
+      this.emit('changed', { paths, author: 'externo' });
+    }).catch((e) => this.logFn('warn', `reindexar a base: ${e.message}`));
   }
 
   onExternal(rel) {
@@ -308,10 +328,37 @@ class KbService extends EventEmitter {
     return def.byProject && projeto ? `projetos/${projeto}/${def.folder}` : def.folder;
   }
 
-  uniqueSlug(base) {
+  uniqueSlug(base, pathOf = null) {
     let slug = base;
-    for (let i = 2; this.index.slugTaken(slug); i++) slug = `${base}-${i}`;
+    for (let i = 2; this.index.slugTaken(slug) || (pathOf && this.onDisk(pathOf(slug))); i++) slug = `${base}-${i}`;
     return slug;
+  }
+
+  /**
+   * The vault path of an existing entry, whatever the case it was typed in ("tarefas.md" finds
+   * "Tarefas.md": the same file on Windows and macOS). Null when nothing is there. What the app
+   * creates on its own asks here first, so a file written by hand is never replaced.
+   */
+  onDisk(rel) {
+    let dir = this.dir;
+    const found = [];
+    for (const part of rel.split('/')) {
+      let names;
+      try { names = fs.readdirSync(dir); } catch { return null; }
+      const name = names.includes(part) ? part : names.find((n) => n.toLowerCase() === part.toLowerCase());
+      if (!name) return null;
+      found.push(name);
+      dir = path.join(dir, name);
+    }
+    return found.join('/');
+  }
+
+  /** The indexed note of a file that exists on disk (indexed now when the watcher has not seen it yet). */
+  existing(rel) {
+    const real = this.onDisk(rel);
+    if (!real) return null;
+    if (!this.index.byPath(real)) this.indexFile(real);
+    return this.index.byPath(real);
   }
 
   // ------------------------------------------------------------------ reading
@@ -380,10 +427,10 @@ class KbService extends EventEmitter {
         if (similar.length) return { status: 'parecidas', parecidas: similar };
       }
 
-      const slug = tipo === 'diario' ? baseSlug : this.uniqueSlug(def.dated ? `${today()}-${baseSlug}` : baseSlug);
-      if (tipo === 'diario' && this.index.slugTaken(slug)) throw new KbError(`o diário de ${slug} já existe; use kb_append`);
-      const folder = tipo === 'projeto' ? `projetos/${slug}` : this.folderFor(tipo, projeto);
-      const rel = `${folder}/${slug}.md`;
+      const pathOf = (s) => `${tipo === 'projeto' ? `projetos/${s}` : this.folderFor(tipo, projeto)}/${s}.md`;
+      const slug = tipo === 'diario' ? baseSlug : this.uniqueSlug(def.dated ? `${today()}-${baseSlug}` : baseSlug, pathOf);
+      const rel = pathOf(slug);
+      if (tipo === 'diario' && (this.index.slugTaken(slug) || this.onDisk(rel))) throw new KbError(`o diário de ${slug} já existe; use kb_append`);
       if (projeto && tipo !== 'projeto') this.ensureProject(projeto, ctx);
 
       const fields = {
@@ -449,12 +496,16 @@ class KbService extends EventEmitter {
     return out.sort((a, b) => b.similaridade - a.similaridade).slice(0, 3);
   }
 
-  // A project note for `slug` (created on first use, so project links resolve).
+  // The project note for `slug` (created on first use, so project links resolve). A file already
+  // there without the `tipo: projeto` field was written by hand: it is used as it is.
   ensureProject(slug, ctx) {
-    if (this.index.bySlug(slug).some((n) => n.tipo === 'projeto')) return;
+    const rel = `projetos/${slug}/${slug}.md`;
+    const hit = this.index.bySlug(slug).find((n) => n.tipo === 'projeto') || this.existing(rel);
+    if (hit) return hit;
     const name = this.projectName(ctx, slug);
     const entries = fm.fromObject({ tipo: 'projeto', resumo: `Projeto ${name}`, status: 'ativo', dono: 'ia', criado: stamp(), atualizado: stamp() }, COMMON_ORDER);
-    this.commitWrite(`projetos/${slug}/${slug}.md`, fm.join(entries, `# ${name}\n`), ctx);
+    this.commitWrite(rel, fm.join(entries, `# ${name}\n`), ctx);
+    return this.index.byPath(rel);
   }
 
   // Appends text to a section. On notes owned by the user, AI text goes to "Notas da IA".
@@ -541,8 +592,7 @@ class KbService extends EventEmitter {
       if (input.nota) doc = this.resolve(input.nota);
       else {
         const projeto = this.projectOf(ctx, input.projeto);
-        if (projeto) { this.ensureProject(projeto, ctx); doc = this.index.bySlug(projeto).find((n) => n.tipo === 'projeto'); }
-        if (!doc) doc = this.ensureInbox(ctx);
+        doc = projeto ? this.ensureProject(projeto, ctx) : this.ensureInbox(ctx);
       }
       let id;
       do id = `t-${crypto.randomBytes(3).toString('hex')}`; while (this.index.taskIdTaken(id));
@@ -570,7 +620,7 @@ class KbService extends EventEmitter {
   }
 
   ensureInbox(ctx) {
-    const hit = this.index.byPath('tarefas.md');
+    const hit = this.existing('tarefas.md');
     if (hit) return hit;
     const entries = fm.fromObject({ tipo: 'nota', resumo: 'Tarefas sem projeto', status: 'ativo', dono: 'ia', criado: stamp(), atualizado: stamp() }, COMMON_ORDER);
     this.commitWrite('tarefas.md', fm.join(entries, '# Tarefas\n'), ctx);
@@ -588,10 +638,20 @@ class KbService extends EventEmitter {
     return { path: rel, text, doc, backlinks: this.index.backlinks(doc.slug).map((n) => ({ path: n.path, slug: n.slug, titulo: n.titulo, tipo: n.tipo })) };
   }
 
-  saveRaw(rel, text, ctx = { author: 'humano' }) {
+  /**
+   * Saves the text typed in the app's editor. `base` is the text the editing started from: when the
+   * note on disk is no longer that, nor already `text` (an agent or another program wrote to it, or deleted it), nothing
+   * is written and the answer is { status: 'conflito' }. Without `base` it always writes.
+   */
+  saveRaw(rel, text, ctx = { author: 'humano' }, base = null) {
     return this.enqueue(() => {
       if (!/\.md$/i.test(rel)) throw new KbError('só arquivos .md');
-      this.abs(rel);
+      const abs = this.abs(rel);
+      if (base != null) {
+        let current = null;
+        try { current = fs.readFileSync(abs, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+        if (current !== base && current !== text) return { status: 'conflito', path: rel, apagada: current == null };
+      }
       this.commitWrite(rel, String(text ?? ''), { ...ctx, author: ctx.author || 'humano' });
       return { status: 'ok', path: rel };
     });
@@ -602,6 +662,8 @@ class KbService extends EventEmitter {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new KbError('data inválida');
     const hit = this.index.bySlug(date).find((n) => n.tipo === 'diario');
     if (hit) return hit.path;
+    const byHand = this.existing(`${TYPES.diario.folder}/${date}.md`); // no frontmatter: still that day's page
+    if (byHand) return byHand.path;
     const r = await this.note({ tipo: 'diario', titulo: date, data: date, nova: true }, { author: 'humano' });
     return r.caminho;
   }

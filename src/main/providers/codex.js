@@ -134,10 +134,6 @@ class CodexProvider extends BaseProvider {
 
   toolModeArgs() { return TMC.launchArgs(this.tm.requested, this.toolModeModel()); }
 
-  alive() {
-    return this.proc && this.proc.exitCode === null && !this.proc.killed;
-  }
-
   rpc(method, params = {}, timeoutMs = 60000) {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
@@ -168,6 +164,7 @@ class CodexProvider extends BaseProvider {
     if (!this.alive()) {
       this.tm.launchedArgs = this.toolModeArgs();
       this.proc = this.spawnProcess(['app-server', ...this.uiServerArgs(), ...this.tm.launchedArgs], {
+        onlyCurrent: true,
         showIncoming: (msg) => msg?.id != null && !msg.method && (msg.result?.config || this.pending.get(msg.id)?.method === 'config/read')
           ? JSON.stringify({ id: msg.id, method: 'config/read', status: msg.error ? 'error' : 'ok' })
           : null,
@@ -524,11 +521,12 @@ class CodexProvider extends BaseProvider {
     const old = this.proc;
     this.restarting = true;
     this.proc = null;
-    if (old && old.exitCode === null) {
+    if (old && old.exitCode === null && !old.signalCode) {
       await new Promise((resolve) => {
-        old.once('exit', resolve);
-        try { old.kill(); } catch { resolve(); }
-        setTimeout(resolve, 3000);
+        // Its own 'exit' may come when the new process is already in place.
+        const late = setTimeout(() => { this.onExit(null); resolve(); }, 3000);
+        old.once('exit', () => { clearTimeout(late); resolve(); });
+        try { old.kill(); } catch { /* the timer goes on without it */ }
       });
     }
     this.restarting = false;

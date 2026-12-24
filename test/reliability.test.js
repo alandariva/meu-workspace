@@ -109,6 +109,17 @@ const fail = (code) => { const e = new Error(code); e.code = code; throw e; };
     await m.update(meta.id, { archivedAt: null });
     assert.ok(!('archivedAt' in make().metas.get(meta.id)));
   });
+  await test('waiting for the usage limit is known without opening the session', async () => {
+    const m = make();
+    const meta = m.create({ provider: 'claude', cwd: tmp });
+    const save = (fields) => m.saveSnapshot(meta.id, { fields, length: 0, changed: [] });
+    await save({ autoResume: false, limitWait: { since: 1 } });
+    assert.ok(!('limitResume' in make().metas.get(meta.id)));
+    await save({ autoResume: true, limitWait: { since: 1 } });
+    assert.strictEqual(make().metas.get(meta.id).limitResume, true);
+    await save({ autoResume: true, limitWait: null });
+    assert.ok(!('limitResume' in make().metas.get(meta.id)));
+  });
   await test('a session that cannot be read is never replaced by an empty one', async () => {
     const m = make();
     const meta = m.create({ provider: 'claude', cwd: tmp });

@@ -2,6 +2,7 @@
 // File access for the explorer and editor panes.
 
 const path = require('path');
+const { isUtf8 } = require('buffer');
 
 // Under Electron, plain `fs` treats every .asar file as a folder: listing a folder that holds one
 // (a build's release/win-unpacked/resources, say) opens the archive and keeps it open for good,
@@ -21,15 +22,52 @@ const IMAGE_MIME = {
 
 async function list(dir) {
   const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  return entries
-    .map((e) => ({
-      name: e.name,
-      path: path.join(dir, e.name),
-      dir: e.isDirectory(),
-      heavy: e.isDirectory() && HEAVY.has(e.name),
-      hidden: e.name.startsWith('.'),
-    }))
+  const listed = await Promise.all(entries.map(async (e) => {
+    const full = path.join(dir, e.name);
+    const isDir = e.isDirectory() || (e.isSymbolicLink() && await linksToFolder(full));
+    return { name: e.name, path: full, dir: isDir, heavy: isDir && HEAVY.has(e.name), hidden: e.name.startsWith('.') };
+  }));
+  return listed
     .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }) : a.dir ? -1 : 1));
+}
+
+/** A link (a Windows junction too) to a folder. One to another computer is not followed (see locate). */
+async function linksToFolder(link) {
+  try {
+    const target = path.resolve(path.dirname(link), await fs.promises.readlink(link));
+    const share = shareOf(target);
+    if (share && share !== shareOf(path.resolve(link))) return false;
+    return (await fs.promises.stat(link)).isDirectory();
+  } catch { return false; } // broken, or a loop
+}
+
+// Text encodings of the editor. A file that is not valid UTF-8 opens as Windows-1252, where every
+// byte is a character, and is written back the same way: saving never changes bytes nobody edited.
+const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+const CP1252 = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
+  0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178]; // bytes 0x80-0x9f
+const CP1252_BYTE = new Map(CP1252.map((code, i) => [code, 0x80 + i]));
+
+function decodeText(buf) {
+  if (buf.subarray(0, 3).equals(BOM) && isUtf8(buf)) return { content: buf.toString('utf8', 3), encoding: 'utf8bom' };
+  if (isUtf8(buf)) return { content: buf.toString('utf8'), encoding: 'utf8' };
+  return { content: buf.toString('latin1').replace(/[\x80-\x9f]/g, (c) => String.fromCharCode(CP1252[c.charCodeAt(0) - 0x80])), encoding: 'windows-1252' };
+}
+
+/** { data } to write, or { unencodable } with the first character the encoding does not have. */
+function encodeText(content, encoding) {
+  const text = String(content ?? '');
+  if (encoding === 'utf8bom') return { data: Buffer.concat([BOM, Buffer.from(text, 'utf8')]) };
+  if (encoding !== 'windows-1252') return { data: Buffer.from(text, 'utf8') };
+  const data = Buffer.alloc(text.length);
+  let at = 0;
+  for (const c of text) {
+    const code = c.codePointAt(0);
+    const byte = code < 0x80 || (code >= 0xa0 && code <= 0xff) ? code : CP1252_BYTE.get(code);
+    if (byte === undefined) return { unencodable: c };
+    data[at++] = byte;
+  }
+  return { data: data.subarray(0, at) };
 }
 
 async function read(file) {
@@ -39,7 +77,7 @@ async function read(file) {
   const buf = await fs.promises.readFile(file);
   const sample = buf.subarray(0, Math.min(buf.length, 8000));
   if (sample.includes(0)) return { path: file, size: st.size, binary: true, content: null };
-  return { path: file, size: st.size, mtime: st.mtimeMs, content: buf.toString('utf8') };
+  return { path: file, size: st.size, mtime: st.mtimeMs, ...decodeText(buf) };
 }
 
 /** An image's bytes for the editor's viewer (Electron hands the Buffer over as a Uint8Array). */
@@ -52,7 +90,17 @@ async function readImage(file) {
   return { path: file, size: st.size, mtime: st.mtimeMs, mime, data: await fs.promises.readFile(file) };
 }
 
-/** A path seen in the chat (absolute, or relative to `base`) that exists on disk; null otherwise. */
+/** Network share of a Windows path ("\\\\host\\share", lower case); null for a local one. */
+function shareOf(p) {
+  const m = /^\\\\([^\\]+)\\([^\\]+)/.exec(p);
+  return m ? `${m[1]}\\${m[2]}`.toLowerCase() : null;
+}
+
+/**
+ * A path seen in the chat (absolute, or relative to `base`) that exists on disk; null otherwise.
+ * The text comes from a model: a path on another computer is not looked up, because just asking for
+ * it makes Windows sign in there with the user's credentials. The share `base` is on is fine.
+ */
 async function locate(base, p) {
   if (typeof p !== 'string' || !p.trim()) return null;
   let s = p.trim();
@@ -62,15 +110,47 @@ async function locate(base, p) {
   if (s === '~' || /^~[\\/]/.test(s)) s = path.join(require('os').homedir(), s.slice(1));
   const full = path.isAbsolute(s) ? path.resolve(s) : base ? path.resolve(base, s) : null;
   if (!full) return null;
+  const share = shareOf(full);
+  if (share && share !== shareOf(path.resolve(base || ''))) return null;
   try {
     const st = await fs.promises.stat(full);
     return { path: full, dir: st.isDirectory() };
   } catch { return null; }
 }
 
-async function write(file, content) {
-  await fs.promises.writeFile(file, content, 'utf8');
-  const st = await fs.promises.stat(file);
+const writes = new Map(); // file -> its last write, still running
+
+/** Runs `fn` after the writes of this file already asked for: each one checks what the previous left. */
+function afterWrites(file, fn) {
+  const full = path.resolve(file);
+  const key = process.platform === 'win32' ? full.toLowerCase() : full;
+  const run = (writes.get(key) || Promise.resolve()).then(fn);
+  const tail = run.catch(() => {}).then(() => { if (writes.get(key) === tail) writes.delete(key); });
+  writes.set(key, tail);
+  return run;
+}
+
+/**
+ * Saves the editor's text in `encoding` (from read). Nothing is written, and the answer says why,
+ * when the file is no longer the one that was read, going by `mtime` ({ conflict }), or the text has
+ * a character the encoding lacks ({ unencodable }). Without `mtime` it always writes.
+ */
+const write = (file, content, opts) => afterWrites(file, () => writeNow(file, content, opts));
+
+async function writeNow(file, content, { encoding = 'utf8', mtime = null } = {}) {
+  const { data, unencodable } = encodeText(content, encoding);
+  const before = await fs.promises.stat(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+  if (mtime != null && before && before.mtimeMs !== mtime) return { path: file, conflict: true };
+  if (unencodable) return { path: file, unencodable };
+  await fs.promises.writeFile(file, data);
+  let st = await fs.promises.stat(file);
+  // Two saves in the same tick of the clock would leave the same time, and the second would not look
+  // like a change to whoever read the first. The larger steps are for disks with coarser times (FAT).
+  for (const step of [2, 20, 4000]) {
+    if (!before || st.mtimeMs !== before.mtimeMs) break;
+    await fs.promises.utimes(file, st.atime, new Date(Math.floor(before.mtimeMs) + step)).catch(() => {});
+    st = await fs.promises.stat(file);
+  }
   return { path: file, size: st.size, mtime: st.mtimeMs };
 }
 
@@ -130,8 +210,13 @@ async function trash(p, trashItem) {
   return { path: full, dir: st.isDirectory() };
 }
 
-/** What a folder holds, for the delete confirmation; stops counting at `limit` entries. */
+/**
+ * What a folder holds, for the delete confirmation; stops counting at `limit` entries. A link to a
+ * folder ({ link: true }) holds nothing of its own.
+ */
 async function countEntries(dir, limit = 20000) {
+  const own = await fs.promises.lstat(dir).catch(() => null);
+  if (own?.isSymbolicLink()) return { files: 0, dirs: 0, truncated: false, link: true };
   let files = 0;
   let dirs = 0;
   let truncated = false;

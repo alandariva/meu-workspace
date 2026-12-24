@@ -101,6 +101,13 @@ class KbHost {
       if (!s) throw new Error('A base de conhecimento está desativada');
       return s;
     };
+    // `dir`: the vault the window is showing. A note is known by its path inside it, and the same path
+    // in another vault (just switched) is another note.
+    const showing = async (dir) => {
+      const s = await kb();
+      if (typeof dir === 'string' && dir !== s.dir) throw new Error('A pasta da base de conhecimento mudou: abra a nota de novo.');
+      return s;
+    };
     const human = { author: 'humano' };
     handle('kb:status', () => this.status());
     handle('kb:configure', async (patch) => {
@@ -113,17 +120,17 @@ class KbHost {
       return this.status();
     });
     handle('kb:list', async () => (await kb()).list());
-    handle('kb:read', async (rel) => (await kb()).readRaw(rel));
-    handle('kb:save', async (rel, text) => (await kb()).saveRaw(rel, text, human));
+    handle('kb:read', async (rel, dir) => (await showing(dir)).readRaw(rel));
+    handle('kb:save', async (rel, text, base, dir) => (await showing(dir)).saveRaw(rel, text, human, typeof base === 'string' ? base : null));
     handle('kb:create', async (o) => {
       const r = await (await kb()).note({ tipo: o?.tipo || 'nota', titulo: o?.titulo, resumo: o?.resumo, projeto: o?.projeto, nova: true }, human);
       return r.caminho;
     });
     handle('kb:diary', async (date) => (await kb()).diary(date || undefined));
-    handle('kb:delete', async (rel) => (await kb()).deleteNote(rel, human));
+    handle('kb:delete', async (rel, dir) => (await showing(dir)).deleteNote(rel, human));
     handle('kb:search', async (q, opts) => (await kb()).search(String(q || ''), opts || {}).map(({ body, ...n }) => n));
     handle('kb:tasks', async (filters) => (await kb()).tasks(filters || {}));
-    handle('kb:toggleTask', async (rel, line, done) => (await kb()).toggleTaskAt(rel, line, done, human));
+    handle('kb:toggleTask', async (rel, line, done, dir) => (await showing(dir)).toggleTaskAt(rel, line, done, human));
     handle('kb:history', async (limit) => (await kb()).history(limit || 60));
     handle('kb:show', async (sha) => (await kb()).git.show(sha));
     handle('kb:revert', async (sha) => (await kb()).revert(sha));

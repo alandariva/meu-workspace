@@ -112,12 +112,25 @@ const same = (a, b) => assert.strictEqual(path.resolve(a).toLowerCase(), path.re
 
   await test('a worktree with changes is kept unless forced', async () => {
     put(made.path, 'new.txt', 'x\n');
+    assert.strictEqual(await wt.dirty(made.path), true); // what main.js asks before stopping anything
     assert.deepStrictEqual(await wt.remove({ path: made.path, repo }), { removed: false, dirty: true });
     assert.ok(fs.existsSync(made.path));
     assert.deepStrictEqual(await wt.remove({ path: made.path, repo, force: true }), { removed: true });
     assert.ok(!fs.existsSync(made.path));
     // the branch and its commits stay
     assert.ok(run(repo, 'branch', '--list', 'claude/1').includes('claude/1'));
+  });
+
+  await test('new files count even when git is set not to show them', async () => {
+    run(repo, 'config', 'status.showUntrackedFiles', 'no');
+    const w = await wt.create({ cwd: repo, branch: 'hidden' });
+    put(w.path, 'new.txt', 'x\n');
+    assert.strictEqual(await wt.dirty(w.path), true);
+    assert.deepStrictEqual(await wt.remove({ path: w.path, repo }), { removed: false, dirty: true });
+    assert.ok(fs.existsSync(path.join(w.path, 'new.txt')));
+    fs.rmSync(path.join(w.path, 'new.txt'));
+    assert.deepStrictEqual(await wt.remove({ path: w.path, repo }), { removed: true });
+    run(repo, 'config', '--unset', 'status.showUntrackedFiles');
   });
 
   await test('never removes the main folder; a folder already gone is just pruned', async () => {

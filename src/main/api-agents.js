@@ -81,7 +81,8 @@ class ApiAgentStore {
 
   /**
    * Creates (no id) or updates an agent. apiKey: undefined keeps the stored key, '' or null
-   * removes it, any other string replaces it.
+   * removes it, any other string replaces it. A stored key never follows the agent to another kind
+   * of API: it would be sent to a service it does not belong to.
    */
   save(input) {
     if (!input || typeof input !== 'object') throw new Error('Dados do agente inválidos.');
@@ -95,6 +96,7 @@ class ApiAgentStore {
     if (input.id && !existing) throw new Error('Agente não encontrado.');
     const now = Date.now();
     const agent = existing || { id: crypto.randomUUID(), createdAt: now };
+    const otherService = !!existing && existing.kind !== kind;
     Object.assign(agent, {
       name, kind,
       baseUrl: baseUrl && baseUrl !== KINDS[kind].defaultBaseUrl ? baseUrl : '',
@@ -109,7 +111,7 @@ class ApiAgentStore {
       const plain = input.apiKey.trim();
       agent.key = this.encryptKey(plain);
       agent.keyHint = plain.length > 8 ? plain.slice(-4) : '';
-    }
+    } else if (otherService) { delete agent.key; delete agent.keyHint; }
     agent.keyEncrypted = agent.key ? agent.key.enc === 'os' : undefined;
     if (!existing) this.agents.push(agent);
     this.persist();

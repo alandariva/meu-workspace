@@ -281,7 +281,7 @@ export function KnowledgeView() {
   if (!status.enabled || status.error) return <Disabled />;
   const main: Record<KbView, React.ReactNode> = {
     home: <HomeView />,
-    note: path ? <NoteView key={path} path={path} /> : <HomeView />,
+    note: path ? <NoteView key={`${status.dir}|${path}`} dir={status.dir} path={path} /> : <HomeView />,
     tasks: <TasksView />,
     activity: <ActivityView />,
   };

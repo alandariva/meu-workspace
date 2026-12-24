@@ -29,7 +29,8 @@ class HistoryService {
   // knownNative: Map(`${provider}:${nativeId}` -> app session id) for sessions already in the app.
   // previousPaths: where the project folder was before it moved (project-move.js). The CLIs keep
   // the folder each session was recorded in, so those are listed too, shown at the new path.
-  async list(folder, { knownNative = new Map(), force = false, previousPaths = [] } = {}) {
+  // movedAt: when it left each one (ProjectStore.relocate).
+  async list(folder, { knownNative = new Map(), force = false, previousPaths = [], movedAt = {} } = {}) {
     const old = previousPaths.filter((p) => p && folderKey(p) !== folderKey(folder) && !contains(folder, p));
     const key = [folder, ...old].join('\n');
     const hit = this.cache.get(key);
@@ -45,7 +46,8 @@ class HistoryService {
       const id = `${s.provider}:${s.nativeId}`;
       if (seen.has(id)) return;
       seen.add(id);
-      sessions.push(movedSession(s, folder, old));
+      const shown = movedSession(s, folder, old, movedAt);
+      if (shown) sessions.push(shown);
     };
     if (claude.status === 'fulfilled') claude.value.forEach(add); else errors.claude = String(claude.reason?.message || claude.reason);
     if (codex.status === 'fulfilled') codex.value.forEach(add); else errors.codex = String(codex.reason?.message || codex.reason);
@@ -95,11 +97,13 @@ class HistoryService {
   }
 }
 
-// A session recorded in a previous path of the project: shown (and resumed) at the new path.
-function movedSession(s, folder, previousPaths) {
+// A session recorded in a previous path of the project: shown (and resumed) at the new path. null for
+// one started there after the project left: it belongs to whatever folder is at that path now.
+function movedSession(s, folder, previousPaths, movedAt = {}) {
   if (!s.cwd || contains(folder, s.cwd)) return s;
   for (const p of previousPaths) {
     const next = remapPath(s.cwd, p, folder);
+    if (next && s.createdAt > movedAt[folderKey(p)]) return null;
     if (next) return { ...s, cwd: next, extra: { ...(s.extra || {}), cwdMissing: false, recordedCwd: s.cwd, movedFrom: p } };
   }
   return s;

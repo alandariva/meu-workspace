@@ -375,6 +375,58 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
     await env.sm.disposeAll();
   });
 
+  await test('a message that misses the end of the turn starts a new run, and its answer is reported', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    // Claude Code: the steer is accepted, and the CLI says later when it was read.
+    const worker = await delegate(env, parent, { agent: 'claude', title: 'T' });
+    const cli = FakeProvider.of(worker.id);
+    const ids = [];
+    cli.steer = async (_text, _files, messageId) => { ids.push(messageId); return { mode: 'steered', awaitingDelivery: true }; };
+    const say = (text) => env.call(parent.id, 'message', { to: worker.delegation.taskId, text });
+    await say('lida neste turno');
+    await env.clock.advance(0);
+    cli.event('user.delivered', { messageId: ids[0] });
+    await say('chegou tarde');
+    await env.clock.advance(0);
+    cli.endTurn('primeiro');
+    await env.clock.advance(1500);
+    assert.strictEqual(worker.delegation.status, 'completed');
+    // The CLI runs the message as a turn of its own.
+    cli.busy = true;
+    cli.event('turn.start', { turnId: 'x2', external: true });
+    cli.event('user.delivered', { messageId: ids[1] });
+    assert.strictEqual(worker.delegation.status, 'running');
+    assert.strictEqual(worker.delegation.runs, 2);
+    cli.endTurn('segundo');
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), /· completed\] T\nsegundo$/);
+    // The user writes in the worker's own chat: nobody else's business.
+    const reports = texts(parent.id).length;
+    await env.sm.send(worker.id, 'só entre nós');
+    assert.strictEqual(worker.delegation.status, 'completed');
+    cli.endTurn('certo');
+    await env.clock.advance(1500);
+    assert.strictEqual(texts(parent.id).length, reports);
+    await env.sm.disposeAll();
+  });
+
+  await test('a message held until the turn ends (CLI without steer) is answered with a report too', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { agent: 'gemini', title: 'G' });
+    await env.call(parent.id, 'message', { to: worker.delegation.taskId, text: 'mais isto' });
+    await env.clock.advance(0);
+    FakeProvider.of(worker.id).endTurn('primeiro');
+    await env.clock.advance(1500);
+    assert.strictEqual(texts(worker.id).pop(), '[from coordinator] mais isto');
+    assert.strictEqual(worker.delegation.status, 'running');
+    FakeProvider.of(worker.id).endTurn('segundo');
+    await env.clock.advance(1500);
+    assert.match(texts(parent.id).pop(), /· completed\] G\nsegundo$/);
+    await env.sm.disposeAll();
+  });
+
   await test('a worker asks its coordinator with message(to="parent")', async () => {
     const env = setup();
     const parent = env.coordinator();
@@ -810,6 +862,20 @@ const agentEvents = (env, id) => { env.sm.flush(); return env.events.filter((e) 
     assert.strictEqual(worker.delegation.status, 'stopped');
     await env.clock.advance(1500);
     assert.match(texts(parent.id)[0], /· codex · stopped by the user\] P\n/);
+    await env.sm.disposeAll();
+  });
+
+  await test('stopping a process that says nothing more still ends the run', async () => {
+    const env = setup();
+    const parent = env.coordinator();
+    const worker = await delegate(env, parent, { title: 'Mudo' });
+    FakeProvider.of(worker.id).dispose = async () => {};
+    await env.sm.stop(worker.id);
+    assert.strictEqual(worker.delegation.status, 'stopped');
+    FakeProvider.of(worker.id).event('turn.end', { turnId: 't1', isError: true, error: 'atrasado' });
+    await env.clock.advance(1500);
+    assert.strictEqual(texts(parent.id).length, 1);
+    assert.match(texts(parent.id)[0], /stopped by the user\] Mudo/);
     await env.sm.disposeAll();
   });
 

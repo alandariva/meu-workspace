@@ -418,8 +418,8 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       tl(s, ev, '▶', 'Turno iniciado');
       return;
     case 'turn.end': {
-      const a = s.current || ([...s.items].reverse().find((i) => i.type === 'assistant') as AssistantItem | undefined);
       const turn = s.turn;
+      const a = s.current || lastOfTurn(s, turn?.startedAt);
       const lastTurnUsage = s.usage.lastTurn;
       const usage = lastTurnUsage && (lastTurnUsage.turnId === ev.turnId || ev.ts - (lastTurnUsage.ts || 0) < 5000) ? lastTurnUsage : null;
       if (a) {
@@ -735,7 +735,9 @@ export function applyEvent(s: SessionState, ev: WsEvent) {
       }
       return;
     case 'exit':
-      s.awaitingTurn = false;
+      // The old process of a restart (new effort, permission or execution mode): the message just
+      // sent goes to the new one, and its turn is still to come.
+      if (!ev.restarting) s.awaitingTurn = false;
       markUnconfirmedDeliveries(s);
       if (s.turn) { s.turn = null; s.current = null; if (s.queue.length) s.queuePaused = true; }
       for (const t of s.bgTasks) if (t.status === 'running') { bgFinish(s, ev, t, 'lost'); bgSyncTool(s, t); }
@@ -877,6 +879,17 @@ export function setUserDelivery(s: SessionState, item: UserItem, delivery: NonNu
   if (delivery === 'delivered' || delivery === 'new-turn') item.deliveredAt = ts;
   item.v++;
   s.version++;
+}
+
+/** The latest answer of the turn that is ending; none when it failed before writing anything. */
+function lastOfTurn(s: SessionState, startedAt?: number): AssistantItem | undefined {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (startedAt != null && it.ts < startedAt) return undefined;
+    if (it.type === 'assistant') return it;
+    if (startedAt == null && it.type === 'user') return undefined;
+  }
+  return undefined;
 }
 
 function markUnconfirmedDeliveries(s: SessionState) {

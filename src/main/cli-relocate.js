@@ -82,7 +82,8 @@ async function relocateCodex(threads, commandPath, { timeoutMs = CODEX_TIMEOUT_M
   let seq = 0;
   let buf = '';
   const pending = new Map();
-  const failAll = (e) => { for (const p of pending.values()) p.reject(e); pending.clear(); };
+  let failed = null; // set once: nothing sent after that would be answered
+  const failAll = (e) => { failed ||= e; for (const p of pending.values()) p.reject(e); pending.clear(); };
   proc.stdout.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => {
     buf += chunk;
@@ -108,6 +109,7 @@ async function relocateCodex(threads, commandPath, { timeoutMs = CODEX_TIMEOUT_M
   proc.on('error', (e) => failAll(new Error(`não foi possível iniciar o Codex (${e.message})`)));
   proc.on('exit', () => failAll(new Error('o codex app-server encerrou')));
   const rpc = (method, params) => new Promise((resolve, reject) => {
+    if (failed) { reject(failed); return; }
     const id = ++seq;
     pending.set(id, { resolve, reject });
     proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');

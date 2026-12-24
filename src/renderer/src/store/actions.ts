@@ -10,7 +10,7 @@ import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, New
 import type { PlanningNoteChange, PlanningTarget } from './types';
 import type { Item, Part, SnapshotPatch, ToolPart } from './types';
 // Pure JS modules shared with the node tests.
-import { delegatedChildCounts, inFolder, initialSessionTreeLists, initialTreeLists, resolveProjectOpen, resolveSessionOpen, remapPath, subagentCountsByProject, projectOf } from '@/lib/projects.js';
+import { delegatedChildCounts, folderKey, inFolder, initialSessionTreeLists, initialTreeLists, resolveProjectOpen, resolveSessionOpen, remapPath, subagentCountsByProject, projectOf } from '@/lib/projects.js';
 import { answersFromAction } from '@/features/chat/openui-requests.js';
 import type { SurfaceAction } from '@/features/chat/OpenUiForm';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
@@ -49,6 +49,7 @@ export async function init() {
     ready: true,
   });
   api.onEvents(onEvents);
+  void loadLimitWaits(metas);
   detectProviders(false);
   void loadApiAgents();
   const lastSession = metas.find((m) => m.id === settings.lastSessionId);
@@ -367,11 +368,16 @@ export function ensureLoaded(id: string): Promise<SessionState | null> {
   return pending;
 }
 
+// What the user asked to see last: a session that takes long to load does not take the screen from it.
+let selection = 0;
+
 export async function selectSession(id: string) {
+  const mine = ++selection;
   const st = getApp();
   if (st.activeId && st.activeId !== id) void saveNow(st.activeId).catch(console.warn);
   let s: SessionState | null;
   try { s = await ensureLoaded(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
+  if (mine !== selection) return;
   if (!s) { toast.error('Sessão não encontrada'); return; }
   const proj = projectOf(s.meta, getApp().projects);
   setApp((cur) => ({
@@ -610,6 +616,14 @@ export async function resumeAfterLimit(id: string, manual = false) {
   scheduleSave(id);
   if (!manual) toast.info(`Limite reiniciado: continuando "${s.meta.title}".`);
   await sendTo(s, resumeMessage(s), [], undefined, manual ? undefined : 'auto-resume');
+}
+
+/** After the app restarts: sessions waiting for the limit are loaded, or they would only continue once opened. */
+async function loadLimitWaits(metas: SessionMeta[]) {
+  for (const m of metas) {
+    if (!m.limitResume || m.archivedAt || m.delegation?.parentId) continue;
+    try { await ensureLoaded(m.id); } catch (e) { console.warn(e); }
+  }
 }
 
 function checkLimitResumes() {
@@ -1012,6 +1026,7 @@ export function allProjectsOpen() {
 }
 
 export function selectProject(id: string | null) {
+  selection++;
   if (id) loadExternal(id);
   const st = getApp();
   if (st.activeId) void saveNow(st.activeId).catch(console.warn);
@@ -1220,11 +1235,16 @@ export async function openExternal(s: ExternalSession): Promise<string | null> {
 /** Opens the file in the center tabs (line: brought into view and given the cursor). */
 export function openFile(path: string, line?: number | null) {
   if (!path) return;
-  setApp((st) => ({
-    tabs: st.tabs.includes(path) ? st.tabs : [...st.tabs, path],
-    activeTab: path,
-    ...(line ? { editorLine: { path, line, nonce: (st.editorLine?.nonce || 0) + 1 } } : {}),
-  }));
+  setApp((st) => {
+    // The same file written another way (drive letter, case, slashes) is the tab already open.
+    const open = st.tabs.find((t) => folderKey(t) === folderKey(path));
+    const tab = open ?? path;
+    return {
+      tabs: open ? st.tabs : [...st.tabs, path],
+      activeTab: tab,
+      ...(line ? { editorLine: { path: tab, line, nonce: (st.editorLine?.nonce || 0) + 1 } } : {}),
+    };
+  });
 }
 
 /** Right panel on "Arquivos" with the tree opened down to this file or folder, which is selected. */
@@ -1258,13 +1278,16 @@ export async function deleteEntry(path: string, dir: boolean): Promise<boolean> 
   const dirty = st.dirtyFiles.filter(under);
   const projects = dir ? st.projects.filter((p) => under(p.path)) : [];
   let contents = '';
+  let link = false;
   if (dir) {
     const c = await api.countEntries(path).catch(() => null);
+    link = !!c?.link;
     const n = (k: number, one: string, many: string) => `${k}${c?.truncated ? '+' : ''} ${k === 1 ? one : many}`;
-    if (c) contents = c.files + c.dirs ? `Ela contém ${n(c.files, 'arquivo', 'arquivos')} e ${n(c.dirs, 'subpasta', 'subpastas')}.` : 'A pasta está vazia.';
+    if (link) contents = 'É só um link para outra pasta: o que está nela não é apagado.';
+    else if (c) contents = c.files + c.dirs ? `Ela contém ${n(c.files, 'arquivo', 'arquivos')} e ${n(c.dirs, 'subpasta', 'subpastas')}.` : 'A pasta está vazia.';
   }
   const notes = [
-    `${dir ? 'A pasta e tudo o que ela contém vão' : 'O arquivo vai'} para a Lixeira, de onde pode ser restaurado.`,
+    `${link ? 'O link vai' : dir ? 'A pasta e tudo o que ela contém vão' : 'O arquivo vai'} para a Lixeira, de onde pode ser restaurado.`,
     contents,
     dirty.length ? `Alterações não salvas serão perdidas: ${dirty.map((d) => d.split(/[\\/]/).pop()).join(', ')}.` : '',
     projects.length ? `Pasta de projeto do app: ${projects.map((p) => p.name).join(', ')}.` : '',

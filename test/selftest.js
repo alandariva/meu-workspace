@@ -236,6 +236,7 @@ console.log('Gemini (synthetic stream-json)');
   const ev = [];
   p.on('event', (e) => ev.push(e));
   p.turnId = 'g1';
+  p.busy = true;
   p.turnStartedAt = Date.now();
   const lines = [
     { type: 'init', session_id: 'abc', model: 'gemini-2.5-pro' },
@@ -247,6 +248,8 @@ console.log('Gemini (synthetic stream-json)');
     { type: 'result', status: 'success', stats: { total_tokens: 120, input_tokens: 100, output_tokens: 20, duration_ms: 900, tool_calls: 1 } },
   ];
   for (const l of lines) p.onMessage(l, JSON.stringify(l));
+  test('the turn stays open until the process ends', () => { assert.strictEqual(kinds(ev, 'turn.end').length, 0); assert.ok(p.busy); });
+  p.onExit(0);
   test('session id + model', () => assert.ok(kinds(ev, 'info').some((e) => e.nativeId === 'abc' && e.model === 'gemini-2.5-pro')));
   test('tool lifecycle', () => { assert.strictEqual(kinds(ev, 'tool.start').length, 1); assert.strictEqual(kinds(ev, 'tool.end')[0].output, 'a.txt'); });
   test('text deltas', () => assert.strictEqual(kinds(ev, 'block.delta').map((e) => e.text).join(''), 'Olá mundo'));

@@ -90,6 +90,7 @@ class SessionManager {
         if (meta?.id === id) this.metas.set(id, meta);
       } catch (e) { console.warn(`sessão ilegível, mantida no disco: ${path.join(this.dir, f)} (${e.message})`); }
     }
+    noProject.sweep(this.userData, (name) => validId(name) && fs.existsSync(this.file(name)));
   }
 
   file(id) { return path.join(this.dir, `${id}.json`); }
@@ -194,6 +195,12 @@ class SessionManager {
   saveSnapshot(id, patch) {
     const meta = this.metas.get(id);
     if (!meta || this.closing.has(id)) return Promise.reject(new Error('Sessão indisponível.'));
+    // In the metadata too: the window opens these sessions on its own to continue them.
+    const waiting = !!(patch.fields?.autoResume && patch.fields.limitWait);
+    if (waiting !== !!meta.limitResume) {
+      if (waiting) meta.limitResume = true; else delete meta.limitResume;
+      void this.writeMeta(id).catch((e) => console.error(`não foi possível salvar a sessão ${id}: ${e.message}`));
+    }
     return this.transcripts.call('save', id, { meta, patch });
   }
 
@@ -275,6 +282,11 @@ class SessionManager {
 
   onProviderEvent(id, provider, ev) {
     const meta = this.metas.get(id);
+    // A stopped process still talks while it ends (up to 1.5 s), when a new one may be running the
+    // session already: its last turn was closed by stop(), so only its logs matter now.
+    if (provider.detached && (!meta || (ev.kind !== 'raw' && ev.kind !== 'log'))) return;
+    if (ev.kind === 'turn.start') provider.openTurn = { id: ev.turnId, at: ev.ts };
+    else if (ev.kind === 'turn.end') provider.openTurn = null;
     if (ev.kind === 'raw' || ev.kind === 'log') this.appendLog(id, ev);
     if (ev.kind === 'counters') {
       if (!meta || !tokenLedger.apply(meta, ev)) return;
@@ -481,7 +493,8 @@ class SessionManager {
    * provider } of the agent that sent it) and reaches the agent the only way that does not cut
    * its work: an idle session starts a turn with it (send), a busy one gets it in the running
    * turn (steer), and a provider without steer, or one that refuses it, gets it when the turn
-   * ends. Resolves { mode: 'sent' | 'steered' | 'held' }.
+   * ends. Resolves { mode: 'sent' | 'steered' | 'held', messageId? } (messageId: a 'user.delivered'
+   * event with it follows once the agent has the message).
    */
   deliver(id, text, { origin = 'agent', from = null } = {}) {
     if (!this.metas.has(id)) return Promise.reject(new Error('Sessão não encontrada.'));
@@ -545,9 +558,14 @@ class SessionManager {
     if (running && running.busy) {
       if (typeof running.steer === 'function') {
         try {
-          const r = await running.steer(text, []);
+          // With the id, Claude Code says ('user.delivered') when the message gets into the conversation.
+          const messageId = crypto.randomUUID();
+          const r = await running.steer(text, [], messageId);
           if (r?.consumed) { this.awaitSteer(id, r.consumed, items, shown); return { mode: 'steered' }; }
-          if (r?.mode !== 'unsupported') { shown(); return { mode: r?.mode === 'started' ? 'sent' : 'steered' }; }
+          if (r?.mode !== 'unsupported') {
+            shown();
+            return { mode: r?.mode === 'started' ? 'sent' : 'steered', ...(r?.awaitingDelivery ? { messageId } : {}) };
+          }
         } catch (e) {
           this.emitEvent(id, { kind: 'log', level: 'info', source: 'agents', text: `mensagem de agente aguardando o fim do turno (${e.message})` });
         }
@@ -774,7 +792,24 @@ class SessionManager {
     if (!p) return;
     this.providers.delete(id);
     await p.dispose();
-    this.onProviderEvent(id, p, { kind: 'status', ts: Date.now(), state: 'stopped', detail });
+    this.detach(id, p, { state: 'stopped', detail });
+  }
+
+  /**
+   * The last events of a provider taken out of its session: the end of the turn it was running
+   * (nobody else would report it) and the end of its process. Nothing else it says counts.
+   */
+  detach(id, p, status) {
+    const ts = Date.now();
+    // A manual session's pending message stays open: it can still be answered. A deleted session
+    // has no turn to report.
+    if (p.openTurn && p.meta?.provider !== 'manual' && !this.closing.has(id)) {
+      const { id: turnId, at } = p.openTurn;
+      this.onProviderEvent(id, p, { kind: 'turn.end', ts, turnId, stopReason: 'interrupted', isError: false, durationMs: at ? ts - at : undefined });
+    }
+    this.onProviderEvent(id, p, { kind: 'exit', ts, code: null, signal: null });
+    this.onProviderEvent(id, p, { kind: 'status', ts, ...status });
+    p.detached = true;
   }
 
   /** Sessions of this CLI whose process is running or starting (they keep the old version after an update). */
@@ -828,6 +863,7 @@ class SessionManager {
     // As it was before stopping (the observer learns what the session was doing when deleted).
     const meta = structuredClone(this.metas.get(id));
     this.closing.add(id);
+    const proc = this.providers.get(id)?.proc;
     try {
       await this.stop(id);
       if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -839,12 +875,25 @@ class SessionManager {
       this.held.delete(id);
     } finally { this.closing.delete(id); }
     this.observe(id, { kind: 'session.removed', ts: Date.now(), meta });
-    if (![...this.metas.values()].some((m) => m.cwd === meta.cwd)) noProject.removeIfEmpty(this.userData, meta.cwd);
+    this.releaseFolder(meta.cwd, proc);
     try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
     try { fs.rmSync(this.apiSessionDir(id), { recursive: true, force: true }); } catch { /* not an API session */ }
     if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images
     const s = this.logStreams.get(id);
     if (s) { s.end(); this.logStreams.delete(id); }
+  }
+
+  /**
+   * Removes the empty folder of a deleted "Sem projeto" session. Its CLI may take a moment to end,
+   * and Windows keeps a folder while a process works in it: tried again after that.
+   */
+  releaseFolder(cwd, proc) {
+    const clean = () => {
+      if ([...this.metas.values()].some((m) => m.cwd === cwd)) return true;
+      return noProject.removeIfEmpty(this.userData, cwd);
+    };
+    if (clean() || !proc || proc.exitCode !== null || proc.signalCode) return;
+    proc.once('exit', () => { for (const ms of [50, 1000, 5000]) setTimeout(clean, ms).unref(); });
   }
 
   /**
@@ -864,7 +913,7 @@ class SessionManager {
       if (p && !p.busy) {
         this.providers.delete(meta.id);
         await p.dispose();
-        this.onProviderEvent(meta.id, p, { kind: 'status', ts: Date.now(), state: 'idle', detail: removed ? 'Agente removido' : 'Agente atualizado: reinicia na próxima mensagem' });
+        this.detach(meta.id, p, { state: 'idle', detail: removed ? 'Agente removido' : 'Agente atualizado: reinicia na próxima mensagem' });
       }
     }
   }

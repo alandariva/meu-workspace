@@ -159,6 +159,7 @@ function world(name) {
     // moving it back does not list the current path among the previous ones
     await m.mover.execute(m.pApp.id, m.app, 'move');
     assert.deepStrictEqual(m.projects.get(m.pApp.id).previousPaths, [to]);
+    assert.deepStrictEqual(Object.keys(m.projects.get(m.pApp.id).movedAt), [folderKey(to)]);
   });
   await test('relink: nothing is moved, the paths change', async () => {
     const m = world('relink');
@@ -229,6 +230,11 @@ function world(name) {
     assert.strictEqual(s.cwd, path.join(now, 'sub'));
     assert.strictEqual(s.extra.recordedCwd, path.join(old, 'sub'));
     assert.strictEqual(s.extra.cwdMissing, false);
+    // A new folder made later at the old path: its sessions are not this project's.
+    const movedAt = { [folderKey(old)]: 1000 };
+    assert.strictEqual(movedSession({ cwd: old, createdAt: 2000 }, now, [old], movedAt), null);
+    assert.strictEqual(movedSession({ cwd: old, createdAt: 500 }, now, [old], movedAt).cwd, now);
+    assert.strictEqual(movedSession({ cwd: old, createdAt: 2000 }, now, [old], {}).cwd, now); // moved before the app kept the time
     const here = { provider: 'codex', nativeId: 'y', cwd: now };
     assert.strictEqual(movedSession(here, now, [old]), here);
     assert.strictEqual(folderKey(movedSession({ cwd: path.join(tmp, 'outra') }, now, [old]).cwd), folderKey(path.join(tmp, 'outra')));

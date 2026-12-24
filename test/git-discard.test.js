@@ -107,6 +107,98 @@ const pending = async (cwd) => (await gitService.status(cwd)).files.map((f) => f
     run(dir, 'stash', 'drop', '-q');
   });
 
+  await test('a file moved into or out of the folder goes back whole, and undo brings the move back', async () => {
+    const r = repo('moves');
+    put(r, 'out.txt', 'fora\nlinha\n'); put(r, 'sub/in.txt', 'dentro\noutra\n'); put(r, 'sub/k.txt', 'k\n'); put(r, 'other.txt', 'o\n');
+    run(r, 'add', '-A'); run(r, 'commit', '-qm', 'x');
+    for (const untracked of [true, false]) {
+      run(r, 'mv', 'out.txt', 'sub/out.txt');
+      run(r, 'mv', 'sub/in.txt', 'in.txt');
+      put(r, 'other.txt', 'changed\n');
+      const d = await gitDiscard.discard(path.join(r, 'sub'), { untracked });
+      assert.deepStrictEqual(await pending(r), ['other.txt']); // outside the folder: stays
+      assert.strictEqual(read(r, 'out.txt'), 'fora\nlinha\n');
+      assert.strictEqual(read(r, 'sub/in.txt'), 'dentro\noutra\n');
+      await gitDiscard.undoDiscard(path.join(r, 'sub'), d.stash);
+      assert.strictEqual(read(r, 'sub/out.txt'), 'fora\nlinha\n');
+      assert.strictEqual(read(r, 'in.txt'), 'dentro\noutra\n');
+      assert.strictEqual(read(r, 'out.txt'), null);
+      assert.strictEqual(read(r, 'sub/in.txt'), null);
+      run(r, 'reset', '-q', '--hard'); run(r, 'clean', '-fdq');
+    }
+  });
+
+  await test('undo from a subfolder: the index is as it was, inside and outside the folder', async () => {
+    const r = repo('index');
+    const sub = path.join(r, 'sub');
+    const status = () => run(r, 'status', '--porcelain', '-uall');
+    const content = () => run(r, 'diff', '--cached', '--no-renames') + run(r, 'diff', '--no-renames');
+    put(r, 'out.txt', 'fora\nlinha\n'); put(r, 'sub/in.txt', 'dentro\noutra\n'); put(r, 'sub/k.txt', 'k\n'); put(r, 'sub/del.txt', 'd\n'); put(r, 'other.txt', 'o\n');
+    run(r, 'add', '-A'); run(r, 'commit', '-qm', 'x');
+    const cases = {
+      moved: () => { run(r, 'mv', 'out.txt', 'sub/out.txt'); run(r, 'mv', 'sub/in.txt', 'in.txt'); },
+      'staged, then changed again': () => { put(r, 'sub/k.txt', 'k2\n'); run(r, 'add', 'sub/k.txt'); put(r, 'sub/k.txt', 'k3\n'); },
+      'removed, added and new': () => { run(r, 'rm', '-q', 'sub/del.txt'); put(r, 'sub/ação.txt', 'a\n'); run(r, 'add', 'sub/ação.txt'); put(r, 'sub/novo.txt', 'n\n'); },
+    };
+    cases.all = () => Object.entries(cases).forEach(([name, change]) => { if (name !== 'all') change(); });
+    for (const [name, change] of Object.entries(cases)) {
+      for (const outside of [false, true]) {
+        change();
+        if (outside) { put(r, 'other.txt', 'o2\n'); run(r, 'add', 'other.txt'); put(r, 'other.txt', 'o3\n'); }
+        const before = [status(), content()];
+        const d = await gitDiscard.discard(sub);
+        assert.strictEqual(status(), outside ? 'MM other.txt\n' : '', name);
+        await gitDiscard.undoDiscard(sub, d.stash);
+        assert.deepStrictEqual([status(), content()], before, `${name}${outside ? ', something staged outside' : ''}`);
+        assert.deepStrictEqual(stashList(r), []);
+        run(r, 'reset', '-q', '--hard'); run(r, 'clean', '-fdq');
+      }
+    }
+  });
+
+  await test('undo keeps what was staged or committed after the discard', async () => {
+    const r = repo('later');
+    put(r, 'sub/k.txt', 'k\n'); put(r, 'a.txt', 'a\n'); put(r, 'b.txt', 'b\n');
+    run(r, 'add', '-A'); run(r, 'commit', '-qm', 'x');
+    put(r, 'sub/k.txt', 'k2\n'); put(r, 'a.txt', 'a2\n'); run(r, 'add', '-A');
+    const d = await gitDiscard.discard(path.join(r, 'sub'));
+    run(r, 'commit', '-qm', 'a2'); // what was staged outside the folder
+    put(r, 'b.txt', 'b2\n'); run(r, 'add', 'b.txt');
+    await gitDiscard.undoDiscard(path.join(r, 'sub'), d.stash);
+    assert.strictEqual(run(r, 'status', '--porcelain'), 'M  b.txt\nM  sub/k.txt\n');
+    // The same lines changed since: told as a conflict, and the stash stays.
+    const again = await gitDiscard.discard(path.join(r, 'sub'));
+    put(r, 'sub/k.txt', 'k9\n'); run(r, 'add', 'sub/k.txt'); run(r, 'commit', '-qm', 'k9');
+    await assert.rejects(gitDiscard.undoDiscard(path.join(r, 'sub'), again.stash), /conflitos.*continuam guardadas/);
+    assert.strictEqual(stashList(r).length, 1);
+  });
+
+  await test('every file of the folder removed with git rm: they come back', async () => {
+    const r = repo('removed');
+    put(r, 'sub/a.txt', 'a\n'); put(r, 'r.txt', 'r\n');
+    run(r, 'add', '-A'); run(r, 'commit', '-qm', 'x');
+    run(r, 'rm', '-rq', 'sub');
+    fs.mkdirSync(path.join(r, 'sub'), { recursive: true });
+    const d = await gitDiscard.discard(path.join(r, 'sub'));
+    assert.strictEqual(read(r, 'sub/a.txt'), 'a\n');
+    await gitDiscard.undoDiscard(path.join(r, 'sub'), d.stash);
+    assert.strictEqual(read(r, 'sub/a.txt'), null);
+  });
+
+  await test('a folder with only new files: it stays (empty), and undo works even if it is gone', async () => {
+    const r = repo('newfolder');
+    put(r, 'k.txt', 'k\n'); run(r, 'add', '-A'); run(r, 'commit', '-qm', 'x');
+    for (const gone of [false, true]) {
+      put(r, 'novo/sub/x.txt', 'x\n');
+      const cwd = path.join(r, 'novo', 'sub');
+      const d = await gitDiscard.discard(cwd);
+      assert.deepStrictEqual(fs.readdirSync(cwd), []);
+      if (gone) fs.rmSync(path.join(r, 'novo'), { recursive: true });
+      await gitDiscard.undoDiscard(cwd, d.stash);
+      assert.strictEqual(read(r, 'novo/sub/x.txt'), 'x\n');
+    }
+  });
+
   await test('nothing to discard: no stash', async () => {
     const clean = repo('clean');
     put(clean, 'x.txt', 'x\n');

@@ -38,6 +38,27 @@ check('connected-session status updates keep a single card and preserve the runn
   assert.equal(snapshotOf(s).items.at(-1).connection.replyTo, 'q1');
 });
 
+check('a turn that fails before answering leaves the previous answer alone', () => {
+  const { s, ev } = session('claude');
+  addUserMessage(s, 'um');
+  ev('turn.start', { turnId: 't1' });
+  ev('block.start', { blockId: 'b1', blockType: 'text' });
+  ev('block.delta', { blockId: 'b1', text: 'resposta' });
+  ev('turn.end', { turnId: 't1', durationMs: 5 });
+  const first = s.items.find((i) => i.type === 'assistant');
+  ev('turn.start', { turnId: 't2' });
+  ev('turn.end', { turnId: 't2', isError: true, error: 'falhou', durationMs: 9 });
+  assert.equal(first.stats.isError, undefined);
+  assert.equal(first.stats.durationMs, 5);
+  // The process died: the turn is gone from the state before its end arrives.
+  ev('turn.start', { turnId: 't3' });
+  ev('block.start', { blockId: 'b3', blockType: 'text' });
+  ev('exit', { code: 1 });
+  ev('turn.end', { turnId: 't3', isError: true, error: 'encerrou' });
+  assert.equal(s.items.filter((i) => i.type === 'assistant').at(-1).stats.error, 'encerrou');
+  assert.equal(first.stats.error, undefined);
+});
+
 check('output rate: the text streaming now, gone while tools run', () => {
   const s = createSessionState(meta('claude'));
   const ev = (kind, ts, p = {}) => applyEvent(s, { sessionId: 's1', kind, ts, ...p });
@@ -329,6 +350,20 @@ check('queue: drains one message per idle moment, in order', () => {
   assert.equal(s.queue.length, 0);
 });
 
+check('queue: a turn that ended well and then its process (Gemini) does not pause it; a process gone in mid-turn does', () => {
+  const { s, ev } = session('gemini');
+  enqueue(s, 'depois');
+  ev('turn.start', { turnId: 't1' });
+  ev('turn.end', { turnId: 't1' });
+  ev('exit', { code: 0, signal: null });
+  assert.equal(s.queuePaused, false);
+  assert.equal(nextToDrain(s)?.text, 'depois');
+  enqueue(s, 'outra');
+  ev('turn.start', { turnId: 't2' });
+  ev('exit', { code: 1, signal: null });
+  assert.equal(s.queuePaused, true);
+});
+
 check('queue: an interrupted or failed turn pauses it; snapshot keeps it paused', () => {
   const { s, ev } = session('codex');
   ev('turn.start', { turnId: 't1' });
@@ -519,6 +554,20 @@ check('delegation.update: the worker keeps its link; the coordinator only takes 
   coord.ev('delegation.update', { workerId: 'other', delegation: d });
   assert.equal(coord.s.meta.delegation, undefined);
   assert.equal(coord.s.items.length, 0);
+});
+
+check('the CLI restarting for a message keeps the session busy; one that ended does not', () => {
+  const { s, ev } = session('claude');
+  addUserMessage(s, 'oi');
+  s.awaitingTurn = true;
+  ev('exit', { code: 0, signal: null, restarting: true });
+  assert.equal(isBusy(s), true); // Enter goes to the queue
+  ev('turn.start', { turnId: 't1' });
+  ev('turn.end', { turnId: 't1' });
+  assert.equal(isBusy(s), false);
+  s.awaitingTurn = true;
+  ev('exit', { code: 1, signal: null });
+  assert.equal(isBusy(s), false);
 });
 
 check('agent messages: reports, the coordinator and the first task are told apart for the chat', () => {

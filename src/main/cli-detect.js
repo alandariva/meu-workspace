@@ -62,14 +62,26 @@ function candidates(bin) {
   return list;
 }
 
+/**
+ * `bin` in the folders of PATH (Windows): an .exe in any of them, else a .cmd. Not `where.exe`: its
+ * output comes in the console's code page, so a folder like C:\Users\João came back unreadable.
+ */
+function findInPath(bin, searchPath = process.env.PATH || '') {
+  const dirs = searchPath.split(';').map((d) => d.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+  for (const ext of ['.exe', '.cmd']) {
+    for (const dir of dirs) {
+      const p = path.join(dir, bin + ext);
+      // lstat: the Microsoft Store's app aliases exist but cannot be followed.
+      try { if (!fs.lstatSync(p).isDirectory()) return p; } catch { /* not in this folder */ }
+    }
+  }
+  return null;
+}
+
 async function which(bin) {
   if (process.platform === 'win32') {
-    const r = await run('where.exe', [bin], 5000);
-    if (r.ok) {
-      const lines = r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      const pick = lines.find((l) => /\.exe$/i.test(l)) || lines.find((l) => /\.cmd$/i.test(l)) || lines[0];
-      if (pick) return pick;
-    }
+    const found = findInPath(bin);
+    if (found) return found;
   } else {
     const r = await run('which', [bin], 5000);
     if (r.ok && r.stdout.trim()) return r.stdout.trim().split('\n')[0];
@@ -107,6 +119,9 @@ async function npmFor(cliPath) {
   return found ? { command: found, prefixArgs: [], path: found } : null;
 }
 
+/** Where the CLI is, without running it (null: not found). */
+const findCli = async (id) => (PROVIDERS[id] ? which(PROVIDERS[id].bin) : null);
+
 async function detectOne(id, override) {
   const def = PROVIDERS[id];
   const info = { id, name: def.name, vendor: def.vendor, installed: false, path: null, version: null, auth: null, installHint: def.install, loginHint: def.login };
@@ -143,4 +158,4 @@ async function detectAll(overrides = {}) {
   return Object.fromEntries(results.map((r) => [r.id, r]));
 }
 
-module.exports = { detectAll, detectOne, readVersion, npmFor, PROVIDERS };
+module.exports = { detectAll, detectOne, findCli, readVersion, npmFor, findInPath, PROVIDERS };

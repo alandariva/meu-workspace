@@ -42,6 +42,8 @@ export interface SessionMeta {
   forkedFrom?: string;
   /** Archived: out of the sidebar, listed under "Arquivadas" on the project page (null: not archived). */
   archivedAt?: number | null;
+  /** Stopped by the usage limit, to continue on its own ("Continuar quando o limite reiniciar"). */
+  limitResume?: boolean;
   logFile?: string;
   planningNotes?: PlanningNote[];
   // provider 'api': the API agent this session uses (name/kind copied for display)

@@ -1,6 +1,6 @@
 // Every open task in the vault ("- [ ] … 📅 date"), grouped by due date; checking one edits
 // the line in its note.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -30,17 +30,19 @@ export function TaskRow({ t, onToggle }: { t: KbTask; onToggle: (t: KbTask) => v
 
 export function useTasks(filters: { abertas?: boolean | null } = { abertas: true }) {
   const tick = useKb((s) => s.tick);
+  const dir = useKb((s) => s.status?.dir);
+  const from = useRef(dir); // the vault the tasks on screen came from
   const [tasks, setTasks] = useState<KbTask[] | null>(null);
   const key = JSON.stringify(filters);
   useEffect(() => {
     let alive = true;
-    api.kbTasks(filters).then((t) => { if (alive) setTasks(t); }).catch((e) => toast.error(e.message));
+    api.kbTasks(filters).then((t) => { if (alive) { from.current = dir; setTasks(t); } }).catch((e) => toast.error(e.message));
     return () => { alive = false; };
-  }, [tick, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dir, tick, key]); // eslint-disable-line react-hooks/exhaustive-deps
   const toggle = async (t: KbTask) => {
     try {
       setTasks((cur) => cur && cur.map((x) => (x === t ? { ...x, feito: !x.feito } : x)));
-      await api.kbToggleTask(t.path, t.line, !t.feito);
+      await api.kbToggleTask(t.path, t.line, !t.feito, from.current);
     } catch (e: any) { toast.error(e.message); }
   };
   return { tasks, toggle };

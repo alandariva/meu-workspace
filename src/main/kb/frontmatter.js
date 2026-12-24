@@ -5,14 +5,15 @@
 
 const FENCE = /^---\s*$/;
 
-// Splits a note into { fm: entries | null, body }. Entries keep their raw lines.
+// Splits a note into { entries | null, body, eol }. Entries keep their raw lines; the body has '\n'
+// line ends and `eol` is what the file uses.
 function split(text) {
   const src = String(text ?? '').replace(/^﻿/, '');
   const lines = src.split(/\r?\n/);
-  if (!FENCE.test(lines[0] || '')) return { entries: null, body: src, eol: detectEol(src) };
+  if (!FENCE.test(lines[0] || '')) return { entries: null, body: lines.join('\n'), eol: detectEol(src) };
   let end = -1;
   for (let i = 1; i < lines.length; i++) if (FENCE.test(lines[i])) { end = i; break; }
-  if (end < 0) return { entries: null, body: src, eol: detectEol(src) };
+  if (end < 0) return { entries: null, body: lines.join('\n'), eol: detectEol(src) };
   return { entries: parseEntries(lines.slice(1, end)), body: lines.slice(end + 1).join('\n'), eol: detectEol(src) };
 }
 
@@ -54,15 +55,43 @@ function scalar(s) {
   return unquote(t);
 }
 
+// Index just past the quoted string that starts at `i`; -1 when it is never closed.
+function quoteEnd(s, i) {
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[i] === '"' && s[j] === '\\') { j++; continue; }
+    if (s[j] !== s[i]) continue;
+    if (s[i] === "'" && s[j + 1] === "'") { j++; continue; }
+    return j + 1;
+  }
+  return -1;
+}
+
+// Drops a trailing " # comment"; a '#' inside quotes is text. Quotes only open where a value starts.
+function stripComment(s) {
+  const flow = s[0] === '[';
+  let start = true;
+  for (let i = 0; i < s.length; i++) {
+    if (start && (s[i] === '"' || s[i] === "'")) {
+      const end = quoteEnd(s, i);
+      if (end > 0) { i = end - 1; start = false; continue; }
+    }
+    if (s[i] === '#' && i > 0 && /\s/.test(s[i - 1])) return s.slice(0, i).trimEnd();
+    if (!/\s/.test(s[i])) start = flow && (s[i] === '[' || s[i] === ',');
+  }
+  return s;
+}
+
 // Splits "a, "b, c", 'd'" on top-level commas.
 function splitFlow(s) {
   const out = [];
   let cur = '';
-  let q = null;
   let depth = 0;
-  for (const ch of s) {
-    if (q) { cur += ch; if (ch === q) q = null; continue; }
-    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if ((ch === '"' || ch === "'") && !cur.trim()) {
+      const end = quoteEnd(s, i);
+      if (end > 0) { cur += s.slice(i, end); i = end - 1; continue; }
+    }
     if (ch === '[') depth++;
     if (ch === ']') depth--;
     if (ch === ',' && depth === 0) { out.push(cur); cur = ''; continue; }
@@ -74,7 +103,7 @@ function splitFlow(s) {
 
 // Returns the parsed value, or undefined when the entry uses YAML we don't model (kept raw).
 function parseValue(raw) {
-  const first = raw[0].slice(raw[0].indexOf(':') + 1).trim().replace(/\s+#.*$/, '');
+  const first = stripComment(raw[0].slice(raw[0].indexOf(':') + 1).trim());
   const rest = raw.slice(1).filter((l) => l.trim() !== '');
   if (!rest.length) {
     // "[[link]]" unquoted is a nested flow list in YAML; read it as the link text people mean.

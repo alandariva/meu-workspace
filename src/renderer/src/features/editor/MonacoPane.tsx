@@ -14,13 +14,14 @@ import { cn } from '@/lib/utils';
 import { FILE_MANAGER, basename } from '@/lib/format';
 import { getApp, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
+import type { FileEncoding } from '@/store/api';
 import { monaco, useMonacoTheme } from './monaco-setup';
 import { LANGUAGE_LABEL, languageFor } from './languages';
 import { matches, useWithShortcut } from '@/features/shortcuts/keymap';
 
 type TextEntry = {
   kind: 'text'; path: string; uri: string; model: monaco.editor.ITextModel; saved: number; dirty: boolean;
-  mtime?: number; size: number; applying: boolean; sub: monaco.IDisposable;
+  mtime?: number; size: number; encoding: FileEncoding; applying: boolean; sub: monaco.IDisposable;
 };
 type ImageEntry = { kind: 'image'; path: string; size: number; mtime: number; mime: string; url: string };
 type OtherEntry = { kind: 'binary' | 'tooLarge'; path: string; size: number } | { kind: 'error'; path: string; message: string };
@@ -83,7 +84,7 @@ async function loadText(path: string): Promise<Entry> {
   const uri = monaco.Uri.file(path);
   monaco.editor.getModel(uri)?.dispose(); // stale model from a previous tab of the same file
   const model = monaco.editor.createModel(file.content, languageFor(path), uri);
-  const e: TextEntry = { kind: 'text', path, uri: uri.toString(), model, saved: model.getAlternativeVersionId(), dirty: false, mtime: file.mtime, size: file.size, applying: false, sub: null as any };
+  const e: TextEntry = { kind: 'text', path, uri: uri.toString(), model, saved: model.getAlternativeVersionId(), dirty: false, mtime: file.mtime, size: file.size, encoding: file.encoding || 'utf8', applying: false, sub: null as any };
   e.sub = model.onDidChangeContent(() => { if (!e.applying) setEntryDirty(e, model.getAlternativeVersionId() !== e.saved); });
   return e;
 }
@@ -119,9 +120,10 @@ async function load(path: string) {
 }
 
 /** Replace the model text with what is on disk, keeping undo history and the view position. */
-function applyDisk(e: TextEntry, content: string, mtime?: number, size?: number) {
-  e.mtime = mtime;
-  if (size != null) e.size = size;
+function applyDisk(e: TextEntry, content: string, file: { mtime?: number; size: number; encoding?: FileEncoding }) {
+  e.mtime = file.mtime;
+  e.size = file.size;
+  e.encoding = file.encoding || 'utf8';
   if (e.model.getValue() !== content) {
     const shown = currentEditor && currentEditor.getModel() === e.model ? currentEditor : null;
     const view = shown ? shown.saveViewState() : null;
@@ -146,28 +148,60 @@ async function reloadFromDisk(path: string, opts: { quiet?: boolean } = {}) {
     const file = await window.api.readFile(path);
     if (file.content == null) { disposeEntry(path); bump(); await load(path); return; }
     if (entries.get(path) !== e) return;
-    applyDisk(e, file.content, file.mtime, file.size);
+    applyDisk(e, file.content, file);
     if (!opts.quiet) toast.success(`Recarregado: ${basename(path)}`);
   } catch (err: any) {
     if (!opts.quiet) toast.error(`Não foi possível recarregar: ${err.message}`);
   }
 }
 
+const saving = new Map<string, Promise<boolean>>();
+
+/** One save per file at a time: asked again meanwhile (Ctrl+S twice), it then saves what was typed since. */
 async function save(path: string) {
+  const running = saving.get(path);
+  if (running) {
+    const e = entries.get(path);
+    if (!(await running) || !e || entries.get(path) !== e || e.kind !== 'text' || !e.dirty) return;
+    return save(path);
+  }
+  const task = saveNow(path).finally(() => saving.delete(path));
+  saving.set(path, task);
+  await task;
+}
+
+async function saveNow(path: string): Promise<boolean> {
   const e = entries.get(path);
-  if (!e || e.kind !== 'text') return;
-  const value = e.model.getValue();
-  const ver = e.model.getAlternativeVersionId();
+  if (!e || e.kind !== 'text') return false;
+  let { mtime, encoding } = e;
   try {
-    const r = await window.api.writeFile(path, value);
+    let value: string;
+    let ver: number;
+    let r: Awaited<ReturnType<typeof window.api.writeFile>>;
+    for (;;) {
+      value = e.model.getValue();
+      ver = e.model.getAlternativeVersionId();
+      r = await window.api.writeFile(path, value, { encoding, mtime });
+      if (r.conflict) {
+        if (!(await A.confirm('Sobrescrever o arquivo?', `${basename(path)} mudou no disco depois que você o abriu (um agente ou outro programa gravou nele). Salvar agora substitui essas mudanças pelo texto do editor.\n\nPara ficar com a versão do disco, cancele e use "Recarregar do disco".`, 'Sobrescrever'))) return false;
+        mtime = undefined;
+      } else if (r.unencodable) {
+        if (!(await A.confirm('Converter para UTF-8?', `${basename(path)} está em Windows-1252, que não tem o caractere "${r.unencodable}". Para salvar com ele, o arquivo inteiro passa para UTF-8.`, 'Converter e salvar', false))) return false;
+        encoding = 'utf8';
+      } else break;
+      if (entries.get(path) !== e) return false; // closed while the question was open
+    }
     e.saved = ver;
     e.mtime = r.mtime;
-    e.size = r.size;
+    e.size = r.size ?? e.size;
+    e.encoding = encoding;
     setEntryDirty(e, e.model.getAlternativeVersionId() !== e.saved);
     bump();
     toast.success(`Salvo: ${basename(path)}`);
+    return true;
   } catch (err: any) {
     toast.error(`Não foi possível salvar ${basename(path)}: ${err.message}`);
+    return false;
   }
 }
 
@@ -340,6 +374,9 @@ export default function MonacoPane({ path }: { path: string }) {
           <span className="shrink-0 tabular-nums text-faint">Ln {cursor.line}, Col {cursor.col}{cursor.sel ? ` (${cursor.sel} selecionados)` : ''}</span>
         )}
         {lang && <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-text-2" title={`Linguagem: ${lang}`}>{LANGUAGE_LABEL[lang] || lang}</span>}
+        {entry?.kind === 'text' && entry.encoding !== 'utf8' && (
+          <span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 text-[11px] text-text-2" title="Codificação do arquivo, mantida ao salvar">{entry.encoding === 'utf8bom' ? 'UTF-8 com BOM' : 'Windows-1252'}</span>
+        )}
         {markdown && (
           <ToggleGroup type="single" variant="outline" value={preview ? 'preview' : 'code'} aria-label="Modo do arquivo" className="shrink-0"
             onValueChange={(v) => { if (v) setMdMode(path, v as MdMode); }}>

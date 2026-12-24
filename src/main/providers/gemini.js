@@ -16,6 +16,7 @@ const toolImages = require('../tool-images');
 
 const APPROVAL = { ask: 'default', acceptEdits: 'auto_edit', auto: 'auto_edit', plan: 'plan', bypass: 'yolo' };
 const DEFAULT_WINDOW = 1048576;
+const EXIT_WAIT_MS = 5000; // after the result, for the CLI to save the session and leave
 
 const inside = (dir, file) => { const r = path.relative(dir, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
@@ -76,27 +77,46 @@ class GeminiProvider extends BaseProvider {
     if (this.meta.model && this.meta.model !== 'default') args.push('-m', this.meta.model);
     args.push('--approval-mode', APPROVAL[this.meta.permissionMode] || 'default');
     if (this.meta.nativeId) args.push('--resume', this.meta.nativeId);
-    this.gotResult = false;
-    this.proc = this.spawnProcess(args, {
-      stdin: 'ignore',
-      onLine: (msg, line) => this.onMessage(msg, line),
-      onExit: (code) => {
-        if (!this.gotResult) {
-          this.closeBlocks();
-          this.event('turn.end', { turnId: this.turnId, isError: code !== 0, error: code !== 0 ? `gemini saiu com código ${code}` : null, durationMs: Date.now() - this.turnStartedAt });
-          if (code !== 0) this.event('notice', { level: 'error', text: `O gemini CLI terminou com código ${code}. Veja os logs (stderr).` });
-        }
-        this.busy = false;
-        this.status('ready', 'Pronto');
-      },
-    });
+    this.result = null;
+    this.interrupted = false;
+    try {
+      this.proc = this.spawnProcess(args, {
+        stdin: 'ignore',
+        onLine: (msg, line) => this.onMessage(msg, line),
+        onExit: (code) => this.onExit(code),
+      });
+    } catch (e) { // e.g. a prompt longer than the system's command line
+      this.endTurn({ isError: true, error: e.message });
+      throw e;
+    }
+  }
+
+  /**
+   * The turn ends with its process, not with the `result` line: the next message starts another
+   * process on the same conversation, which must be free (and saved) by then.
+   */
+  onExit(code) {
+    clearTimeout(this.exitTimer);
+    if (this.result) { this.endTurn(this.result); return; }
+    if (this.interrupted) { this.endTurn({ stopReason: 'interrupted', isError: false }); return; }
+    const failed = code !== 0;
+    this.endTurn({ isError: failed, error: failed ? (code == null ? 'o gemini CLI não terminou o turno' : `gemini saiu com código ${code}`) : null });
+    if (failed && code != null) this.event('notice', { level: 'error', text: `O gemini CLI terminou com código ${code}. Veja os logs (stderr).` });
+  }
+
+  endTurn(end) {
+    if (!this.busy) return;
+    this.closeBlocks();
+    this.busy = false;
+    this.event('turn.end', { turnId: this.turnId, durationMs: Date.now() - this.turnStartedAt, ...end });
+    this.status('ready', 'Pronto');
   }
 
   async interrupt() {
-    if (this.proc && this.proc.exitCode === null) {
-      this.proc.kill();
-      this.event('notice', { level: 'warn', text: 'Turno interrompido (processo encerrado).' });
-    }
+    if (!this.busy || !this.alive()) return;
+    this.interrupted = !this.result; // with the result in, the turn is over: only the process is left
+    this.proc.kill();
+    if (this.interrupted) this.event('notice', { level: 'warn', text: 'Turno interrompido (processo encerrado).' });
   }
 
   async update(patch) { Object.assign(this.meta, patch); }
@@ -148,7 +168,6 @@ class GeminiProvider extends BaseProvider {
         this.event('notice', { level: m.severity === 'warning' ? 'warn' : 'error', text: m.message || JSON.stringify(m) });
         return;
       case 'result': {
-        this.gotResult = true;
         this.closeBlocks();
         const s = m.stats || {};
         this.event('usage', {
@@ -156,11 +175,15 @@ class GeminiProvider extends BaseProvider {
           cacheRead: s.cached || s.cached_tokens || 0, reasoning: s.thoughts_tokens || s.thought_tokens || 0,
           contextUsed: s.input_tokens || 0, contextWindow: DEFAULT_WINDOW, approximate: true,
         });
-        this.event('turn.end', {
-          turnId: this.turnId, durationMs: s.duration_ms || Date.now() - this.turnStartedAt,
+        this.result = {
+          durationMs: s.duration_ms || Date.now() - this.turnStartedAt,
           isError: m.status !== 'success', error: m.status !== 'success' ? (m.error?.message || m.status) : null,
           toolCalls: s.tool_calls,
-        });
+        };
+        // A CLI that stays open after answering (an MCP server holding it, say) must not hold the turn.
+        clearTimeout(this.exitTimer);
+        this.exitTimer = setTimeout(() => { if (this.alive()) this.proc.kill(); }, EXIT_WAIT_MS);
+        this.exitTimer.unref?.();
         return;
       }
       default:

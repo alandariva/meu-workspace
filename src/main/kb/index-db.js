@@ -7,7 +7,8 @@ const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const { fold } = require('./markdown');
 
-const SCHEMA_VERSION = 2;
+// Also raised when notes are read differently: unchanged files are only read again in a new index.
+const SCHEMA_VERSION = 3;
 
 const STOP = new Set(('a o e de da do das dos em no na nos nas um uma uns umas para por com sem que se ao aos as os ou the of to and in on for is are como mais muito ja nao sim sobre entre isso esse essa este esta ser ter foi era').split(' '));
 

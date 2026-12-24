@@ -126,7 +126,7 @@ No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI
   - Com o agente parado, `Enter` e `Ctrl+Enter` simplesmente enviam.
 - Pedidos de aprovação aparecem acima da caixa de texto (Permitir / Sempre permitir / Negar), incluindo perguntas do agente e aprovação de plano.
 - O texto digitado e ainda não enviado fica guardado por sessão, inclusive depois de fechar o app (os anexos pendentes, não).
-- Em **⋯ → Continuar quando o limite reiniciar**, você pode salvar a mensagem que será enviada na retomada do Claude Code ou do Codex. O texto fica salvo por sessão e pode ser alterado em **Editar mensagem de retomada**. Com o campo vazio, o app usa a mensagem padrão.
+- Em **⋯ → Continuar quando o limite reiniciar**, você pode salvar a mensagem que será enviada na retomada do Claude Code ou do Codex. Vale também para sessões que você não abriu depois de reiniciar o app; as arquivadas esperam você abri-las. O texto fica salvo por sessão e pode ser alterado em **Editar mensagem de retomada**. Com o campo vazio, o app usa a mensagem padrão.
 - **Notificações:** com a janela sem foco, um pedido de aprovação ou uma pergunta do agente gera uma notificação e faz o ícone piscar na barra de tarefas; o fim de um turno só notifica. Clicar na notificação traz o app para a frente na sessão certa.
 
 **Busca em todas as conversas (`Ctrl+Shift+F`)**
@@ -145,7 +145,7 @@ No topo da barra lateral, o menu **Agentes** lista o que foi detectado: cada CLI
 Aba **Trabalho** (padrão): o que importa no dia a dia. Bloco sem conteúdo não aparece.
 - **Estado**: o que o agente está fazendo, há quanto tempo, e o botão de interromper. Embaixo, uma linha para cada problema: servidor MCP que falhou ou CLI em versão não validada.
 - **Plano**: os passos do agente (TodoWrite do Claude, plano do Codex) e o progresso.
-- **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. **Descartar alterações** (↶ no cabeçalho do bloco) volta os arquivos ao último commit: o diálogo lista o que volta e, à parte, os arquivos novos (dá para mantê-los), e avisa se um agente está trabalhando no repositório ou se algum desses arquivos tem alterações não salvas no editor. Nada se perde: as alterações vão para o stash do git, e o toast traz **"Desfazer"** (depois, `git stash pop`). Numa subpasta vale só para ela, a menos que o repositório todo esteja à mostra. Fora de um repositório git o bloco não aparece.
+- **Alterações**: o que o **git** reporta como não commitado, agrupado por pasta, com o tamanho de cada mudança. Recolhido, o bloco mostra um resumo: a branch (e o worktree, quando a pasta é um worktree ligado), o total de arquivos e linhas, e quantos foram modificados, criados, removidos, renomeados ou estão em conflito. Conflitos vêm no topo; lock files, builds e dependências ficam num grupo fechado, fora do total. Numa subpasta aparece só ela, com opção de ver o repositório todo. Passando o mouse: ver diff, abrir arquivo, copiar caminho e **citar no chat**. **Descartar alterações** (↶ no cabeçalho do bloco) volta os arquivos ao último commit: o diálogo lista o que volta e, à parte, os arquivos novos (dá para mantê-los), e avisa se um agente está trabalhando no repositório ou se algum desses arquivos tem alterações não salvas no editor. Nada se perde: as alterações vão para o stash do git, e o toast traz **"Desfazer"**, que devolve também o que estava preparado para commit (depois, `git stash pop`). Numa subpasta vale só para ela (e para o outro lado de um arquivo movido para dentro ou para fora dela), a menos que o repositório todo esteja à mostra. Fora de um repositório git o bloco não aparece.
   - Lido ao abrir a sessão, ao fim de cada turno, quando a janela volta ao foco e no botão ⟳. Não há observador de arquivos.
   - **Somente leitura**: o app não altera o índice, os arquivos nem o histórico, e tudo é local (não gasta tokens). O git mostra tudo que está pendente na pasta, não só o que a sessão atual fez.
   - Clicar num arquivo abre a aba **Diff** no centro (último commit → pasta de trabalho), lado a lado ou unificada, com setas para o arquivo anterior e o próximo. Os finais de linha são comparados como LF.
@@ -176,7 +176,9 @@ Aba **Detalhes** (o inspetor): toda a telemetria da sessão.
 - Explorador de arquivos da pasta da sessão (aba **Arquivos** do painel da direita), editor Monaco com abas e `Ctrl+S`. O Monaco só carrega quando o primeiro arquivo abre.
 - Arquivos `.md` têm os modos **Código** e **Visualizar** (botão na barra do editor ou `Ctrl+Shift+V`), com o documento formatado, inclusive o que ainda não foi salvo. Links e imagens valem a partir da pasta do arquivo, o frontmatter vira um bloco de propriedades e o HTML embutido não é exibido. O app lembra o último modo; um link para uma linha abre em Código.
 - Imagens abertas no editor ou na conversa (as lidas ou geradas pelo agente e as anexadas) têm **Pincel** (cores, espessura, desfazer com `Ctrl+Z`) e **Copiar**, que põe a imagem com os traços na área de transferência para colar no chat com `Ctrl+V`. É só para anotações do momento: o arquivo não muda e os traços somem ao fechar a imagem.
-- Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado.
+- Arquivos que o agente edita, ou que mudam no disco, são recarregados automaticamente, mantendo o desfazer e o cursor. Se você tiver alterações não salvas, o arquivo não é recarregado, e salvar por cima do que mudou no disco pede confirmação.
+- O arquivo é salvo na codificação em que foi aberto: UTF-8, UTF-8 com BOM ou Windows-1252 (o que não é UTF-8 válido). A barra do editor mostra a codificação quando não é UTF-8.
+- Fechar a janela com arquivos ou notas da base não salvos pede confirmação e lista os nomes.
 - **Paleta de comandos (`Ctrl+K`)**: sessões, projetos, nova sessão por CLI, painéis, MCP, Remote Control, atualizar contexto e limites. A busca ignora acentos e maiúsculas.
 
 ## Temas
@@ -278,7 +280,7 @@ Quando a pasta escolhida em "Nova sessão" está num repositório git, o diálog
 - **Branch:** sugerida como `<agente>/AAAAMMDD-HHMM` e editável. Um nome novo cria a branch a partir da branch atual ou de outra escolhida em "A partir de". O nome de uma branch existente faz o worktree usá-la. Uma branch já aberta em outro worktree é recusada.
 - **Pasta:** fica ao lado do repositório, em `<repositório>.worktrees/<branch>` (a `/` da branch vira `-`). Fora do repositório, para que testes, watchers e builds da pasta principal não vejam uma segunda cópia do código. No mesmo disco, para o checkout ser rápido. Se a sessão foi aberta numa subpasta, ela trabalha na mesma subpasta dentro do worktree.
 - **Projeto:** a sessão continua agrupada no projeto da pasta de onde foi criada. Na lateral e na página do projeto ela mostra `⎇ <branch>`. O painel "Trabalho" mostra as alterações do worktree.
-- **Apagar:** "Excluir sessão" mantém o worktree no disco. **"Excluir sessão e worktree…"** (menu da sessão) para o CLI e os terminais abertos na pasta, roda `git worktree remove` e apaga a pasta. A branch e os commits feitos nela continuam no repositório. Se houver arquivos não commitados, o app pede uma segunda confirmação antes de descartá-los.
+- **Apagar:** "Excluir sessão" mantém o worktree no disco. **"Excluir sessão e worktree…"** (menu da sessão) para o CLI e os terminais abertos na pasta, roda `git worktree remove` e apaga a pasta. A branch e os commits feitos nela continuam no repositório. Se houver arquivos não commitados, o app pede uma segunda confirmação antes de parar qualquer coisa e descartá-los.
 - O repositório precisa ter pelo menos um commit. Submódulos e arquivos fora do git (`.env`, `node_modules`) não são copiados para o worktree.
 
 ## Sessões sem projeto
@@ -378,7 +380,7 @@ Um projeto é uma pasta. Toda sessão cujo diretório de trabalho é essa pasta,
   - Claude Code: o arquivo `~/.claude/projects/<pasta>/<id>.jsonl` (e a pasta `<id>/` dele, com subagentes e saídas de ferramentas) vai para o diretório da pasta nova e ganha uma linha `{"type":"relocated"}`. É o mesmo que o CLI faz quando uma sessão troca de pasta. Uma conversa aberta agora em outro processo do Claude Code fica onde está (o app avisa).
   - Codex: o app chama `thread/resume` com a pasta nova, sem enviar mensagem, e o Codex passa a registrar a thread na pasta nova. Aprovação, sandbox e modelo não mudam. Só a primeira linha do arquivo de rollout continua com a pasta original.
 
-  Conversas criadas fora do app (inclusive as importadas sem cópia) ficam onde estão no histórico dos CLIs. Os dois CLIs retomam pelo id em qualquer pasta, e o projeto guarda os caminhos antigos (`previousPaths` em `projects.json`) para continuar listando essas conversas em "Sessões nos CLIs", já no caminho novo, e para a busca dentro do projeto incluir as conversas antigas. A memória automática do Claude Code e as configurações por pasta dos CLIs (confiança, permissões) continuam associadas ao caminho antigo. Sessões do Gemini mantêm o histórico no app, mas o CLI guarda as conversas por pasta e pode não retomar o contexto delas.
+  Conversas criadas fora do app (inclusive as importadas sem cópia) ficam onde estão no histórico dos CLIs. Os dois CLIs retomam pelo id em qualquer pasta, e o projeto guarda os caminhos antigos (`previousPaths` em `projects.json`) para continuar listando essas conversas em "Sessões nos CLIs", já no caminho novo (menos as iniciadas depois da mudança, numa pasta nova criada no caminho antigo), e para a busca dentro do projeto incluir as conversas antigas. A memória automática do Claude Code e as configurações por pasta dos CLIs (confiança, permissões) continuam associadas ao caminho antigo. Sessões do Gemini mantêm o histórico no app, mas o CLI guarda as conversas por pasta e pode não retomar o contexto delas.
 - **Remover um projeto** só desfaz o agrupamento: as sessões e os arquivos continuam, e as sessões passam para "Sem projeto". Pelo botão direito numa sessão sem projeto, "Criar projeto com esta pasta" agrupa de novo.
 - **Migração:** na primeira execução com essa função, as pastas das sessões existentes viram projetos automaticamente.
 - **Onde ficam os dados:** os projetos ficam em `projects.json`, na pasta de dados do app. O app reabre o último projeto ou sessão aberto.
@@ -410,7 +412,7 @@ O renderizador oficial do [OpenUI Lang](https://www.openui.com/docs/openui-lang/
 
 ## Base de conhecimento
 
-Um vault único de notas Markdown, mantido pelas IAs e por você, compartilhado por todas as sessões e projetos. Fica em `Documentos\Base de Conhecimento` por padrão (dá para trocar a pasta na própria página; um vault do Obsidian serve). Abra pelo botão de livro ao lado de **Nova sessão** ou pela paleta (Ctrl+K → "Base de conhecimento", "Diário de hoje", "Tarefas da base").
+Um vault único de notas Markdown, mantido pelas IAs e por você, compartilhado por todas as sessões e projetos. Fica em `Documentos\Base de Conhecimento` por padrão (dá para trocar a pasta na própria página; um vault do Obsidian serve). Abra pelo botão de livro ao lado de **Nova sessão** ou pela paleta (Ctrl+K → "Base de conhecimento", "Diário de hoje", "Tarefas da base"). O texto não salvo de uma nota fica com a base em que foi escrito: trocar de pasta não o leva para outra, e ele reaparece quando você volta.
 
 - **Tipos de nota** (pasta e campos decididos pelo app, ver `src/main/kb/schema.js`):
   - `nota`, `decisao` (em `projetos/<projeto>/…` quando ligadas a um projeto).
@@ -424,7 +426,7 @@ Um vault único de notas Markdown, mantido pelas IAs e por você, compartilhado 
   - A escrita é sempre um patch (acrescentar numa seção, trocar um trecho exato, mudar um campo).
   - O app decide pasta, nome, frontmatter e duplicatas: o `kb_note` recusa e mostra as notas parecidas, inclusive quando elas citam o mesmo identificador (ex.: `hml02`).
 - **Notas suas são protegidas**: notas com `dono: humano` (e as sem frontmatter) não são reescritas pela IA; ela só acrescenta em `## Notas da IA`.
-- **Um só escritor**: tudo passa pelo `KbService` (`src/main/kb/service.js`), com fila, gravação atômica, reindexação e aviso para a interface. Edições feitas fora do app são detectadas.
+- **Um só escritor**: tudo passa pelo `KbService` (`src/main/kb/service.js`), com fila, gravação atômica, reindexação e aviso para a interface. Edições feitas fora do app são detectadas, e um arquivo que você criou à mão nunca é substituído. Se a nota mudar no disco enquanto você a edita, salvar pede confirmação; o texto não salvo continua lá ao trocar de nota.
 - **Histórico no git**: cada mudança vira um commit no vault (agrupado por sessão, ~30 s depois): `kb(ia)`, `kb(humano)` ou `kb(externo)`. Na aba **Atividade** dá para ver o diff e desfazer.
 - **Manutenção pela IA**:
   - **Registrar na base de conhecimento** (menu ⋯ do cabeçalho da sessão) pede à própria sessão que grave o que valeu; o contexto já está em cache, então custa pouco.
@@ -544,6 +546,8 @@ test/
   project-move.test.js renomear/mover a pasta: verificações, cópia entre unidades, falhas, sessões e projetos que
                        acompanham, conversas levadas no histórico do Claude Code e do Codex
   reliability.test.js  gravação atômica (inclusive com o processo morto no meio), sessões ilegíveis, janela
+  close-guard.test.js  fechar a janela: pergunta sobre o que não foi salvo, interface travada não segura
+  cli-process.test.js  processo do CLI com CLIs falsos: comando inexistente, parada, reinício, limite de uso
   drafts.test.mjs      rascunhos que sobrevivem ao reinício
   theme.test.mjs       temas: preferência, tokens dos dois temas, contraste, nenhuma cor literal nos componentes
   app-tasks.test.js    tarefas do app: estados, saída (deltas e limite), retenção, cancelar
@@ -553,7 +557,7 @@ test/
   session-reducer.test.mjs  eventos → estado da sessão (uso por turno, transcrição, snapshot)
   git-service.test.js  leitura do git em repositórios temporários: estados, contagens, diff, índice intocado
   git-worktree.test.js worktrees em repositórios temporários: validação, criação, branch existente, remoção
-  git-discard.test.js  descartar e desfazer em repositórios temporários: tudo volta (o que estava staged continua staged),
+  git-discard.test.js  descartar e desfazer em repositórios temporários: tudo volta (o que estava staged continua staged, também fora da pasta),
                        só a subpasta, arquivos novos mantidos, stash do próprio usuário intocado, conflitos
   changes.test.mjs     agrupamento e ordem das alterações no painel
   stick.test.mjs       quando o chat acompanha o fim e quando fica onde o usuário rolou

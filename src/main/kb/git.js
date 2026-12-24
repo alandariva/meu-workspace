@@ -75,28 +75,40 @@ class KbGit {
     clearTimeout(g.timer);
     return this.serial(async () => {
       if (!this.available) return null;
-      const files = [...g.files];
-      await this.run([...this.identity, 'add', '-A', '--', ...files]);
-      const staged = await this.run(['diff', '--cached', '--name-only', '--', ...files]);
-      const changed = staged.stdout.split('\n').filter(Boolean);
+      // Names are taken literally ("[" is no pattern) and read back NUL-separated: by default git
+      // quotes the ones with accents, which then match no file.
+      const listed = await this.run(['--literal-pathspecs', 'ls-files', '-z', '--', ...g.files]);
+      const tracked = new Set(listed.stdout.split('\0').filter(Boolean));
+      // A note created and deleted before the commit is unknown to git: `add` would refuse the group.
+      const files = [...g.files].filter((f) => tracked.has(f) || fs.existsSync(path.join(this.dir, f)));
+      if (!files.length) return null;
+      await this.run(['--literal-pathspecs', ...this.identity, 'add', '-A', '--', ...files]);
+      const staged = await this.run(['--literal-pathspecs', 'diff', '--cached', '--no-renames', '--name-only', '-z', '--', ...files]);
+      const changed = staged.stdout.split('\0').filter(Boolean);
       if (!changed.length) return null;
       const n = changed.length;
       const what = `${n} ${n === 1 ? 'nota' : 'notas'}`;
       const subject = `kb(${g.author}): ${what}${g.label ? ` — ${g.label.replace(/\s+/g, ' ').slice(0, 80)}` : ''}`;
       const body = changed.map((f) => `- ${f}`).join('\n') + (g.sessionId ? `\n\nSessao: ${g.sessionId}` : '');
-      const args = [...this.identity, 'commit', '-q', '-m', subject, '-m', body];
+      const args = ['--literal-pathspecs', ...this.identity, 'commit', '-q', '-m', subject, '-m', body];
       if (g.author === 'ia') args.push(`--author=${AI_AUTHOR}`);
       args.push('--', ...changed);
       await this.run(args);
       const sha = (await this.run(['rev-parse', 'HEAD'])).stdout.trim();
       return { sha, subject, files: changed };
+    }).catch((e) => {
+      // Not committed (another git holds the index, say): these files go with the group's next commit.
+      const now = this.pending.get(key);
+      if (now) for (const f of g.files) now.files.add(f);
+      else this.pending.set(key, { ...g, timer: null });
+      throw e;
     });
   }
 
   // Recent commits: [{ sha, autor, ia, ts, assunto, arquivos }].
   async history(limit = 50) {
     if (!this.available) return [];
-    const r = await this.run(['log', `-n${limit}`, '--name-only', '--format=%x1e%H%x1f%an%x1f%at%x1f%s'], { allowFail: true });
+    const r = await this.run(['-c', 'core.quotepath=false', 'log', `-n${limit}`, '--name-only', '--format=%x1e%H%x1f%an%x1f%at%x1f%s'], { allowFail: true });
     if (!r.ok) return []; // no commits yet
     return r.stdout.split('\x1e').filter((s) => s.trim()).map((chunk) => {
       const [head, ...rest] = chunk.split('\n');
@@ -106,7 +118,7 @@ class KbGit {
   }
 
   async show(sha) {
-    const r = await this.run(['show', '--format=%H%n%an%n%at%n%B', '--stat', '-p', sha]);
+    const r = await this.run(['-c', 'core.quotepath=false', 'show', '--format=%H%n%an%n%at%n%B', '--stat', '-p', sha]);
     return r.stdout;
   }
 

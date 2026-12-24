@@ -3,6 +3,9 @@
 import type { ApiAgent, ApiAgentDraft, ApiKind, ApiKindInfo, ApiModel, AppTask, AppTaskMeta, Attachment, CliId, ExternalSession, ExternalState, GitDiff, GitStatus, GitWorktreeInfo, KbCommit, KbNote, KbStatus, KbTask, Project, ProjectMovePlan, ProjectMoveResult, Providers, SearchQuery, SearchResults, SearchStatus, SessionMeta, Settings, SkillItem, SkillOp, SkillPreviewItem, SkillScope, SkillSearchResult, SkillsLibraryConfig, SkillsLibraryStatus, SkillsPreflight, SkillsState, UpdatePreflight, UpdatesState, WsEvent } from './types';
 import type { CompactedResult, PlanningNote, PlanningNoteChange, PlanningTarget, ProviderModel, SnapshotPatch, StorageCleanup, StorageKind, StoragePlan, StorageUsage } from './types';
 
+/** Encoding of a text file in the editor (src/main/fs-service.js). */
+export type FileEncoding = 'utf8' | 'utf8bom' | 'windows-1252';
+
 export interface WorkspaceApi {
   getProviderModels(provider: 'claude' | 'codex'): Promise<ProviderModel[]>;
   appInfo(): Promise<{ version: string; userData: string; platform: string; electron: string; node: string; home: string; cwd: string; osRelease?: string }>;
@@ -114,15 +117,16 @@ export interface WorkspaceApi {
   /** "Desfazer" of a discard: the stash goes back to the folder. */
   gitUndoDiscard(cwd: string, stash: string): Promise<{ root: string }>;
   listDir(dir: string): Promise<{ name: string; path: string; dir: boolean; heavy: boolean; hidden: boolean }[]>;
-  readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; binary?: boolean; tooLarge?: boolean }>;
-  writeFile(file: string, content: string): Promise<{ path: string; size: number; mtime: number }>;
+  readFile(file: string): Promise<{ path: string; size: number; mtime?: number; content: string | null; encoding?: FileEncoding; binary?: boolean; tooLarge?: boolean }>;
+  /** Saves in `encoding`. With `mtime` (from readFile), a file changed since then is left alone: { conflict }. */
+  writeFile(file: string, content: string, opts?: { encoding?: FileEncoding; mtime?: number }): Promise<{ path: string; size?: number; mtime?: number; conflict?: boolean; unencodable?: string }>;
   stat(file: string): Promise<{ path: string; size: number; mtime: number; dir: boolean }>;
   /** New empty file in dir (name may hold subfolders); fails if something is already there. */
   createFile(dir: string, name: string): Promise<{ path: string }>;
   /** Moves a file or folder to the system trash. */
   trash(p: string): Promise<{ path: string; dir: boolean }>;
   /** Files and subfolders inside a folder, at any depth (truncated: stopped counting). */
-  countEntries(dir: string): Promise<{ files: number; dirs: number; truncated: boolean }>;
+  countEntries(dir: string): Promise<{ files: number; dirs: number; truncated: boolean; link?: boolean }>;
   /** An image's bytes for the viewer (data null: too large). */
   readImage(file: string): Promise<{ path: string; size: number; mtime: number; mime: string; data: Uint8Array | null; tooLarge?: boolean }>;
   /** A path written in the chat (absolute or relative to base) that exists; null otherwise. */
@@ -144,14 +148,16 @@ export interface WorkspaceApi {
   kbStatus(): Promise<KbStatus>;
   kbConfigure(patch: { enabled?: boolean; dir?: string | null }): Promise<KbStatus>;
   kbList(): Promise<KbNote[]>;
-  kbRead(rel: string): Promise<{ path: string; text: string; doc: KbNote; backlinks: { path: string; slug: string; titulo: string; tipo: string | null }[] }>;
-  kbSave(rel: string, text: string): Promise<{ status: string; path: string }>;
+  /** dir: the vault on screen (KbStatus.dir); refused when it is no longer the open one. */
+  kbRead(rel: string, dir?: string): Promise<{ path: string; text: string; doc: KbNote; backlinks: { path: string; slug: string; titulo: string; tipo: string | null }[] }>;
+  /** With `base` (the text the editing started from), a note changed since then is left alone: 'conflito'. */
+  kbSave(rel: string, text: string, base?: string, dir?: string): Promise<{ status: 'ok' | 'conflito'; path: string; apagada?: boolean }>;
   kbCreate(opts: { tipo: string; titulo: string; resumo?: string; projeto?: string }): Promise<string>;
   kbDiary(date?: string): Promise<string>;
-  kbDelete(rel: string): Promise<{ status: string }>;
+  kbDelete(rel: string, dir?: string): Promise<{ status: string }>;
   kbSearch(q: string, opts?: { tipo?: string; projeto?: string; limite?: number }): Promise<KbNote[]>;
   kbTasks(filters?: { abertas?: boolean | null; ate?: string; projeto?: string }): Promise<KbTask[]>;
-  kbToggleTask(rel: string, line: number, done: boolean): Promise<{ status: string }>;
+  kbToggleTask(rel: string, line: number, done: boolean, dir?: string): Promise<{ status: string }>;
   kbHistory(limit?: number): Promise<KbCommit[]>;
   kbShow(sha: string): Promise<string>;
   kbRevert(sha: string): Promise<string>;

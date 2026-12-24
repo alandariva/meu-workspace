@@ -132,10 +132,6 @@ class ClaudeProvider extends BaseProvider {
     return args;
   }
 
-  alive() {
-    return this.proc && this.proc.exitCode === null && !this.proc.killed;
-  }
-
   async start() {
     if (this.alive()) return;
     this.lastCost = 0; // set by the first reading of the process (readCounters)
@@ -144,6 +140,7 @@ class ClaudeProvider extends BaseProvider {
     this.status('starting', 'Iniciando claude CLI…');
     await this.readSessionToolMode();
     this.proc = this.spawnProcess(this.buildArgs(), {
+      onlyCurrent: true,
       // The outbound message is logged already, with attachments elided.
       showIncoming: (msg) => msg?.type === 'user' && msg.isReplay
         ? JSON.stringify({ ...msg, message: { role: 'user', content: '[confirmação de envio]' } })
@@ -196,6 +193,8 @@ class ClaudeProvider extends BaseProvider {
         this.setRemoteControl(true).catch((e) => this.log('warn', `remote control: ${e.message}`));
       }
     } catch (e) {
+      // Without a process there is no session: the caller hears it (a message must not be "sent").
+      if (!this.alive()) throw new Error(`o claude CLI não está em execução (${e.message})`);
       this.status('error', `Falha ao inicializar: ${e.message}`);
       this.event('notice', { level: 'error', text: `O claude CLI não respondeu ao initialize: ${e.message}` });
     }
@@ -243,10 +242,12 @@ class ClaudeProvider extends BaseProvider {
   startPrepWatch() {
     this.stopPrepWatch();
     this.prepStartedAt = Date.now();
+    const { turnId } = this;
     const tick = async () => {
       if (!this.prepWatch) return;
       try {
         const list = await this.pollMcp();
+        if (!this.prepWatch || this.turnId !== turnId) return; // the answer came, or the turn ended, meanwhile
         const pending = (list || []).filter((s) => s.status === 'pending').map((s) => s.name);
         const secs = ((Date.now() - this.prepStartedAt) / 1000).toFixed(0);
         this.status('running', pending.length ? `Preparando o turno (${secs} s) — servidores MCP ainda conectando: ${pending.join(', ')}` : `Preparando o turno (${secs} s)…`);
@@ -311,11 +312,15 @@ class ClaudeProvider extends BaseProvider {
     this.restarting = true;
     const old = this.proc;
     this.proc = null;
-    if (old && old.exitCode === null) {
+    if (old && old.exitCode === null && !old.signalCode) {
       await new Promise((resolve) => {
-        old.once('exit', resolve);
-        try { old.stdin.end(); } catch { resolve(); }
-        setTimeout(() => { try { old.kill(); } catch { /* ignore */ } resolve(); }, 3000);
+        const late = setTimeout(() => {
+          try { old.kill(); } catch { /* ignore */ }
+          this.onExit(null); // its own 'exit' may come when the new process is already in place
+          resolve();
+        }, 3000);
+        old.once('exit', () => { clearTimeout(late); resolve(); });
+        try { old.stdin.end(); } catch { /* the timer ends it */ }
       });
     }
     this.restarting = false;
@@ -332,7 +337,11 @@ class ClaudeProvider extends BaseProvider {
     this.turnStartedAt = Date.now();
     this.event('turn.start', { turnId: this.turnId });
     this.status('running', 'Enviando mensagem…');
-    this.writeUser(content, shown);
+    try { this.writeUser(content, shown); } catch (e) {
+      this.busy = false;
+      this.event('turn.end', { turnId: this.turnId, isError: true, error: e.message, durationMs: Date.now() - this.turnStartedAt });
+      throw e;
+    }
     this.startPrepWatch();
   }
 
@@ -1204,7 +1213,11 @@ class ClaudeProvider extends BaseProvider {
     // (error: 'rate_limit') whose text says when the limit resets.
     if (!m.parent_tool_use_id) {
       const text = (msg.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-      if (m.error === 'rate_limit' || looksLikeLimit(text)) this.turnLimit = { text, flagged: m.error === 'rate_limit' };
+      // Only a message made by the CLI itself counts: the model may well write about limits. An
+      // answer of the model after it means the request went through in the end.
+      const refused = m.error === 'rate_limit' || (msg.model === '<synthetic>' && looksLikeLimit(text));
+      if (refused) this.turnLimit = { text };
+      else if (msg.model !== '<synthetic>') this.turnLimit = null;
     }
     const msgId = msg.id;
     const st = this.msg(msgId);
@@ -1409,10 +1422,12 @@ class ClaudeProvider extends BaseProvider {
 
   /** turn.end's limitReached: the turn was refused by the subscription limit (null otherwise). */
   limitReachedOf(m) {
+    // A turn that ended well was not refused, whatever its text says.
+    const failed = !!m.is_error && !/^aborted/.test(m.terminal_reason || '');
+    if (!this.turnLimit && !failed) return null;
     const text = this.turnLimit?.text || (typeof m.result === 'string' ? m.result : '');
     const rejected = this.limitRejected && Date.now() - this.limitRejected.at < 15 * 60e3 ? this.limitRejected : null;
-    const byText = looksLikeLimit(text);
-    if (!byText && !(this.turnLimit?.flagged && rejected) && !(m.is_error && rejected)) return null;
+    if (!looksLikeLimit(text) && !rejected) return null;
     const resetsAt = (rejected && rejected.resetsAt) || resetFromText(text) || null;
     return { resetsAt, kind: rejected?.type || null, text: String(text || '').slice(0, 300) };
   }
