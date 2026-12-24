@@ -142,7 +142,7 @@ class ProjectStore {
     if (this.existed) return 0;
     let n = 0;
     for (const m of metas) {
-      if (!m.cwd || this.projectFor(m.cwd)) continue;
+      if (!m.cwd || m.noProject || this.projectFor(m.cwd)) continue;
       try { this.add(m.cwd); n++; } catch { /* folder gone */ }
     }
     this.save();

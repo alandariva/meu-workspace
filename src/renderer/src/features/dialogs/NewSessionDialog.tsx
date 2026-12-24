@@ -4,7 +4,7 @@
 // session may work in a worktree of its own (a branch of its own, in a folder beside the repository).
 // Opened through actions.openNewSession().
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderGit2, FolderSearch, Loader2, Plus, Settings2 } from 'lucide-react';
+import { Folder, FolderGit2, FolderSearch, Inbox, Loader2, Plus, Settings2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { API_KIND_META, EFFORTS, PERMISSION_MODES, PROVIDER_META, basename } from '@/lib/format';
 import { defaultProfile, profilesFor, readProfiles, scopeOf, toolModeOr, toolModesFor, type SessionChoices } from '@/lib/profiles';
@@ -25,6 +25,7 @@ import { ProfilePicker } from './ProfilePicker';
 import { BypassWarning, ModelField, PickField, ProfileWarnings, ToolModeField, effortLabel, useApiModels } from './profile-fields';
 
 const OTHER = '__other__';
+const NONE = '__none__';
 const CURRENT = '__current__';
 
 const fieldLabel = 'text-[11px] font-medium tracking-[.6px] text-muted-foreground uppercase';
@@ -151,7 +152,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     preset.provider && preset.provider !== sourceScope && (preset.provider !== 'api' || presetAgent) ? preset.provider : fallback,
   );
   const [agentId, setAgentId] = useState(presetAgent);
-  const [cwd, setCwdState] = useState(preset.cwd || settings.defaultCwd || '');
+  const [cwd, setCwdState] = useState(preset.cwd ?? settings.defaultCwd ?? '');
   const [useHistory, setUseHistory] = useState(true);
   const [delegationTargets, setDelegationTargets] = useState(DEFAULT_TARGETS);
   const source = continuation?.source;
@@ -171,14 +172,15 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const [addProject, setAddProject] = useState(!continuation);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
   const cwdRef = useRef<HTMLInputElement>(null);
   const [useWorktree, setUseWorktree] = useState(false);
   const [branch, setBranch] = useState<string | null>(null); // null: the suggested name
   const [base, setBase] = useState(CURRENT);
 
   const folder = transfer ? source.cwd : cwd.trim();
-  const proj = useMemo(() => (folder ? projectFor(folder, projects) : null), [folder, projects]);
+  // No folder, or the one the app made for the "Sem projeto" session being continued.
+  const loose = !folder || (!!preset.noProject && folder === preset.cwd);
+  const proj = useMemo(() => (loose ? null : projectFor(folder, projects)), [loose, folder, projects]);
   const subOf = proj && folderKey(proj.path) !== folderKey(folder) ? proj : null;
   const recent = (settings.recentFolders || []).slice(0, 8);
   const manual = provider === 'manual';
@@ -187,7 +189,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
 
   // API agents: their model list comes from the API (fetched when the agent is picked).
   const apiModels = useApiModels(provider === 'api' ? agentId : null);
-  const gitInfo = useWorktreeInfo(transfer ? '' : folder);
+  const gitInfo = useWorktreeInfo(transfer || loose ? '' : folder);
   const repo = gitInfo?.repo ? gitInfo : null;
   const canWorktree = !!repo && !repo.unborn;
   const wantWorktree = useWorktree && canWorktree;
@@ -195,7 +197,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
   const branchName = (branch ?? `${provider === 'api' ? 'agente' : provider}/${suggested}`).trim();
   const existing = repo?.branches.find((b) => b.name === branchName) || null;
 
-  const setCwd = (f: string) => { setCwdState(f); setInvalid(false); };
+  const setCwd = (f: string) => setCwdState(f);
   const applyProfile = (x: SessionProfile) => { setChoices(choicesOf(x)); setPicked(x.id); setError(null); };
   const clearProfile = () => { setChoices(plainChoices(provider, settings)); setPicked(null); };
   // Another agent: its default profile, or its own defaults (keeping permissions chosen by hand).
@@ -210,7 +212,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     setPicked(null);
   };
   const pickAgent = (id: string) => pickProvider('api', id);
-  const back = { ...preset, provider, agentId: provider === 'api' ? agentId : undefined, cwd: folder || undefined, profileId: picked || undefined };
+  const back = { ...preset, provider, agentId: provider === 'api' ? agentId : undefined, cwd: folder, profileId: picked || undefined };
   const newAgent = () => { setApp({ newSession: null, apiAgentDialog: { mode: 'edit', newSession: back } }); };
   const choose = async () => {
     const f = await api.pickFolder(folder || undefined);
@@ -221,7 +223,6 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
     if (busy) return;
     if (scopeOf(provider, agentId) === sourceScope) { setError('Escolha outro agente.'); return; }
     if (continuation && !transfer && !continuation.draft) { setError('A conversa ainda não tem mensagens de texto para levar como rascunho.'); return; }
-    if (!folder) { setInvalid(true); cwdRef.current?.focus(); return; }
     if (provider === 'api' && !agent) { setError('Escolha um agente de API (ou crie um).'); return; }
     if (manual) {
       setBusy(true);
@@ -388,14 +389,17 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
           </label>
         )}
 
-        {!transfer && projects.length > 0 && (
+        {!transfer && (
           <div className="flex flex-col gap-1.5">
             <Label className={fieldLabel}>Projeto</Label>
             <Select
-              value={proj ? proj.id : OTHER}
+              value={proj ? proj.id : loose ? NONE : OTHER}
               onValueChange={(v) => {
                 const pr = projects.find((x) => x.id === v);
-                if (pr) setCwd(pr.path); else setTimeout(() => cwdRef.current?.focus(), 0);
+                if (pr) setCwd(pr.path);
+                else if (v === NONE) setCwd('');
+                else if (loose) void choose();
+                else setTimeout(() => cwdRef.current?.focus(), 0);
               }}
             >
               <SelectTrigger size="sm" className="w-full text-[12.5px]"><SelectValue /></SelectTrigger>
@@ -407,6 +411,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
                     <span className="truncate font-mono text-[11px] text-muted-foreground">{pr.path}</span>
                   </SelectItem>
                 ))}
+                <SelectItem value={NONE} className="text-[12.5px]"><Inbox />Sem projeto</SelectItem>
                 <SelectItem value={OTHER} className="text-[12.5px]"><FolderSearch />Outra pasta…</SelectItem>
               </SelectContent>
             </Select>
@@ -424,14 +429,14 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
               value={folder}
               readOnly={transfer}
               spellCheck={false}
-              placeholder="Pasta do projeto"
-              aria-invalid={invalid || undefined}
+              placeholder="Em branco: sem projeto"
               onChange={(e) => setCwd(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !transfer) { e.preventDefault(); create(); } }}
               className="h-8 font-mono text-xs md:text-xs"
             />
             {!transfer && <Button type="button" size="sm" variant="outline" className="h-8 text-[12.5px]" onClick={choose}>Escolher…</Button>}
           </div>
+          {!transfer && !folder && <div className={hintCls}>Sem projeto: a sessão trabalha numa pasta vazia, criada pelo app só para ela.</div>}
           {!transfer && recent.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {recent.map((f) => (
@@ -450,7 +455,7 @@ function NewSessionForm({ preset }: { preset: NewSessionPreset }) {
               ))}
             </div>
           )}
-          {!transfer && !proj && folder && (
+          {!transfer && !proj && !loose && (
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Checkbox checked={addProject} onCheckedChange={(v) => setAddProject(v === true)} />
               Criar um projeto para esta pasta (as próximas sessões nela ficam agrupadas)

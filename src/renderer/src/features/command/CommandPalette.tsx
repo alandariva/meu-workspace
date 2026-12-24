@@ -8,7 +8,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Keyboard, Settings, ArrowDownAZ, ArrowUpCircle, ListChecks, Bot, Clock, FileCode2, FolderOpen, FolderPlus, ListTree, MessageSquare, PanelLeft, PanelRight, Pin, Plus, Power, SlidersHorizontal, Radio, RefreshCw, ScrollText, Server, Sparkles, Library, Square, SquareTerminal, BookOpen, CalendarDays, CircleCheck, Eye, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NO_MCP, PROVIDER_META, basename, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { homeOf, projectFor } from '@/lib/projects.js';
+import { projectOf } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { getApp, sessions, setApp, useActiveProject, useActiveSession, useApp, useBindings, useMessageStyle, useTranscriptMode } from '@/store/app-store';
 import { MESSAGE_STYLES } from '@/lib/message-style';
@@ -69,7 +69,7 @@ function useEntries(): Entry[] {
   const updates = useApp((s) => s.updates);
   const session = useActiveSession();
   const activeProj = useActiveProject();
-  const proj = activeProj || (session ? projectFor(homeOf(session.meta), projects) : null);
+  const proj = activeProj || (session ? projectOf(session.meta, projects) : null);
 
   const orderedProjects = useMemo(() => sortProjects(projects, sortMode, projectActivity(projects, metas, sessions)), [projects, metas, sortMode]);
   const orderedSessions = useMemo(() => {
@@ -160,8 +160,8 @@ function useEntries(): Entry[] {
 
   // ---- sessions
   for (const m of orderedSessions) {
-    const p = projectFor(homeOf(m), projects);
-    const where = p ? p.name : basename(m.cwd);
+    const p = projectOf(m, projects);
+    const where = p ? p.name : m.noProject ? 'Sem projeto' : basename(m.cwd);
     out.push({
       id: `ses:${m.id}`,
       group: 'sessions',

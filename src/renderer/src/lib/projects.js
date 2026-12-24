@@ -29,12 +29,17 @@ export function projectFor(cwd, projects) {
   return best;
 }
 
+// The project of a session; one created without a folder has none, wherever the app keeps its folder.
+export function projectOf(meta, projects) {
+  return meta?.noProject ? null : projectFor(homeOf(meta), projects);
+}
+
 // { byProject: Map<projectId, meta[]>, orphans: meta[] } — sessions sorted by recent activity.
 export function groupSessions(projects, metas) {
   const byProject = new Map((projects || []).map((p) => [p.id, []]));
   const orphans = [];
   for (const m of metas || []) {
-    const p = projectFor(homeOf(m), projects);
+    const p = projectOf(m, projects);
     if (p) byProject.get(p.id).push(m); else orphans.push(m);
   }
   const recent = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);
@@ -111,7 +116,7 @@ export function subagentCountsByProject(projects, metas, states) {
   const perSession = sessionSubagentCounts(metas, states);
   for (const m of metas || []) {
     if (m.archivedAt) continue;
-    const p = projectFor(homeOf(m), projects);
+    const p = projectOf(m, projects);
     if (!p) continue;
     const c = out.get(p.id);
     const s = perSession.get(m.id);

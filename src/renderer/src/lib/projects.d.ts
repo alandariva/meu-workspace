@@ -4,6 +4,7 @@ export function folderKey(p: string | null | undefined): string;
 export function inFolder(folder: string, cwd: string): boolean;
 export function homeOf(meta: Pick<SessionMeta, 'cwd' | 'worktree'> | null | undefined): string;
 export function projectFor(cwd: string | null | undefined, projects: Project[]): Project | null;
+export function projectOf(meta: Pick<SessionMeta, 'cwd' | 'worktree' | 'noProject'> | null | undefined, projects: Project[]): Project | null;
 export function groupSessions(projects: Project[], metas: SessionMeta[]): { byProject: Map<string, SessionMeta[]>; orphans: SessionMeta[] };
 export function relativeTo(folder: string, cwd: string): string;
 export const RECENT_MS: number;

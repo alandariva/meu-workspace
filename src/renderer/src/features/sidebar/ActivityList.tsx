@@ -6,7 +6,7 @@ import { memo, useMemo, useRef, type KeyboardEvent } from 'react';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
 import { activityIds, stableOrder } from '@/lib/attention.js';
-import { homeOf, projectFor } from '@/lib/projects.js';
+import { projectOf } from '@/lib/projects.js';
 import { sessions, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
 import type { SessionMeta } from '@/store/types';
@@ -103,7 +103,7 @@ export function ActivityList() {
       {ids.map((id) => {
         const m = byId.get(id);
         if (!m) return null;
-        const project = projectFor(homeOf(m), projects);
+        const project = projectOf(m, projects);
         return (
           <Row
             key={id}

@@ -10,7 +10,7 @@ import type { ApiAgentDraft, Attachment, CliId, ExternalSession, Permission, New
 import type { PlanningNoteChange, PlanningTarget } from './types';
 import type { Item, Part, SnapshotPatch, ToolPart } from './types';
 // Pure JS modules shared with the node tests.
-import { delegatedChildCounts, homeOf, inFolder, initialSessionTreeLists, initialTreeLists, projectFor, resolveProjectOpen, resolveSessionOpen, remapPath, subagentCountsByProject } from '@/lib/projects.js';
+import { delegatedChildCounts, inFolder, initialSessionTreeLists, initialTreeLists, resolveProjectOpen, resolveSessionOpen, remapPath, subagentCountsByProject, projectOf } from '@/lib/projects.js';
 import { answersFromAction } from '@/features/chat/openui-requests.js';
 import type { SurfaceAction } from '@/features/chat/OpenUiForm';
 import { isTranscriptMode, type TranscriptMode } from '@/lib/activity';
@@ -373,7 +373,7 @@ export async function selectSession(id: string) {
   let s: SessionState | null;
   try { s = await ensureLoaded(id); } catch (e: any) { toast.error(`Não foi possível abrir a sessão: ${e.message}`, { duration: 8000 }); return; }
   if (!s) { toast.error('Sessão não encontrada'); return; }
-  const proj = projectFor(homeOf(s.meta), getApp().projects);
+  const proj = projectOf(s.meta, getApp().projects);
   setApp((cur) => ({
     activeId: id,
     activeProjectId: proj ? proj.id : null,
@@ -390,13 +390,14 @@ export async function selectSession(id: string) {
 }
 
 export function openNewSession(preset: NewSessionPreset = {}) {
-  const proj = activeProject() || (active() && projectFor(homeOf(active()!.meta), getApp().projects));
+  const proj = activeProject() || (active() && projectOf(active()!.meta, getApp().projects));
   const profile = preset.profileId ? readProfiles(getApp().settings.sessionProfiles).find((p) => p.id === preset.profileId) : null;
   setApp({
     newSession: {
       ...preset,
       ...(profile ? { provider: profile.provider, agentId: profile.agentId } : {}),
-      cwd: preset.cwd || proj?.path || getApp().settings.defaultCwd || undefined,
+      // '' is a choice of its own (no folder), e.g. when coming back from the profiles dialog.
+      cwd: preset.cwd ?? proj?.path ?? getApp().settings.defaultCwd ?? undefined,
     },
   });
 }
@@ -405,11 +406,11 @@ export function continueInAnotherAgent(id: string) {
   const s = sessions.get(id);
   if (!s) return;
   const draft = continuationDraft(s.items);
-  const { provider, agentId, title, nativeId, cwd } = s.meta;
+  const { provider, agentId, title, nativeId, cwd, noProject } = s.meta;
   const target = provider === 'claude' ? 'codex' : provider === 'codex' ? 'claude' : undefined;
   if (!draft && !(target && nativeId)) { toast.message('A conversa ainda não tem histórico para levar.'); return; }
   const targetReady = target && nativeId && getApp().providers?.[target]?.installed;
-  openNewSession({ cwd, provider: targetReady ? target : undefined, continuation: { source: { id, provider, agentId, title, nativeId, cwd }, draft } });
+  openNewSession({ cwd, noProject, provider: targetReady ? target : undefined, continuation: { source: { id, provider, agentId, title, nativeId, cwd }, draft } });
 }
 
 export async function transferHistory(...args: Parameters<typeof api.transferHistory>) {

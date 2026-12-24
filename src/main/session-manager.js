@@ -1,5 +1,6 @@
 'use strict';
 const { cleanSelection } = require('./delegation-targets');
+const noProject = require('./no-project');
 // Owns sessions: creates provider adapters, persists metadata and transcripts,
 // writes every raw protocol line to a per-session log file, and forwards the
 // normalized event stream to the renderer in small batches.
@@ -137,13 +138,15 @@ class SessionManager {
     // the provider's saved preference (settings.toolModes), which asking does not change.
     const savedMode = (this.getSettings() || {}).toolModes?.[provider];
     const toolMode = toolModes.adapterFor(provider) ? [askedMode, savedMode].find(toolModes.isMode) || 'auto' : undefined;
+    const folder = cwd || noProject.createFolder(this.userData, id);
     const meta = {
-      id, provider, cwd, title: title || 'Nova sessão', model: model || 'default', effort: effort || 'default',
+      id, provider, cwd: folder, title: title || 'Nova sessão', model: model || 'default', effort: effort || 'default',
       ...(toolMode ? { toolMode } : {}),
       permissionMode: permissionMode || 'ask', remoteControl: provider === 'claude' && !!remoteControl, nativeId: null, createdAt: now, updatedAt: now, logFile: this.logFile(id),
       ...(agent ? { agentId: agent.id, agentName: agent.name, agentKind: agent.kind } : {}),
       // A git worktree made for this session (main.js): cwd is inside it, `from` is where it was asked.
       ...(worktree ? { worktree } : {}),
+      ...(noProject.isNoProject(this.userData, folder) ? { noProject: true } : {}),
       // A worker started by another agent (orchestrator.js): its link to the coordinator.
       ...(delegation ? { delegation } : {}),
       ...(delegationTargets && !delegation && provider !== 'manual' ? { delegationTargets: cleanSelection(delegationTargets) } : {}),
@@ -164,7 +167,8 @@ class SessionManager {
     const meta = {
       id, provider: desc.provider, cwd: desc.cwd, title: (desc.title || 'Sessão importada').slice(0, 100),
       model: options.model || 'default', effort: options.effort || 'default', permissionMode: options.permissionMode || 'ask',
-      delegationTargets: cleanSelection(options.delegationTargets ?? { personas: 'all' }),
+      delegationTargets: cleanSelection(options.delegationTargets),
+      ...(noProject.isNoProject(this.userData, desc.cwd) ? { noProject: true } : {}),
       ...(toolModes.isMode(options.toolMode) ? { toolMode: options.toolMode } : {}),
       ...(desc.provider === 'claude' && options.remoteControl ? { remoteControl: true } : {}),
       nativeId: desc.nativeId, forkOnResume: !!desc.fork,
@@ -835,6 +839,7 @@ class SessionManager {
       this.held.delete(id);
     } finally { this.closing.delete(id); }
     this.observe(id, { kind: 'session.removed', ts: Date.now(), meta });
+    if (![...this.metas.values()].some((m) => m.cwd === meta.cwd)) noProject.removeIfEmpty(this.userData, meta.cwd);
     try { fs.unlinkSync(this.apiConversationFile(id)); } catch { /* not an API session */ }
     try { fs.rmSync(this.apiSessionDir(id), { recursive: true, force: true }); } catch { /* not an API session */ }
     if (/^[\w.-]+$/.test(id)) fs.rmSync(path.join(this.userData, 'attachments', id), { recursive: true, force: true }); // pasted images

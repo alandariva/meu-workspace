@@ -300,7 +300,7 @@ export function SessionHeader() {
         </span>
         <SessionTitle s={s} />
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={m.cwd}>
-          {m.provider === 'manual' ? 'você responde' : model} · {m.cwd}
+          {m.provider === 'manual' ? 'você responde' : model} · {m.noProject ? 'Sem projeto' : m.cwd}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
           <BgPill s={s} />

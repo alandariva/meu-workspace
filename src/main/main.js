@@ -36,6 +36,7 @@ const { Orchestrator } = require('./orchestrator');
 const { SessionConnections } = require('./session-connections');
 const { ModelCatalog } = require('./model-catalog');
 const { ProjectStore, remapPath, contains } = require('./projects');
+const noProject = require('./no-project');
 const { ProjectMover } = require('./project-move');
 const { relocateConversations } = require('./cli-relocate');
 const { HistoryService } = require('./history');
@@ -306,18 +307,20 @@ function registerIpc() {
   handle('session:list', () => sessions.list().map((meta) => ({ ...meta, connectedSessionIds: connections.peers(meta.id) })));
   handle('session:create', async (opts) => {
     // remember: false (e.g. organizing the knowledge base) leaves the default/recent folders alone.
-    if (opts.remember !== false) {
+    // No folder, or the one of a "Sem projeto" session: nothing to remember and no project to add.
+    const loose = !opts.cwd || noProject.isNoProject(app.getPath('userData'), opts.cwd);
+    if (opts.remember !== false && !loose) {
       const s = readSettings();
       s.recentFolders = [opts.cwd, ...(s.recentFolders || []).filter((f) => f !== opts.cwd)].slice(0, 12);
       s.defaultCwd = opts.cwd;
       writeSettings(s);
     }
     // A session in a folder outside every project starts a project for that folder (unless declined).
-    if (opts.addProject !== false && opts.cwd && !projects.projectFor(opts.cwd)) {
+    if (opts.addProject !== false && !loose && !projects.projectFor(opts.cwd)) {
       try { projects.add(opts.cwd); } catch { /* folder missing: the session still gets created */ }
     }
     // delegation: only the orchestrator links sessions (a window cannot make a worker).
-    const { addProject, remember, worktree, delegation, delegationTargets = { personas: 'all', agents: [] }, ...rest } = opts;
+    const { addProject, remember, worktree, delegation, delegationTargets = { personas: [], agents: [] }, ...rest } = opts;
     if (!worktree) return sessions.create({ ...rest, delegationTargets });
     // Worktree: the session works in a checkout of its own (a branch of its own, beside the
     // repository); the project, the recent folders and the default folder stay the original ones.
@@ -605,7 +608,7 @@ app.whenReady().then(() => {
     sessionInfo: (id) => {
       const m = sessions.metas.get(id);
       if (!m) return null;
-      const p = projects.projectFor(m.worktree?.from || m.cwd);
+      const p = m.noProject ? null : projects.projectFor(m.worktree?.from || m.cwd);
       return { title: m.title, provider: m.provider, cwd: m.cwd, project: p ? { name: p.name } : null, ...(m.worktree ? { worktree: { branch: m.worktree.branch, path: m.worktree.path } } : {}) };
     },
   });

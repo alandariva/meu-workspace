@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Section } from '@/features/inspector/Section';
 import { sessionAgentLabel } from '@/lib/format';
-import { homeOf, projectFor } from '@/lib/projects.js';
+import { projectOf } from '@/lib/projects.js';
 import { cn } from '@/lib/utils';
 import { refreshMetas, selectSession } from '@/store/actions';
 import { api } from '@/store/api';
@@ -44,10 +44,10 @@ export function ConnectSessionDialog({ meta, close }: { meta: SessionMeta; close
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const source = metas.find((m) => m.id === meta.id) || meta;
-  const origin = projectFor(homeOf(meta), projects)?.id;
+  const origin = projectOf(meta, projects)?.id;
   const query = normalize(search.trim());
   const candidates = metas.filter((m) => connectionTarget(source, m) === 'available')
-    .map((m) => ({ m, project: projectFor(homeOf(m), projects) }))
+    .map((m) => ({ m, project: projectOf(m, projects) }))
     .sort((a, b) => Number(b.project?.id === origin) - Number(a.project?.id === origin));
   const choices = candidates.filter(({ m, project }) => normalize(`${m.title} ${project?.name || ''} ${m.cwd} ${sessionAgentLabel(m)}`).includes(query));
   const valid = choices.some(({ m }) => m.id === selected);

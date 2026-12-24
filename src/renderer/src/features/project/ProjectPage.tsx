@@ -8,7 +8,7 @@ import { Archive, ArchiveRestore, FolderOpen, FolderPen, Pencil, Plus, RefreshCw
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, basename, fmtRelative, fmtUsd } from '@/lib/format';
-import { homeOf, projectFor } from '@/lib/projects.js';
+import { homeOf, projectOf } from '@/lib/projects.js';
 import { api } from '@/store/api';
 import { getApp, sessions, setApp, useActiveProject, useApp } from '@/store/app-store';
 import * as A from '@/store/actions';
@@ -585,7 +585,7 @@ function ProjectHome({ project }: { project: Project }) {
   }, [project.id]);
 
   const list = useMemo<Summary[]>(() => metas
-    .filter((m) => projectFor(homeOf(m), projects)?.id === project.id)
+    .filter((m) => projectOf(m, projects)?.id === project.id)
     .map((m) => {
       const st = sessions.get(m.id);
       return { ...m, state: st?.permissions?.length ? 'waiting' : st?.status?.state || (m.running ? 'running' : 'idle') };

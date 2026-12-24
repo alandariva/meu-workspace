@@ -21,6 +21,8 @@ export interface SessionMeta {
   id: string;
   provider: ProviderId;
   cwd: string;
+  /** Created without a folder: cwd is one the app made for it (src/main/no-project.js). */
+  noProject?: boolean;
   title: string;
   model: string;
   effort: string;
@@ -535,6 +537,8 @@ export interface DelegationTargets {
 
 /** What "Nova sessão" opens with. */
 export interface NewSessionPreset {
+  /** `cwd` is the app's folder of a "Sem projeto" session. */
+  noProject?: boolean;
   provider?: ProviderId; cwd?: string; agentId?: string; profileId?: string;
   continuation?: { source: Pick<SessionMeta, 'id' | 'provider' | 'agentId' | 'title' | 'nativeId' | 'cwd'>; draft: string | null };
 }

@@ -5,7 +5,7 @@ import type { DelegationTargets, SessionMeta } from '@/store/types';
 import defaultPersonas from '../../../../main/default-personas.json';
 
 export { defaultPersonas };
-export const DEFAULT_TARGETS: DelegationTargets = { personas: 'all', agents: [] };
+export const DEFAULT_TARGETS: DelegationTargets = { personas: [], agents: [] };
 
 export function useAgentChoices() {
   const providers = useApp((s) => s.providers);

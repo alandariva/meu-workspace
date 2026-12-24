@@ -11,7 +11,7 @@ import { Archive, ArchiveRestore, Bot, ChevronRight, ChevronsDownUp, ChevronsUpD
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { BUSY_STATES, FILE_MANAGER, PROVIDER_META, STATE_LABEL, fmtRelative, sessionAgentLabel } from '@/lib/format';
-import { delegatedChildCounts, groupSessions, homeOf, projectFor, recentSplit, relativeTo, resolveProjectOpen, resolveSessionOpen, sessionSubagentCounts, sessionsTreeRows, subagentCountsByProject, type SubagentCounts } from '@/lib/projects.js';
+import { delegatedChildCounts, groupSessions, homeOf, recentSplit, relativeTo, resolveProjectOpen, resolveSessionOpen, sessionSubagentCounts, sessionsTreeRows, subagentCountsByProject, type SubagentCounts, projectOf } from '@/lib/projects.js';
 import { projectActivity, sortProjects } from '@/lib/project-sort.js';
 import { api } from '@/store/api';
 import { getApp, sessions, setApp, useApp } from '@/store/app-store';
@@ -636,7 +636,7 @@ function ProjectMenu({ project: p }: { project: Project }) {
 }
 
 function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[] }) {
-  const orphan = !projectFor(homeOf(meta), projects);
+  const orphan = !projectOf(meta, projects);
   return (
     <>
       <ContextMenuLabel className="truncate text-xs text-muted-foreground">{sessionAgentLabel(meta)} · {meta.title}</ContextMenuLabel>
@@ -645,7 +645,7 @@ function SessionMenu({ meta, projects }: { meta: SessionMeta; projects: Project[
       <ContextMenuItem className={itemCls} onSelect={() => setApp({ renameSession: { id: meta.id } })}><Pencil />Renomear…</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => setApp({ planningTarget: { kind: 'session', id: meta.id } })}><TriangleAlert />Notas da sessão</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { api.openPath(meta.cwd); }}><ExternalLink />Abrir pasta no {FILE_MANAGER}</ContextMenuItem>
-      {orphan && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}
+      {orphan && !meta.noProject && <ContextMenuItem className={itemCls} onSelect={() => { A.createProjectFromFolder(meta.cwd); }}><FolderPlus />Criar projeto com esta pasta</ContextMenuItem>}
       <ContextMenuItem className={itemCls} onSelect={() => { A.openLog(meta.id); }}><FileText />Mostrar arquivo de log</ContextMenuItem>
       <ContextMenuItem className={itemCls} onSelect={() => { A.stopSession(meta.id); }}><Power />Parar processo do CLI</ContextMenuItem>
       {/* The archive lives on the project page: a session without a project has none. */}
